@@ -23,6 +23,12 @@ The query, agent instructions, and run records are in
 [J-02: Object core and collections](development/jobs/J-02@1.md), with runtime
 semantics recorded in [ADR-03@1](development/decisions/ADR-03@1.md).
 
+The next prepared increment is
+[J-03: Save and reopen projects](development/jobs/J-03@1.md). Its
+[implementation assignment](development/queries/Q-03@1.md) covers persistent
+object graphs, versioned query/agent definitions, and atomic project saves.
+Database evaluation and implementation are pending.
+
 Run the native query example with:
 
 ```sh
