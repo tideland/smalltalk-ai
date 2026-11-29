@@ -1,0 +1,325 @@
+package object
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// The error values identify failures without requiring callers to parse messages.
+var (
+	ErrDefinition = errors.New("invalid definition")
+	ErrClass      = errors.New("invalid or foreign class")
+	ErrObject     = errors.New("invalid or foreign object")
+	ErrMessage    = errors.New("message not understood")
+	ErrArity      = errors.New("wrong number of arguments")
+	ErrSlot       = errors.New("slot is not accessible")
+	ErrType       = errors.New("unexpected value type")
+	ErrKey        = errors.New("dictionary key not found")
+	ErrIndex      = errors.New("collection index out of bounds")
+)
+
+// ID identifies a class or object for its lifetime within one runtime.
+// IDs are nonzero, never reused, and are not global or persistent identifiers.
+type ID uint64
+
+// Class describes a named class with an immutable superclass and slot layout.
+// Its zero value is invalid; create classes through Runtime.NewClass.
+type Class struct {
+	runtime    *Runtime
+	id         ID
+	name       string
+	superclass *Class
+	slots      map[string]bool
+	methods    map[string]nativeMethod
+	sealed     bool
+}
+
+// ID returns the class's stable runtime-local identity.
+func (c *Class) ID() ID { return c.id }
+
+// Name returns the class name, which is unique within its runtime.
+func (c *Class) Name() string { return c.name }
+
+// Superclass returns the superclass, or nil for Object.
+func (c *Class) Superclass() *Class { return c.superclass }
+
+// Object is an instance with private slots and an optional kernel-owned payload.
+// Its zero value is invalid; create instances through their owning runtime.
+type Object struct {
+	runtime *Runtime
+	id      ID
+	class   *Class
+	slots   map[string]*Object
+	payload any
+}
+
+// ID returns the object's stable runtime-local identity.
+func (o *Object) ID() ID { return o.id }
+
+// Class returns the object's class.
+func (o *Object) Class() *Class { return o.class }
+
+// Integer returns the immutable integer payload and whether it is present.
+func (o *Object) Integer() (int64, bool) {
+	v, ok := o.payload.(int64)
+	return v, ok
+}
+
+// Text returns the immutable string payload and whether it is present.
+func (o *Object) Text() (string, bool) {
+	v, ok := o.payload.(string)
+	return v, ok
+}
+
+// Boolean returns the immutable boolean payload and whether it is present.
+func (o *Object) Boolean() (bool, bool) {
+	v, ok := o.payload.(bool)
+	return v, ok
+}
+
+// NativeMethod implements a message using a class-scoped activation.
+// It must return an object owned by the same runtime or an error. Go adapters
+// are trusted host code; the runtime does not recover their panics.
+type NativeMethod func(*Activation) (*Object, error)
+
+// nativeMethod records the arity and implementation of one native message.
+type nativeMethod struct {
+	arity int
+	run   NativeMethod
+}
+
+// Activation provides a method's receiver, arguments, and private slot access.
+// Its defining class controls slot visibility even for inherited method calls.
+type Activation struct {
+	runtime  *Runtime
+	receiver *Object
+	owner    *Class
+	args     []*Object
+}
+
+// Self returns the message receiver.
+func (a *Activation) Self() *Object { return a.receiver }
+
+// Argument returns the zero-based native argument or ErrArity if it is absent.
+func (a *Activation) Argument(index int) (*Object, error) {
+	if index < 0 || index >= len(a.args) {
+		return nil, fmt.Errorf("%w: argument %d", ErrArity, index)
+	}
+	return a.args[index], nil
+}
+
+// Slot reads a slot declared by the method's defining class.
+// Uninitialized slots contain the runtime's nil object.
+func (a *Activation) Slot(name string) (*Object, error) {
+	if !a.owner.slots[name] {
+		return nil, fmt.Errorf("%w: %s in %s", ErrSlot, name, a.owner.name)
+	}
+	return a.receiver.slots[name], nil
+}
+
+// SetSlot changes a slot declared by the method's defining class.
+// It rejects inaccessible slots and foreign values before making a change.
+func (a *Activation) SetSlot(name string, value *Object) error {
+	if !a.owner.slots[name] {
+		return fmt.Errorf("%w: %s in %s", ErrSlot, name, a.owner.name)
+	}
+	if err := a.runtime.checkObject(value); err != nil {
+		return err
+	}
+	a.receiver.slots[name] = value
+	return nil
+}
+
+// Runtime owns the class registry, identities, primitive values, and dispatcher.
+// Use NewRuntime to initialize it, and do not copy it after initialization.
+// Its operations are not concurrency-safe.
+type Runtime struct {
+	next        ID
+	classes     map[string]*Class
+	nilObject   *Object
+	trueObject  *Object
+	falseObject *Object
+}
+
+// NewRuntime creates the core class hierarchy, singleton values, and methods.
+func NewRuntime() *Runtime {
+	r := &Runtime{classes: make(map[string]*Class)}
+	root := r.newClass("Object", nil, false)
+	for _, name := range []string{"UndefinedObject", "Boolean", "Integer", "String", "Dictionary", "Set", "OrderedCollection"} {
+		r.newClass(name, root, true)
+	}
+	r.nilObject = r.newObject(r.classes["UndefinedObject"], nil)
+	r.trueObject = r.newObject(r.classes["Boolean"], true)
+	r.falseObject = r.newObject(r.classes["Boolean"], false)
+	r.addNative(root, "yourself", 0, func(a *Activation) (*Object, error) { return a.Self(), nil })
+	r.addNative(root, "=", 1, func(a *Activation) (*Object, error) {
+		return r.Boolean(equal(a.receiver, a.args[0])), nil
+	})
+	r.installCollections()
+	return r
+}
+
+// nextID allocates a nonzero identity shared by objects and classes.
+func (r *Runtime) nextID() ID {
+	if r.next == ^ID(0) {
+		panic("object identity space exhausted")
+	}
+	r.next++
+	return r.next
+}
+
+// newClass registers a kernel-validated class and allocates its identity.
+func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
+	c := &Class{runtime: r, id: r.nextID(), name: name, superclass: superclass, sealed: sealed,
+		slots: make(map[string]bool), methods: make(map[string]nativeMethod)}
+	r.classes[name] = c
+	return c
+}
+
+// Class finds a registered class by its exact name.
+func (r *Runtime) Class(name string) (*Class, bool) {
+	c, ok := r.classes[name]
+	return c, ok
+}
+
+// NewClass defines a class under an existing unsealed superclass.
+// Class names must be unique; slot names must be nonempty, unique, and absent
+// from all superclasses. Invalid definitions leave the registry unchanged.
+func (r *Runtime) NewClass(name string, superclass *Class, slots ...string) (*Class, error) {
+	if err := r.checkClass(superclass); err != nil {
+		return nil, err
+	}
+	if superclass.sealed {
+		return nil, fmt.Errorf("%w: %s is sealed", ErrClass, superclass.name)
+	}
+	if strings.TrimSpace(name) != name || name == "" || r.classes[name] != nil {
+		return nil, fmt.Errorf("%w: class name %q", ErrDefinition, name)
+	}
+	declared := make(map[string]bool)
+	for _, slot := range slots {
+		if strings.TrimSpace(slot) != slot || slot == "" || declared[slot] {
+			return nil, fmt.Errorf("%w: slot %q", ErrDefinition, slot)
+		}
+		for c := superclass; c != nil; c = c.superclass {
+			if c.slots[slot] {
+				return nil, fmt.Errorf("%w: inherited slot %q", ErrDefinition, slot)
+			}
+		}
+		declared[slot] = true
+	}
+	c := r.newClass(name, superclass, false)
+	c.slots = declared
+	return c, nil
+}
+
+// checkClass rejects nil, zero-value, or foreign classes.
+func (r *Runtime) checkClass(c *Class) error {
+	if c == nil || c.runtime != r || r.classes[c.name] != c {
+		return ErrClass
+	}
+	return nil
+}
+
+// checkObject rejects nil, zero-value, or foreign objects.
+func (r *Runtime) checkObject(o *Object) error {
+	if o == nil || o.runtime != r {
+		return ErrObject
+	}
+	return nil
+}
+
+// newObject allocates an instance and initializes inherited slots to nil.
+func (r *Runtime) newObject(c *Class, payload any) *Object {
+	o := &Object{runtime: r, id: r.nextID(), class: c, slots: make(map[string]*Object), payload: payload}
+	for current := c; current != nil; current = current.superclass {
+		for name := range current.slots {
+			o.slots[name] = r.nilObject
+		}
+	}
+	return o
+}
+
+// New creates an instance of an ordinary class with nil-initialized slots.
+// Kernel classes require their dedicated constructors to ensure valid payloads.
+func (r *Runtime) New(c *Class) (*Object, error) {
+	if err := r.checkClass(c); err != nil {
+		return nil, err
+	}
+	if c.sealed {
+		return nil, fmt.Errorf("%w: use the %s constructor", ErrClass, c.name)
+	}
+	return r.newObject(c, nil), nil
+}
+
+// Nil returns the runtime's singleton undefined object, distinct from Go nil.
+func (r *Runtime) Nil() *Object { return r.nilObject }
+
+// Boolean returns one of the runtime's two immutable boolean singletons.
+func (r *Runtime) Boolean(value bool) *Object {
+	if value {
+		return r.trueObject
+	}
+	return r.falseObject
+}
+
+// Integer creates an immutable signed 64-bit integer object.
+func (r *Runtime) Integer(value int64) *Object { return r.newObject(r.classes["Integer"], value) }
+
+// String creates an immutable string object whose equality uses exact Go strings.
+func (r *Runtime) String(value string) *Object { return r.newObject(r.classes["String"], value) }
+
+// DefineMethod installs or replaces a native instance method on an ordinary class.
+// The explicit nonnegative arity is checked before dispatch. Kernel class methods
+// are sealed; selector syntax and Smalltalk source parsing are outside J-02.
+func (r *Runtime) DefineMethod(c *Class, selector string, arity int, method NativeMethod) error {
+	if err := r.checkClass(c); err != nil {
+		return err
+	}
+	if c.sealed {
+		return fmt.Errorf("%w: %s is sealed", ErrClass, c.name)
+	}
+	if selector == "" || strings.TrimSpace(selector) != selector || arity < 0 || method == nil {
+		return fmt.Errorf("%w: method %q", ErrDefinition, selector)
+	}
+	r.addNative(c, selector, arity, method)
+	return nil
+}
+
+// addNative installs a kernel-validated method, including on sealed classes.
+func (r *Runtime) addNative(c *Class, selector string, arity int, method NativeMethod) {
+	c.methods[selector] = nativeMethod{arity: arity, run: method}
+}
+
+// Send dispatches a message to the nearest method in the receiver's hierarchy.
+// It validates receiver and arguments before invoking the method, preserves the
+// defining class's slot scope, and rejects nil or foreign successful results.
+func (r *Runtime) Send(receiver *Object, selector string, args ...*Object) (*Object, error) {
+	if err := r.checkObject(receiver); err != nil {
+		return nil, err
+	}
+	for _, arg := range args {
+		if err := r.checkObject(arg); err != nil {
+			return nil, err
+		}
+	}
+	for c := receiver.class; c != nil; c = c.superclass {
+		method, ok := c.methods[selector]
+		if !ok {
+			continue
+		}
+		if len(args) != method.arity {
+			return nil, fmt.Errorf("%w: %s expects %d, got %d", ErrArity, selector, method.arity, len(args))
+		}
+		activation := &Activation{runtime: r, receiver: receiver, owner: c, args: append([]*Object(nil), args...)}
+		result, err := method.run(activation)
+		if err != nil {
+			return nil, fmt.Errorf("send %s: %w", selector, err)
+		}
+		if err := r.checkObject(result); err != nil {
+			return nil, fmt.Errorf("send %s result: %w", selector, err)
+		}
+		return result, nil
+	}
+	return nil, fmt.Errorf("%w: %s>>%s", ErrMessage, receiver.class.name, selector)
+}
