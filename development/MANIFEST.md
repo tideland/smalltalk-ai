@@ -28,8 +28,8 @@ store is embedded bbolt; the full SQLite alternative remains runnable in the
 The selected J-05 interface is a Web UI served by the Go executable, with embedded
 templates and browser assets. Dockview supplies docked panels, tabs, split views,
 and layout restoration. Its panel containers and active editors must survive
-targeted content updates. The supporting library/build choices and exact versions
-still belong in the forthcoming implementation assignment. The adopted direction
+targeted content updates. The supporting implementation choices are recorded in ADR-05@2 and J-05@1;
+exact frontend versions and assets are now retained under ADR-05@3. The adopted direction
 and technical consequences are in [ADR-05@1](decisions/ADR-05@1.md).
 
 ## Development approach
@@ -59,9 +59,11 @@ project storage. J-03 with bbolt and INC-0001 are reviewed and committed at
 `7f7012ed74a05489c07f0af0f122e32312d0396c`. J-04 implements bounded,
 cancellable native agent runs with mandatory verification and is committed at
 `d098e57082cdc5d6918d55ea755e4b064eeb08af`; separate review/publication state was
-not independently checked. J-05 now has a selected Web UI / Dockview direction.
-J-05 and the later query-to-saved-result job still need concrete implementation
-assignments. Their UI entry point is the browser workspace.
+not independently checked. J-05 has a versioned assignment and implemented embedded Web UI with verified
+service/HTTP behavior and reproducible frontend assets. Real browser acceptance
+is blocked by execution restrictions; see [J-05-01](runs/J-05-01.md). The later query-to-saved-result job still
+needs a concrete implementation assignment. Its UI entry point will be the browser
+workspace.
 [INC-0001](plan/INC-0001.md) establishes this documentation/traceability structure.
 
 The earlier design's numbered INC examples were illustrative, not adopted work
@@ -118,3 +120,16 @@ README.md describes the product, its current use, and its requirements. This
 manifest and the development records hold planning and history so readers do not
 need access to an earlier conversation. Permanent maintenance rules are in
 [AGENTS.md](../AGENTS.md).
+
+## Coordinated workspace boundary
+
+`internal/workspace` owns one project and exposes copied metadata and immutable
+revision values. Stage changes project memory; Save commits it; Close requires
+explicit discard of staged changes. It supplies the project internally to trusted
+native callbacks. While a runner borrows the project, all project-dependent
+operations return busy until explicit Release joins Shutdown, including after
+terminal runs. Service Shutdown joins execution before closing without saving.
+Browser buffers, HTTP access, layout restoration/reset, embedded assets, and
+SSE observation are implemented under [ADR-05@3](decisions/ADR-05@3.md). Browser
+acceptance remains unverified because the sandbox blocks listeners and browser
+startup. Object and project packages have no HTTP or browser dependencies.

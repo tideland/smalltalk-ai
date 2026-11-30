@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/tideland/smalltalk-ai/internal/webui"
 )
 
 const version = "dev"
@@ -17,12 +22,16 @@ func main() {
 }
 
 // run handles command-line arguments, writes to stdout and stderr, and returns
-// the process exit code: 0 for success or help, and 2 for invalid arguments.
+// the process exit code: 0 for success or help, 1 for server failure, and 2 for
+// invalid arguments.
 //
-// Implements: J-01@1/AC-02.
+// Implements: J-01@1/AC-02, J-05@1/AC-01.
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("ide", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	web := flags.Bool("web", false, "serve the local Web UI")
+	directory := flags.String("projects", ".", "local project directory")
+	port := flags.Int("port", 0, "loopback HTTP port (0 selects an available port)")
 	showVersion := flags.Bool("version", false, "print version and exit")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -36,6 +45,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *showVersion {
 		fmt.Fprintf(stdout, "ide %s\n", version)
+		return 0
+	}
+	if *web {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := webui.Run(ctx, *directory, *port, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		return 0
 	}
 	flags.Usage()

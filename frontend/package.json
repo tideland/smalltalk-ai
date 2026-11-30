@@ -1,0 +1,25 @@
+{
+  "name": "smalltalk-ai-frontend",
+  "version": "1.0.0",
+  "description": "Embedded browser workspace assets",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "dockview": "8.11.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "esbuild": "0.28.2"
+  },
+  "private": true
+}

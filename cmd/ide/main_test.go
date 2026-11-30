@@ -38,3 +38,13 @@ func TestRun(t *testing.T) {
 		})
 	}
 }
+
+// TestWebStartupError verifies server startup errors produce an actionable failure.
+//
+// Verifies: J-05@1/AC-01.
+func TestWebStartupError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--web", "--port", "-1"}, &stdout, &stderr); code != 1 || stderr.Len() == 0 {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+}
