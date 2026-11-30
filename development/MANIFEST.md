@@ -25,6 +25,13 @@ for macOS, Linux, and Windows, with justified dependencies. The current project
 store is embedded bbolt; the full SQLite alternative remains runnable in the
 [development archive](archive/sqlite-project/README.md).
 
+The selected J-05 interface is a Web UI served by the Go executable, with embedded
+templates and browser assets. Dockview supplies docked panels, tabs, split views,
+and layout restoration. Its panel containers and active editors must survive
+targeted content updates. The supporting library/build choices and exact versions
+still belong in the forthcoming implementation assignment. The adopted direction
+and technical consequences are in [ADR-05@1](decisions/ADR-05@1.md).
+
 ## Development approach
 
 Evolve a working system through small, verifiable changes. Specify the next
@@ -49,11 +56,12 @@ criteria are prepared. Mark unknown scope explicitly rather than inventing it.
 
 J-01 established the Go entry point, J-02 the native object core, and J-03 durable
 project storage. J-03 with bbolt and INC-0001 are reviewed and committed at
-`7f7012ed74a05489c07f0af0f122e32312d0396c`. J-04 now implements bounded,
-cancellable native agent runs with mandatory verification; its patch is verified
-and awaiting human review, uncommitted and unpushed. Later jobs add the desktop project
-workflow and an end-to-end Smalltalk query whose result is saved; their concrete
-implementation assignments remain to be prepared.
+`7f7012ed74a05489c07f0af0f122e32312d0396c`. J-04 implements bounded,
+cancellable native agent runs with mandatory verification and is committed at
+`d098e57082cdc5d6918d55ea755e4b064eeb08af`; separate review/publication state was
+not independently checked. J-05 now has a selected Web UI / Dockview direction.
+J-05 and the later query-to-saved-result job still need concrete implementation
+assignments. Their UI entry point is the browser workspace.
 [INC-0001](plan/INC-0001.md) establishes this documentation/traceability structure.
 
 The earlier design's numbered INC examples were illustrative, not adopted work
