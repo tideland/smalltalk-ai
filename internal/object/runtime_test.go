@@ -9,6 +9,8 @@ import (
 )
 
 // defineClass creates a test class and fails immediately on a definition error.
+//
+// Implements: J-02@1.
 func defineClass(t *testing.T, r *object.Runtime, name string, parent *object.Class, slots ...string) *object.Class {
 	t.Helper()
 	c, err := r.NewClass(name, parent, slots...)
@@ -19,6 +21,8 @@ func defineClass(t *testing.T, r *object.Runtime, name string, parent *object.Cl
 }
 
 // defineMethod installs a native test method and fails on a definition error.
+//
+// Implements: J-02@1.
 func defineMethod(t *testing.T, r *object.Runtime, c *object.Class, selector string, arity int, method object.NativeMethod) {
 	t.Helper()
 	if err := r.DefineMethod(c, selector, arity, method); err != nil {
@@ -27,6 +31,8 @@ func defineMethod(t *testing.T, r *object.Runtime, c *object.Class, selector str
 }
 
 // newInstance creates a test instance and fails immediately on an allocation error.
+//
+// Implements: J-02@1.
 func newInstance(t *testing.T, r *object.Runtime, c *object.Class) *object.Object {
 	t.Helper()
 	o, err := r.New(c)
@@ -37,6 +43,8 @@ func newInstance(t *testing.T, r *object.Runtime, c *object.Class) *object.Objec
 }
 
 // send dispatches a test message and fails immediately on an unexpected error.
+//
+// Implements: J-02@1.
 func send(t *testing.T, r *object.Runtime, receiver *object.Object, selector string, args ...*object.Object) *object.Object {
 	t.Helper()
 	value, err := r.Send(receiver, selector, args...)
@@ -47,6 +55,8 @@ func send(t *testing.T, r *object.Runtime, receiver *object.Object, selector str
 }
 
 // wantInteger checks that an object contains the expected integer value.
+//
+// Implements: J-02@1.
 func wantInteger(t *testing.T, value *object.Object, want int64) {
 	t.Helper()
 	got, ok := value.Integer()
@@ -56,6 +66,8 @@ func wantInteger(t *testing.T, value *object.Object, want int64) {
 }
 
 // wantBoolean checks that an object contains the expected boolean value.
+//
+// Implements: J-02@1.
 func wantBoolean(t *testing.T, value *object.Object, want bool) {
 	t.Helper()
 	got, ok := value.Boolean()
@@ -65,6 +77,8 @@ func wantBoolean(t *testing.T, value *object.Object, want bool) {
 }
 
 // TestQueryObject verifies J-02's inherited query behavior and class-private slots.
+//
+// Verifies: J-02@1/AC-01, J-02@1/AC-02, J-02@1/AC-03.
 func TestQueryObject(t *testing.T) {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")
@@ -168,6 +182,8 @@ func TestQueryObject(t *testing.T) {
 }
 
 // TestIdentitiesAndValues verifies stable IDs and primitive access without interning assumptions.
+//
+// Verifies: J-02@1/AC-06.
 func TestIdentitiesAndValues(t *testing.T) {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")
@@ -207,6 +223,8 @@ func TestIdentitiesAndValues(t *testing.T) {
 }
 
 // TestDefinitionValidation verifies invalid layouts cannot corrupt the class registry.
+//
+// Verifies: J-02@1/AC-02, J-02@1/AC-06.
 func TestDefinitionValidation(t *testing.T) {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")
@@ -268,6 +286,8 @@ func TestDefinitionValidation(t *testing.T) {
 }
 
 // TestDispatchErrors verifies input validation precedes invocation and preserves error causes.
+//
+// Verifies: J-02@1/AC-01, J-02@1/AC-02, J-02@1/AC-06.
 func TestDispatchErrors(t *testing.T) {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")
@@ -334,6 +354,8 @@ func TestDispatchErrors(t *testing.T) {
 }
 
 // ExampleRuntime demonstrates a native query object returning an inherited slot value.
+//
+// Verifies: J-02@1/AC-01, J-02@1/AC-02, J-02@1/AC-03.
 func ExampleRuntime() {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")

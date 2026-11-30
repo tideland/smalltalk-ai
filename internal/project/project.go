@@ -1,0 +1,400 @@
+// Package project stores complete local projects in versioned bbolt databases.
+// It depends on the object snapshot boundary; the object core has no database dependency.
+// Runtime use and all project operations require serialized access by one owner.
+//
+// Implements: J-03@1.
+// Decisions: ADR-02@3, ADR-03@2.
+package project
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tideland/smalltalk-ai/internal/object"
+	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
+)
+
+// Storage errors distinguish closed handles, ownership conflicts, schemas, malformed data, and conflicting updates.
+var (
+	ErrClosed   = errors.New("project is closed")
+	ErrLocked   = errors.New("project is already open; close its current owner before reopening")
+	ErrSchema   = errors.New("unsupported project schema")
+	ErrData     = errors.New("invalid project data")
+	ErrConflict = errors.New("project update conflicts with committed state")
+)
+
+const (
+	schemaVersion = 1
+	storageFormat = "smalltalk-ai/project/bbolt"
+)
+
+// Revision is an immutable query or agent text definition identified by kind, identifier, and version.
+// Text is stored exactly, including empty content and arbitrary bytes, without execution.
+//
+// Implements: J-03@1/AC-05.
+type Revision struct {
+	Kind       string
+	Identifier string
+	Version    int
+	Text       string
+}
+
+// revisionKey scopes an immutable revision identity within one project.
+//
+// Implements: J-03@1/AC-05.
+type revisionKey struct {
+	kind, identifier string
+	version          int
+}
+
+// Project owns an exclusively locked database, runtime, named roots, and staged revisions.
+// Close releases storage; Save is the only operation committing in-memory edits.
+// All project and runtime operations require serialized use by one owner.
+//
+// Implements: J-03@1.
+type Project struct {
+	db         *bolt.DB
+	runtime    *object.Runtime
+	roots      map[string]*object.Object
+	revisions  map[revisionKey]Revision
+	bindings   object.Bindings
+	generation uint64
+}
+
+// Create exclusively creates a project at an explicit path and commits an empty runtime.
+// Existing files are never replaced; failure removes only the newly created file.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-07.
+func Create(path string, bindings object.Bindings) (*Project, error) {
+	if path == "" {
+		return nil, fmt.Errorf("create project: empty path")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(absolute, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("create project: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(absolute)
+		return nil, err
+	}
+	p, err := connect(absolute, bindings, false)
+	if err != nil {
+		os.Remove(absolute)
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			p.Close()
+			os.Remove(absolute)
+		}
+	}()
+	p.runtime = object.NewRuntime()
+	snapshot, err := p.runtime.Capture(nil)
+	if err != nil {
+		return nil, err
+	}
+	data, err := encode(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	err = p.db.Update(func(tx *bolt.Tx) error {
+		meta, err := tx.CreateBucket([]byte("project"))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CreateBucket([]byte("revisions")); err != nil {
+			return err
+		}
+		if err := meta.Put([]byte("format"), []byte(storageFormat)); err != nil {
+			return err
+		}
+		if err := putNumber(meta, "schema", schemaVersion); err != nil {
+			return err
+		}
+		return writeState(meta, p.ID(), 1, data)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create project state: %w", err)
+	}
+	p.generation = 1
+	success = true
+	return p, nil
+}
+
+// openExisting prevents bbolt from implicitly creating a missing database.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-08.
+func openExisting(path string, flag int, permission os.FileMode) (*os.File, error) {
+	return os.OpenFile(path, flag&^os.O_CREATE, permission)
+}
+
+// connect opens a database with a bounded file-lock wait and synchronous commits.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-08.
+func connect(path string, bindings object.Bindings, readOnly bool) (*Project, error) {
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: readOnly, Timeout: time.Second, OpenFile: openExisting})
+	if err != nil {
+		if errors.Is(err, bolterrors.ErrTimeout) {
+			return nil, fmt.Errorf("open project: %w: %w", ErrLocked, err)
+		}
+		return nil, fmt.Errorf("open bbolt project: %w", err)
+	}
+	registry := make(object.Bindings, len(bindings))
+	for k, v := range bindings {
+		registry[k] = v
+	}
+	return &Project{db: db, roots: make(map[string]*object.Object), revisions: make(map[revisionKey]Revision), bindings: registry}, nil
+}
+
+// Open validates an existing database read-only before acquiring its writable handle.
+// It never creates a missing file, migrates a schema, or exposes a partially restored runtime.
+// Another owner's open handle causes ErrLocked after a bounded wait.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-08.
+func Open(path string, bindings object.Bindings) (*Project, error) {
+	if path == "" {
+		return nil, fmt.Errorf("open project: empty path")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("open project: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, fmt.Errorf("%w: project must be a nonempty regular file", ErrData)
+	}
+	candidate, err := connect(absolute, bindings, true)
+	if err != nil {
+		return nil, err
+	}
+	validationErr := candidate.load()
+	closeErr := candidate.Close()
+	if err := errors.Join(validationErr, closeErr); err != nil {
+		return nil, fmt.Errorf("validate project: %w", err)
+	}
+	p, err := connect(absolute, bindings, false)
+	if err != nil {
+		return nil, err
+	}
+	// Revalidate after the lock transition so changes between the two opens are not trusted.
+	if err := p.load(); err != nil {
+		p.Close()
+		return nil, fmt.Errorf("open project: %w", err)
+	}
+	return p, nil
+}
+
+// load reads one consistent transaction and validates metadata, graph state, and revisions.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-08.
+func (p *Project) load() error {
+	return p.db.View(func(tx *bolt.Tx) error {
+		meta, revisions, err := layout(tx)
+		if err != nil {
+			return err
+		}
+		generation, err := readNumber(meta, "generation")
+		if err != nil {
+			return err
+		}
+		if generation == 0 {
+			return fmt.Errorf("%w: zero save generation", ErrData)
+		}
+		snapshot, err := decode(meta.Get([]byte("snapshot")))
+		if err != nil {
+			return err
+		}
+		if snapshot.Scope != string(meta.Get([]byte("scope"))) {
+			return fmt.Errorf("%w: project scope mismatch", ErrData)
+		}
+		r, roots, err := object.Restore(snapshot, p.bindings)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrData, err)
+		}
+		if err := revisions.ForEach(func(key, value []byte) error {
+			revision, err := readRevision(key, value)
+			if err != nil {
+				return err
+			}
+			if err := p.PutRevision(revision); err != nil {
+				return fmt.Errorf("%w: %w", ErrData, err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		p.runtime, p.roots, p.generation = r, roots, generation
+		return nil
+	})
+}
+
+// ID returns the durable project identifier that scopes object and class IDs.
+//
+// Implements: J-03@1/AC-03.
+func (p *Project) ID() string { return p.runtime.Scope() }
+
+// Runtime returns the project's runtime for serialized host execution.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-03.
+func (p *Project) Runtime() *object.Runtime { return p.runtime }
+
+// Root returns the named object and whether it exists.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-03.
+func (p *Project) Root(name string) (*object.Object, bool) { o, ok := p.roots[name]; return o, ok }
+
+// SetRoot stages a named root after validating its name and runtime ownership.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-03.
+func (p *Project) SetRoot(name string, value *object.Object) error {
+	if p.db == nil {
+		return ErrClosed
+	}
+	if name == "" || strings.TrimSpace(name) != name {
+		return fmt.Errorf("%w: invalid root name", ErrData)
+	}
+	if !p.runtime.Owns(value) {
+		return object.ErrObject
+	}
+	p.roots[name] = value
+	return nil
+}
+
+// DeleteRoot removes a staged root without recycling identities or deleting revisions.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-03.
+func (p *Project) DeleteRoot(name string) error {
+	if p.db == nil {
+		return ErrClosed
+	}
+	delete(p.roots, name)
+	return nil
+}
+
+// PutRevision stages an immutable revision; an identical repeat is idempotent.
+//
+// Implements: J-03@1/AC-05.
+func (p *Project) PutRevision(revision Revision) error {
+	if p.db == nil {
+		return ErrClosed
+	}
+	if err := validateRevision(revision); err != nil {
+		return err
+	}
+	key := revisionKey{revision.Kind, revision.Identifier, revision.Version}
+	if existing, ok := p.revisions[key]; ok && existing.Text != revision.Text {
+		return fmt.Errorf("%w: immutable %s %s@%d", ErrConflict, revision.Kind, revision.Identifier, revision.Version)
+	}
+	p.revisions[key] = revision
+	return nil
+}
+
+// Revision retrieves a staged or committed definition by its immutable identity.
+//
+// Implements: J-03@1/AC-05.
+func (p *Project) Revision(kind, identifier string, version int) (Revision, bool) {
+	revision, ok := p.revisions[revisionKey{kind, identifier, version}]
+	return revision, ok
+}
+
+// Save atomically commits the graph, roots, high-water mark, and all revisions.
+// Failures roll back database writes; unsaved in-memory edits remain available.
+//
+// Implements: J-03@1/AC-05, J-03@1/AC-07.
+func (p *Project) Save() error {
+	if p.db == nil {
+		return ErrClosed
+	}
+	snapshot, err := p.runtime.Capture(p.roots)
+	if err != nil {
+		return fmt.Errorf("save project: %w", err)
+	}
+	if _, _, err := object.Restore(snapshot, p.bindings); err != nil {
+		return fmt.Errorf("validate save: %w", err)
+	}
+	data, err := encode(snapshot)
+	if err != nil {
+		return err
+	}
+	if p.generation == ^uint64(0) {
+		return fmt.Errorf("%w: save generation exhausted", ErrData)
+	}
+	err = p.db.Update(func(tx *bolt.Tx) error {
+		meta, revisions, err := layout(tx)
+		if err != nil {
+			return err
+		}
+		generation, err := readNumber(meta, "generation")
+		if err != nil {
+			return err
+		}
+		if generation != p.generation || string(meta.Get([]byte("scope"))) != p.ID() {
+			return fmt.Errorf("%w: project metadata differs from its owner", ErrConflict)
+		}
+		if err := writeState(meta, p.ID(), generation+1, data); err != nil {
+			return err
+		}
+		for _, revision := range p.revisions {
+			key := revisionStorageKey(revision)
+			if stored := revisions.Get(key); stored != nil {
+				existing, err := readRevision(key, stored)
+				if err != nil {
+					return err
+				}
+				if existing != revision {
+					return fmt.Errorf("%w: immutable %s %s@%d differs", ErrConflict, revision.Kind, revision.Identifier, revision.Version)
+				}
+				continue
+			}
+			value, err := encodeValue(revision)
+			if err != nil {
+				return err
+			}
+			if err := revisions.Put(key, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("save project: %w", err)
+	}
+	p.generation++
+	return nil
+}
+
+// Close releases the project's storage resources and file lock; repeated calls are harmless.
+// It does not save pending edits.
+//
+// Implements: J-03@1/AC-01, J-03@1/AC-08.
+func (p *Project) Close() error {
+	if p.db == nil {
+		return nil
+	}
+	db := p.db
+	p.db = nil
+	return db.Close()
+}
+
+// validateRevision checks the supported definition kinds and immutable identity fields.
+//
+// Implements: J-03@1/AC-05.
+func validateRevision(revision Revision) error {
+	if (revision.Kind != "query" && revision.Kind != "agent") || revision.Identifier == "" || strings.TrimSpace(revision.Identifier) != revision.Identifier || revision.Version <= 0 {
+		return fmt.Errorf("%w: revision requires query/agent kind, identifier, and positive version", ErrData)
+	}
+	return nil
+}

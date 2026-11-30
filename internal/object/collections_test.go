@@ -9,6 +9,8 @@ import (
 )
 
 // TestDictionary verifies value keys, identity keys, replacement, and absent keys for J-02.
+//
+// Verifies: J-02@1/AC-03.
 func TestDictionary(t *testing.T) {
 	r := object.NewRuntime()
 	d := r.Dictionary()
@@ -59,6 +61,8 @@ func TestDictionary(t *testing.T) {
 }
 
 // TestSet verifies J-02 uniqueness by primitive value and object identity.
+//
+// Verifies: J-02@1/AC-04.
 func TestSet(t *testing.T) {
 	r := object.NewRuntime()
 	s := r.Set()
@@ -84,6 +88,8 @@ func TestSet(t *testing.T) {
 }
 
 // TestOrderedCollection verifies insertion order, duplicate retention, and one-based indexing.
+//
+// Verifies: J-02@1/AC-05.
 func TestOrderedCollection(t *testing.T) {
 	r := object.NewRuntime()
 	c := r.OrderedCollection()
@@ -137,6 +143,8 @@ func TestOrderedCollection(t *testing.T) {
 }
 
 // TestEquality verifies fixed kernel equality, including mutable user-defined keys.
+//
+// Verifies: J-02@1/AC-03, J-02@1/AC-04.
 func TestEquality(t *testing.T) {
 	r := object.NewRuntime()
 	root, _ := r.Class("Object")
@@ -181,6 +189,8 @@ func TestEquality(t *testing.T) {
 }
 
 // TestCollectionValidation verifies all collection protocols reject foreign values before mutation.
+//
+// Verifies: J-02@1/AC-03, J-02@1/AC-04, J-02@1/AC-05, J-02@1/AC-06.
 func TestCollectionValidation(t *testing.T) {
 	r := object.NewRuntime()
 	foreign := object.NewRuntime().String("foreign")

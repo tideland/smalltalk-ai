@@ -7,6 +7,8 @@ import (
 )
 
 // TestRun verifies command output and exit codes for supported and invalid arguments.
+//
+// Verifies: J-01@1/AC-02.
 func TestRun(t *testing.T) {
 	tests := []struct {
 		name       string
