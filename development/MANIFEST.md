@@ -48,10 +48,12 @@ A planned item is not an implementation assignment until its scope and acceptanc
 criteria are prepared. Mark unknown scope explicitly rather than inventing it.
 
 J-01 established the Go entry point, J-02 the native object core, and J-03 durable
-project storage. The current patch implements J-03 with bbolt and is awaiting
-review/commit. Later work adds cancellable/verifiable agent runs, the desktop project workflow,
-and an end-to-end Smalltalk query whose result is saved. These later jobs retain
-their roadmap titles but still need concrete implementation assignments.
+project storage. J-03 with bbolt and INC-0001 are reviewed and committed at
+`7f7012ed74a05489c07f0af0f122e32312d0396c`. J-04 now implements bounded,
+cancellable native agent runs with mandatory verification; its patch is verified
+and awaiting human review, uncommitted and unpushed. Later jobs add the desktop project
+workflow and an end-to-end Smalltalk query whose result is saved; their concrete
+implementation assignments remain to be prepared.
 [INC-0001](plan/INC-0001.md) establishes this documentation/traceability structure.
 
 The earlier design's numbered INC examples were illustrative, not adopted work
@@ -68,6 +70,7 @@ record in the separate increment sequence.
 | `agents/` | Versioned instructions used for development work |
 | `decisions/` | Architectural decisions and their retained revisions |
 | `runs/` | Historical execution evidence and verification results |
+| `handover/` | Self-contained continuation inputs and prompts |
 | `spikes/` | Isolated, reproducible experiments |
 | `archive/` | Preserved alternatives and instructions for possible reuse |
 
@@ -75,6 +78,18 @@ Current storage semantics are in [ADR-02@3](decisions/ADR-02@3.md); runtime,
 identity, and native binding semantics are in [ADR-03@2](decisions/ADR-03@2.md).
 The earlier records explain how those decisions evolved; they do not override
 current decisions or imply that an old pending status remains current.
+
+Agent lifecycle and ownership are in [ADR-04@2](decisions/ADR-04@2.md), refining
+the preserved proposal. A fixed worker pool borrows actual project/runtime handles
+exclusively until shutdown. Shared projects are serialized through validation,
+execution, and verification; independent projects may run concurrently within
+positive work/queue limits. Context cancellation is cooperative, result acceptance
+is explicit, and run snapshots carry immutable revision provenance. Admission is
+nonblocking; project-dependent validation happens under worker ownership before
+callbacks execute. Callers keep borrowed projects open and avoid external access
+until shutdown joins workers. Runs neither automatically save nor roll back
+native mutations, and history remains in memory. Evidence and limitations are in
+[J-04-01](runs/J-04-01.md).
 
 ## Source traceability
 

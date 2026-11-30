@@ -8,16 +8,17 @@ evidence. Original input versions remain in their established directories.
 | --- | --- | --- |
 | [J-01](J-01.md) | Create the Go project scaffold | Implemented and committed |
 | [J-02](J-02.md) | Implement the object core and collections | Implemented and committed |
-| [J-03](J-03.md) | Save and reopen projects | Implemented with bbolt; patch awaiting review/commit |
-| [J-04](J-04.md) | Make agent runs cancellable and verifiable | Outline only; assignment and acceptance criteria pending |
+| [J-03](J-03.md) | Save and reopen projects | Implemented with bbolt; reviewed, committed, and pushed |
+| [J-04](J-04.md) | Make agent runs cancellable and verifiable | Implemented and verified; awaiting human review, uncommitted and unpushed |
 | [J-05](J-05.md) | Provide the desktop project workflow | Outline only; assignment and acceptance criteria pending |
 | [J-06](J-06.md) | Execute a Smalltalk query from the GUI through to a saved result | Outline only; assignment and acceptance criteria pending |
-| [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented; patch awaiting review/commit |
+| [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 
 The six titles are recovered from the original roadmap summary retained in the
 J-02 development history. J-01 through J-03 have concrete repository inputs and
-evidence. J-04 through J-06 preserve their intended capability as outlines;
-complete versioned assignments and acceptance criteria still need preparation.
+evidence. J-04 has an implemented versioned assignment and verification evidence.
+J-05 and J-06 preserve their intended capability as outlines; complete versioned
+assignments and acceptance criteria still need preparation.
 The twelve INC examples in the original methodology discussion were illustrative
 and do not constitute an adopted backlog.
 

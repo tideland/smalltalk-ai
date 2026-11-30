@@ -251,6 +251,12 @@ func (p *Project) ID() string { return p.runtime.Scope() }
 // Implements: J-03@1/AC-01, J-03@1/AC-03.
 func (p *Project) Runtime() *object.Runtime { return p.runtime }
 
+// IsOpen reports whether the handle still owns its storage resources.
+// It requires serialized access, like all other project operations.
+//
+// Implements: J-04@1/AC-01, J-04@1/AC-07.
+func (p *Project) IsOpen() bool { return p.db != nil }
+
 // Root returns the named object and whether it exists.
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-03.
