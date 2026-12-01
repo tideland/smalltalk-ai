@@ -68,7 +68,8 @@ execution through verification and explicit saved results, with a browser inspir
 by the project/protocol/method/editor/workspace sketch. Its implementation and
 verification limits are recorded in [J-06-01](runs/J-06-01.md) and
 [J-06-02](runs/J-06-02.md). The owner reports testing Chrome and initially accepts
-Firefox, WebKit, and Safari. Review is pending.
+Firefox, WebKit, and Safari. J-06 is committed at `71594bc`; separate human review
+was not independently checked.
 [INC-0001](plan/INC-0001.md) establishes this documentation/traceability structure.
 
 The earlier design's numbered INC examples were illustrative, not adopted work
@@ -160,3 +161,17 @@ methods must save/reopen without serializing closures or executing during Open.
 No providers, credentials, full language or stepping debugger are included.
 [J-06@2](jobs/J-06@2.md) records the interactive refinements and replay baseline. The
 [handover](handover/J-06.md) preserves the implementation entry point.
+
+[J-07](plan/J-07.md) implements lexical blocks, lazy Boolean conditionals, and
+collection iteration under [ADR-07@1](decisions/ADR-07@1.md). Closures retain
+lexical bindings during a source execution and share its cancellation and limits.
+Source revisions and bbolt encoding are unchanged. Save rejects live closures
+reachable from project roots. See [J-07-01](runs/J-07-01.md) for implementation
+and verification evidence. Product changes are tracked in the root
+[changelog](../CHANGELOG.md).
+
+[J-08](plan/J-08.md) introduces an inspectable built-in class hierarchy,
+shared collection transformations and source-defined OrderedCollection
+subclasses. The object snapshot advances to version 2 within the same bbolt
+layout. Version 1 snapshots are upgraded in memory while preserving existing
+identities. See [J-08-01](runs/J-08-01.md).

@@ -2,7 +2,8 @@
 
 Create a project and build a query class that stores a title and an ordered
 collection of findings. You can run the example locally without a model provider
-or credentials.
+or credentials. To load the completed class and the workspace from section 4,
+choose **Create ReviewNotes example** in **Settings** after creating a project.
 
 ## 1. Create a project
 
@@ -104,11 +105,9 @@ Click **Finish run**, then **Project → Save Project** to keep the staged sourc
 To keep the result too, use **Accept verified result** in **Settings** with a
 root name such as `releaseReview`, then save again.
 
-## 4. Iterate over the collection with a closure (planned)
+## 4. Iterate over the collection with a closure
 
-The current interpreter supports `add:`, `at:`, and `size` on
-`OrderedCollection`. Block closures and `do:` are planned, so the following
-method is illustrative and cannot yet be staged and run.
+Add `copyFindings` in the `accessing` protocol and click **Stage class changes**.
 
 ```smalltalk
 copyFindings
@@ -120,7 +119,29 @@ copyFindings
     ^ copy
 ```
 
-In this example, `do:` would invoke the block once per finding in collection
-order. `finding` is the block argument. The block captures the enclosing
-temporary `copy` and appends each finding to it, producing a separate ordered
-collection.
+`do:` invokes the block once per finding in collection order. The block
+receives each finding as its argument and captures the temporary `copy`.
+The method returns the separate ordered collection.
+
+In **Workspace**, enter the following expression. Click **Stage workspace
+expression**, then **Run staged workspace**.
+
+```smalltalk
+| review byCategory report |
+review := ReviewNotes new initialize.
+review addFinding: 'Check the backup procedure'.
+review addFinding: 'Document the rollback procedure'.
+byCategory := Dictionary new.
+byCategory at: 'release' put: review copyFindings.
+report := Dictionary new.
+byCategory keysAndValuesDo: [:category :entries |
+    report at: category put: entries size
+].
+report at: 'firstFinding' put: (review copyFindings at: 1).
+report
+```
+
+The Inspector shows `release` with the value `2` and `firstFinding` with the
+value `Check the backup procedure`. `keysAndValuesDo:` supplies the key and
+value separately; Dictionary traversal order is unspecified. Click **Finish
+run** before accepting the result or saving the project.

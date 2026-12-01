@@ -45,12 +45,12 @@ func TestArchitectureReview(t *testing.T) {
 	}
 }
 
-// TestParserDiagnostics verifies source locations and unsupported syntax rejection.
+// TestParserDiagnostics verifies source locations and malformed syntax rejection.
 //
-// Verifies: J-06@1/AC-01.
+// Verifies: J-06@1/AC-01, J-07@1/AC-01.
 func TestParserDiagnostics(t *testing.T) {
-	if _, err := parseWorkspace("1 +\n [2]", "workspace", "q@2"); err == nil {
-		t.Fatal("block syntax accepted")
+	if _, err := parseWorkspace("1 +\n [2", "workspace", "q@2"); err == nil {
+		t.Fatal("unterminated block accepted")
 	}
 	_, err := parseWorkspace("'unterminated", "workspace", "q@2")
 	d, ok := err.(*Diagnostic)

@@ -1,4 +1,4 @@
-import {createDockview, themeAbyss} from 'dockview';
+import {createDockview, themeGithubLightSpaced} from 'dockview';
 import 'dockview/dist/styles/dockview.css';
 import {EditorState} from '@codemirror/state';
 import {indentUnit} from '@codemirror/language';
@@ -11,7 +11,7 @@ const message = document.querySelector('#message');
 const layoutKey = 'smalltalk-ai.layout.v1';
 let state = {}, editor, workspaceEditor, projectContent, activityContent, inspectorContent, protocolContent, methodsContent, suppress = false, pending = false, latestRun;
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic;
-let classes = [], classList, treeContent, methodPath, extraProtocols = [];
+let classes = [], selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, treeContent, methodPath, extraProtocols = [];
 const schema = "smalltalk-ai/source-query/v1";
 let baseline = {Kind:'query', Identifier:'example', Version:1, Text:''};
 let restoredDraft = false;
@@ -47,16 +47,25 @@ function ask({title, text = '', inputs = [], confirmLabel}) {
  const cancel = form.querySelector('[value="cancel"]');
  const accept = form.querySelector('[value="confirm"]');
  cancel.autofocus = inputs.length === 0;
- container.replaceChildren(...inputs.map(({name,label,value = ''},index)=>{
+ container.replaceChildren(...inputs.map(({name,label,value = '',options},index)=>{
   const field = document.createElement('label');
-  const input = document.createElement('input');
+  const input = document.createElement(options ? 'select' : 'input');
+  if (options) {
+   for (const {Class, CanSubclass} of options) {
+    const option = document.createElement('option');
+    option.value = Class;
+    option.textContent = CanSubclass ? Class : Class + ' (sealed)';
+    option.disabled = !CanSubclass;
+    input.append(option);
+   }
+  }
   field.textContent = label;
   input.name = name;
   input.value = value;
   input.required = true;
   input.autofocus = index === 0;
   input.addEventListener('keydown',event=>{
-   if (event.key !== 'Enter' || event.isComposing) return;
+   if (options || event.key !== 'Enter' || event.isComposing) return;
    event.preventDefault();
    form.requestSubmit(accept);
   });
@@ -144,6 +153,7 @@ function changed() {
  }
 }
 function setBuffer(value, base = value, persist = true, draft = {}) {
+ selectedBuiltin = undefined;
  suppress = true;
  fields.kind.value = value.Kind; fields.identifier.value = value.Identifier;fields.version.value = value.Version;
 	let workspace='';sourceDefinition=null;activeMethodIndex=0;activeProtocol=undefined;extraProtocols=[];
@@ -196,7 +206,11 @@ function selectMethod(index, force = false) {
  editor.focus();
 }
 async function loadClass(item) {
- if (sourceDefinition?.class === item.Class && fields.version.valueAsNumber === item.Version) return;
+ if (sourceDefinition?.class === item.Class && fields.version.valueAsNumber === item.Version) {
+  selectedBuiltin = undefined;
+  renderNavigation();
+  return;
+ }
  if ((dirty() || workspaceChanged()) && !await ask({
   title:'Switch class?', text:'Edits to existing method bodies and the workspace are kept for this revision. Stage the class first to keep other changes.',
   confirmLabel:'Switch Class'
@@ -209,11 +223,13 @@ async function loadClass(item) {
 async function newClass() {
  if (!state.ID || state.Borrowed) throw Error('Open an available project first.');
  if (!await protect('Create class?')) return;
- const defaultSuperclass = classes.some(item=>item.Class===sourceDefinition?.class)
-  ? sourceDefinition.class : 'Object';
+ const candidate = selectedBuiltin ?? sourceDefinition?.class;
+ const defaultSuperclass = classes.some(item=>item.Class===candidate && item.CanSubclass)
+  ? candidate : 'Object';
+ const options = [...classes].sort((a,b)=>a.Class.localeCompare(b.Class));
  const result = await ask({
   title:'New Class', confirmLabel:'Create Class',
-  inputs:[{name:'name',label:'Class name'},{name:'superclass',label:'Superclass',value:defaultSuperclass}]
+  inputs:[{name:'name',label:'Class name'},{name:'superclass',label:'Superclass',value:defaultSuperclass,options}]
  });
  if (!result) return;
  const name = result.name.trim();
@@ -221,7 +237,7 @@ async function newClass() {
  if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) || name === 'Object' || classes.some(item=>item.Class===name)) {
   throw Error('Choose a unique Smalltalk class name.');
  }
- if (superclass !== 'Object' && !classes.some(item=>item.Class===superclass)) throw Error('Stage the superclass first.');
+ if (!classes.some(item=>item.Class===superclass && item.CanSubclass)) throw Error('Choose an eligible superclass.');
  await logDraft("created class draft",name);
  const definition = {schema,class:name,superclass,slots:[],methods:[],workspace:`${name} new`};
  documentProject = state.ID;
@@ -255,7 +271,7 @@ function selectorFromHeader(header) {
 async function newMethod() {
  if (!sourceDefinition || !activeProtocol) throw Error('Select or create a protocol first.');
  const result = await ask({title:'New Method',confirmLabel:'Create Method',
-  inputs:[{name:'header',label:'Method header',value:'example'}]});
+  inputs:[{name:'header',label:'Method header'}]});
  const header = result?.header.trim();
  if (!header) return;
  const selector = selectorFromHeader(header);
@@ -314,20 +330,88 @@ function replaceMethods(methods) {
  changed();
  report('Draft updated. Stage class changes, then Save Project to keep them.');
 }
+function renderBuiltinReference() {
+ const entries = classes.find(item => item.Class === selectedBuiltin && item.Builtin)?.Methods ?? [];
+ if (builtinReference) builtinReference.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin);
+ if (!selectedBuiltin) return;
+ const protocols = [...new Set(entries.map(entry => entry.Protocol))];
+ if (!protocols.includes(builtinProtocol)) builtinProtocol = protocols[0];
+ const methods = entries.filter(entry => entry.Protocol === builtinProtocol);
+ if (!methods.some(entry => entry.Selector === builtinSelector)) builtinSelector = methods[0]?.Selector;
+ protocolContent?.replaceChildren(...protocols.map(protocol => navigationButton(
+  protocol, protocol === builtinProtocol, () => {builtinProtocol = protocol; renderBuiltinReference();}
+ )));
+ methodsContent?.replaceChildren(...methods.map(method => navigationButton(
+  method.Selector, method.Selector === builtinSelector, () => {
+   builtinSelector = method.Selector;
+   renderBuiltinReference();
+   dock.getPanel('editor').api.setActive();
+  }
+ )));
+ const method = methods.find(entry => entry.Selector === builtinSelector);
+ if (builtinReference) {
+  builtinReference.textContent = method
+   ? `${method.Header}\n    " ${method.Description}\n    Implemented internally by the runtime (${method.Owner}). "`
+   : 'No runtime methods.';
+ }
+}
+const collapsedBranches = new Set();
+
+function treeItem(row, label, key, children) {
+ const item = document.createElement('li');
+ const heading = document.createElement('div');
+ heading.className = 'tree-heading';
+ item.append(heading);
+ if (children.length) {
+  const branch = document.createElement('ul');
+  branch.append(...children);
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'tree-toggle';
+  function updateExpansion() {
+   const expanded = !collapsedBranches.has(key);
+   branch.hidden = !expanded;
+   toggle.textContent = expanded ? '▾' : '▸';
+   toggle.setAttribute('aria-expanded', String(expanded));
+   toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${label}`);
+  }
+  toggle.onclick = () => {
+   if (!collapsedBranches.delete(key)) collapsedBranches.add(key);
+   updateExpansion();
+  };
+  updateExpansion();
+  heading.append(toggle);
+  item.append(branch);
+ }
+ heading.append(row);
+ return item;
+}
+
+function projectTreeItem(label, children = [], branch = '') {
+ const row = document.createElement('div');
+ row.className = 'navigation-row';
+ row.textContent = label;
+ row.title = label;
+ return treeItem(row, label, JSON.stringify(['project', state.ID, branch]), children);
+}
 function renderNavigation() {
  const definition = sourceDefinition;
  const tree = treeContent?.querySelector('#tree');
  if (methodPath) methodPath.textContent = [definition?.class,definition?.methods[activeMethodIndex]?.protocol,definition?.methods[activeMethodIndex]?.selector].filter(Boolean).join(' › ') || 'Source';
  if (tree) {
-  tree.textContent = [
-   state.ID ? (state.Path?.split(/[\\/]/).pop() || 'Open project') : 'No project open',
-   '  Queries', `    ${definition?.class ?? 'No source query selected'}`,
-   '  Agents', ...(definition ? ['    local-smalltalk'] : []),
-   '  Executions', ...(latestRun ? [`    Run ${latestRun.ID} (${latestRun.State})`] : [])
-  ].join('\n');
+  const query = definition ? [projectTreeItem(definition.class)] : [];
+  const agents = definition ? [projectTreeItem('local-smalltalk')] : [];
+  const runs = latestRun ? [projectTreeItem(`Run ${latestRun.ID} (${latestRun.State})`)] : [];
+  tree.replaceChildren(state.ID
+   ? projectTreeItem(state.Path?.split(/[\\/]/).pop() || 'Open project', [
+      projectTreeItem('Queries', query, 'queries'),
+      projectTreeItem('Agents', agents, 'agents'),
+      projectTreeItem('Executions', runs, 'executions'),
+     ])
+   : projectTreeItem('No project open'));
  }
- const methods = definition?.methods ?? [];
- const protocols = [...new Set([...extraProtocols,...methods.map(method => method.protocol)])];
+ const methods = selectedBuiltin ? [] : definition?.methods ?? [];
+ const protocols = selectedBuiltin ? [] : [...new Set([...extraProtocols,...methods.map(method => method.protocol)])];
  if (classList) {
   const available = [...classes];
   if (definition && !available.some(item=>item.Class===definition.class)) {
@@ -336,31 +420,50 @@ function renderNavigation() {
   const parents = new Map(available.map(item=>[item.Class,item.Superclass]));
   const rows = [];
   const visited = new Set();
-  function add(item, depth) {
+  function add(item, siblings) {
    if (visited.has(item.Class)) return;
    visited.add(item.Class);
-   const button = navigationButton(item.Class,item.Class===definition?.class,()=>{
-    if (item.Version) action(()=>loadClass(item));
+   const button = navigationButton(item.Class,item.Class===(selectedBuiltin ?? definition?.class),()=>{
+    if (item.Builtin) {
+     if (selectedBuiltin !== item.Class) builtinProtocol = builtinSelector = undefined;
+     selectedBuiltin = item.Class;
+     renderNavigation();
+     report(item.Class + ' is a read-only built-in class.' + (item.CanSubclass ? '' : ' It cannot be subclassed.'));
+    } else if (item.Version) {
+     action(()=>loadClass(item));
+    } else {
+     selectedBuiltin = undefined;
+     renderNavigation();
+    }
    });
-   button.style.paddingInlineStart = `${8+Math.min(depth,8)*12}px`;
-   rows.push(button);
-   available.filter(child=>child.Superclass===item.Class).forEach(child=>add(child,depth+1));
+   if (item.Builtin) {
+    button.dataset.builtin = 'true';
+    button.title = item.CanSubclass ? 'Built-in class' : 'Built-in class (sealed)';
+   }
+   const children = [];
+   available.filter(child=>child.Superclass===item.Class).forEach(child=>add(child,children));
+   siblings.push(treeItem(button, item.Class, JSON.stringify(['class', state.ID, item.Class]), children));
   }
-  available.filter(item=>!parents.has(item.Superclass)).forEach(item=>add(item,0));
-  available.forEach(item=>add(item,0));
+  available.filter(item=>!parents.has(item.Superclass)).forEach(item=>add(item,rows));
+  available.forEach(item=>add(item,rows));
   classList.replaceChildren(...rows);
   if (!rows.length) classList.textContent = 'No classes';
  }
- activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
+ renderBuiltinReference();
+ if (!selectedBuiltin) activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
  const browser = classList?.closest('.class-browser');
  if (browser) {
-  browser.querySelector('#delete-class').disabled = !definition || state.Borrowed;
-  browser.querySelector('#delete-protocol').disabled = !activeProtocol || state.Borrowed;
+  browser.querySelector('#delete-class').disabled = !!selectedBuiltin || !definition || state.Borrowed;
+  browser.querySelector('#new-protocol').disabled = !!selectedBuiltin || !definition || state.Borrowed;
+  browser.querySelector('#new-method').disabled = !!selectedBuiltin || !definition || state.Borrowed;
+  browser.querySelector('#source-properties').hidden = !!selectedBuiltin || !definition;
+  browser.querySelector('#delete-protocol').disabled = !!selectedBuiltin || !activeProtocol || state.Borrowed;
   browser.querySelector('#delete-method').disabled = !methods[activeMethodIndex] || methods[activeMethodIndex].protocol!==activeProtocol || state.Borrowed;
   const staged = classes.some(item=>item.Identifier===fields.identifier?.value);
   if (fields.superclass) fields.superclass.readOnly = staged;
   if (fields.slots) fields.slots.readOnly = staged;
  }
+ if (selectedBuiltin) return;
  if (protocolContent) {
   protocolContent.replaceChildren(...protocols.map(protocol => navigationButton(
    protocol, protocol === activeProtocol, () => {activeProtocol = protocol;renderNavigation();}
@@ -376,6 +479,8 @@ function renderNavigation() {
 }
 function navigationButton(label, selected, action) {
  const button = document.createElement('button');
+ button.className = 'navigation-row';
+ button.title = label;
  button.textContent = label;
  button.setAttribute('aria-pressed', String(selected));
  button.onclick = action;
@@ -397,7 +502,7 @@ async function api(Action, extra = {}) {
 async function refresh() {
  const next = await api('state');
  const names = await api('list');
- if (next.ID !== state.ID || !next.ID) classes = [];
+ if (next.ID !== state.ID || !next.ID) {classes = []; selectedBuiltin = undefined;}
  if (next.ID && !next.Borrowed) {
   const catalog = await api('classes',{ProjectID:next.ID}).catch(async error=>{
    if (!(await api('state')).Borrowed) throw error;
@@ -415,7 +520,7 @@ async function refresh() {
 function renderState(next, recover = true) {
  state = next;
  renderNavigation();
- projectContent.querySelector('#project-state').textContent = next.Path ? `${next.Path}\n${next.Borrowed ? 'A run is holding the project open.' : next.Dirty ? 'Unsaved project changes.' : 'Project saved.'}` : 'No project open.';
+ projectContent.querySelector('#project-state').textContent = next.Path ? `${next.Path.split(/[\\/]/).pop()}\n${next.Borrowed ? 'A run is holding the project open.' : next.Dirty ? 'Unsaved project changes.' : 'Project saved.'}` : 'No project open.';
  if (next.ID && !restoredDraft && recover) {
   restoredDraft = true;
   if(documentProject === undefined)documentProject=next.ID;
@@ -488,7 +593,26 @@ async function closeProject(destination) {
 }
 
 function projectPanel() {
-	projectContent = element(`<p id="project-state"></p><label>New project filename <input id="filename" value="project.db"></label><button id="create">Create</button><label>Local projects <select id="files" size="4"></select></label><button id="refresh">Refresh files</button><button id="open">Open selected</button><button id="close">Close project</button><hr><button id="example">Create ArchitectureReview example</button><button id="run-source">Run staged source</button><label>Accepted result root <input id="result-root" value="reviewResult"></label><button id="accept-result">Accept verified result</button><button id="inspect-result">Inspect accepted result</button><hr><button id="save">Save staged project</button><hr><button id="cancel">Cancel run</button><button id="release">Finish run</button><p>Finish the run before accepting its result or changing the project.</p>`);
+ projectContent = element(`<div class="project-settings">
+  <p id="project-state"></p>
+  <label>New project filename <input id="filename" value="project.db"></label>
+  <button id="create">Create</button>
+  <label>Local projects <select id="files" size="4"></select></label>
+  <button id="refresh">Refresh files</button>
+  <button id="open">Open Project</button>
+  <button id="close">Close Project</button>
+  <button id="save">Save Project</button>
+  <hr>
+  <button id="example">Create ReviewNotes example</button>
+  <button id="run-source">Run staged source</button>
+  <label>Saved result name <input id="result-root" value="reviewResult"></label>
+  <button id="accept-result">Accept verified result</button>
+  <button id="inspect-result">Inspect accepted result</button>
+  <hr>
+  <button id="cancel">Cancel run</button>
+  <button id="release">Finish run</button>
+  <p>Finish a successful run before accepting its result or changing the project.</p>
+ </div>`);
  const on=(id,handler)=>projectContent.querySelector('#'+id).onclick=()=>action(handler);
  on('refresh',async()=>{await refresh();report('Project list refreshed.');});
  for (const command of ['create','open']) on(command,async()=>{
@@ -520,9 +644,9 @@ function projectPanel() {
   if (!state.ID) {report('No project is open.');return;}
   if (await closeProject()) report('Project closed.');
  });
- on('cancel',async()=>{await api('cancel');report('Stop requested. Finish the run to return to the project.');});
+ on('cancel',async()=>{await api('cancel');report('Stop requested. Editing becomes available when the run stops.');});
  on('release',async()=>{await api('release');report('Run finished. You can now work with the project.');});
-	on('example',async()=>{if(!await protect('Create example?'))return;const value=await api('create-example');setBuffer(value.query);documentProject=state.ID;report('ArchitectureReview and its local agent were staged. Save explicitly for durability.');});
+	on('example',async()=>{if(!await protect('Create example?'))return;const value=await api('create-example');setBuffer(value.query);documentProject=state.ID;report('ReviewNotes and its local agent were staged. Save explicitly for durability.');});
 	on('run-source',async()=>{if(dirty() || workspaceChanged())throw Error('Stage class changes and the workspace expression before Run.');
  const localAgent = {Kind:'agent',Identifier:'local-smalltalk',Version:1,Text:'smalltalk/local-executor/v1'};
  await api('stage',{Revision:localAgent});const value=await api('run',{Agent:{Identifier:'local-smalltalk',Version:1},Query:{Identifier:fields.identifier.value,Version:Number(fields.version.value)}});latestRun={ID:value.ID,State:value.State};report(`Run ${value.ID} submitted using exact staged revisions.`);});
@@ -577,7 +701,13 @@ function editorPanel() {
  const content = element(`<div class="editor-toolbar"><strong id="method-path"></strong><button id="stage">Stage class changes</button><span id="buffer-state"></span></div>
  <details><summary>Definition properties</summary><div class="identity"><label>Kind <select id="kind"><option>query</option><option>agent</option></select></label><label>Identifier <input id="identifier" value="example"></label><label>Revision <input id="version" type="number" min="1" value="1"></label></div>
  <button id="load">Load exact revision</button><button id="close-document">Close document</button>
- <div id="method-properties" hidden><div class="identity"><label>Protocol <input id="protocol"></label><label>Selector <input id="selector"></label></div></div></details><div id="editor"></div>`);
+ <div id="method-properties" hidden><div class="identity"><label>Protocol <input id="protocol"></label><label>Selector <input id="selector"></label></div></div></details><div id="editor"></div><div id="builtin-reference-panel"><button id="leave-builtin-reference">Back to editor</button><pre id="builtin-reference" aria-label="Built-in method reference"></pre></div>`);
+ builtinReference = content.querySelector('#builtin-reference');
+ content.querySelector('#leave-builtin-reference').onclick = () => {
+  selectedBuiltin = undefined;
+  renderNavigation();
+  editor.focus();
+ };
  methodPath = content.querySelector('#method-path');
  content.classList.add('editor-panel');
  bufferStatus=content.querySelector('#buffer-state');
@@ -604,19 +734,20 @@ function editorPanel() {
  });
  changed();
  const resize=new ResizeObserver(()=>editor?.requestMeasure());resize.observe(content);
- return {element:content,init(){},layout(){editor.requestMeasure();},onShow(){editor.requestMeasure();},dispose(){resize.disconnect();editor.destroy();editor=null;}};
+ return {element:content,init(){},layout(){editor.requestMeasure();},onShow(){editor.requestMeasure();},dispose(){resize.disconnect();editor.destroy();editor=null;builtinReference=null;}};
 }
 function activityPanel() {
 	activityContent=element('<h2>Execution trace</h2><p id="connection">Connecting notifications…</p><pre id="run">No source execution yet.</pre>');
  return {element:activityContent,init(){},dispose(){activityContent=null;}};
 }
 function treePanel() {
- treeContent = element('<pre id="tree" aria-label="Project tree"></pre>');
+ treeContent = element('<ul id="tree" aria-label="Project tree"></ul>');
+ treeContent.classList.add('project-tree');
  renderNavigation();
  return {element:treeContent,init(){},dispose(){treeContent=null;}};
 }
 function browserPanel() {
- const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><div id="classes" class="navigation-list"></div>
+ const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><ul id="classes" class="navigation-list"></ul>
  <details id="source-properties" hidden><summary>Class Properties</summary><label>Class <input id="class-name" readonly></label><label>Superclass <input id="superclass"></label><label>Instance variables <input id="slots" placeholder="Comma-separated names"></label></details></section>
  <section><div class="list-heading"><h2>Protocols</h2><button id="new-protocol">New</button><button id="delete-protocol" aria-label="Delete protocol">Delete</button></div><div id="protocols" class="navigation-list"></div></section>
  <section><div class="list-heading"><h2>Methods</h2><button id="new-method">New</button><button id="delete-method" aria-label="Delete method">Delete</button></div><div id="methods" class="navigation-list"></div></section>`);
@@ -655,7 +786,7 @@ workbench.addEventListener('keydown', event => {
 }, {capture:true});
 
 const dock = createDockview(workbench,{
- theme:themeAbyss,
+ theme:themeGithubLightSpaced,
  disableFloatingGroups:true,
  defaultTabComponent:permanentTab,
  getTabContextMenuItems:()=>[],
@@ -671,7 +802,7 @@ const dock = createDockview(workbench,{
  }
 });
 function defaults() {
- dock.addPanel({id:'tree',component:'tree',title:'Tree',minimumWidth:150});
+ dock.addPanel({id:'tree',component:'tree',title:'Structure',minimumWidth:150});
  dock.addPanel({id:'project',component:'project',title:'Settings',renderer:'always',inactive:true,position:{referencePanel:'tree',direction:'within'}});
  dock.addPanel({id:'browser',component:'browser',title:'Browser',minimumWidth:165,position:{referencePanel:'tree',direction:'right'}});
  dock.addPanel({id:'editor',component:'editor',title:'Editor',position:{referencePanel:'browser',direction:'right'}});
@@ -693,6 +824,7 @@ function restore() {
 	  if(saved.version!==layoutVersion || !data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
   const entries=Object.entries(data.panels ?? {});
 	  if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>id in components && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
+  data.panels.tree.title = 'Structure';
   dock.fromJSON(data);
   if(dock.panels.length!==Object.keys(components).length)throw Error();
  }catch {dock.clear();defaults();storage.remove(layoutKey);report('Invalid or incompatible layout reset.',true);}
@@ -736,9 +868,11 @@ source.addEventListener('workspace',event=>{
  activityContent.querySelector('#connection').textContent='Notifications connected.';
 	activityContent.querySelector('#run').textContent=update.run ? JSON.stringify(update.run,null,2) : 'No source execution yet.';
 	if(inspectorContent&&update.preview)inspectorContent.querySelector('#object-preview').textContent=JSON.stringify(update.preview,null,2);
- if (update.run?.Error) {
+ const diagnosticRun = update.run?.SubmittedAt;
+ if (update.run?.Error && diagnosticRun !== selectedDiagnostic) {
+  selectedDiagnostic = diagnosticRun;
   const match = update.run.Error.match(/(?:^|\n)([^\s]+) ([^\s]+@\d+):(\d+):(\d+):/);
-  if (match && !dirty() && selectedDiagnostic !== update.run.ID) {
+  if (match && !dirty()) {
    const [, documentName, revision, lineNumber, column] = match;
    const current = `${fields.identifier.value}@${fields.version.value}`;
    if (revision === current) {
@@ -747,7 +881,7 @@ source.addEventListener('workspace',event=>{
      activeProtocol = sourceDefinition.methods[methodIndex].protocol;
      selectMethod(methodIndex);
     }
-    const target = documentName === 'workspace' ? workspaceEditor
+    const target = documentName === 'workspace' ? (!workspaceChanged() ? workspaceEditor : null)
      : sourceDefinition?.methods[activeMethodIndex]?.selector === documentName ? editor : null;
     if (target) {
      dock.getPanel(documentName === 'workspace' ? 'workspace' : 'editor').api.setActive();
@@ -756,7 +890,6 @@ source.addEventListener('workspace',event=>{
      const from = line.from + characters.slice(0, Number(column) - 1).join('').length;
      const width = characters[Number(column) - 1]?.length ?? 0;
      target.dispatch({selection: {anchor: from, head: from + width}});
-     selectedDiagnostic = update.run.ID;
     }
    }
   }

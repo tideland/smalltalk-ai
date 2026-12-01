@@ -31,7 +31,7 @@ type ID uint64
 // Class describes a named class with an immutable superclass and slot layout.
 // Its zero value is invalid; create classes through Runtime.NewClass.
 //
-// Implements: J-02@1/AC-06.
+// Implements: J-02@1/AC-06, J-08@1/AC-01.
 type Class struct {
 	runtime    *Runtime
 	id         ID
@@ -40,6 +40,8 @@ type Class struct {
 	slots      map[string]bool
 	methods    map[string]nativeMethod
 	sealed     bool
+	builtin    bool
+	abstract   bool
 }
 
 // ID returns the class's stable runtime-local identity.
@@ -199,7 +201,7 @@ func (a *Activation) SetSlot(name string, value *Object) error {
 // Use NewRuntime to initialize it, and do not copy it after initialization.
 // Its operations are not concurrency-safe.
 //
-// Implements: J-02@1, J-03@1.
+// Implements: J-02@1, J-03@1, J-07@1/AC-02.
 type Runtime struct {
 	scope       string
 	next        ID
@@ -207,11 +209,12 @@ type Runtime struct {
 	nilObject   *Object
 	trueObject  *Object
 	falseObject *Object
+	blockClass  *Class
 }
 
 // NewRuntime creates the core class hierarchy, singleton values, and methods.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -225,7 +228,10 @@ func NewRuntime() *Runtime {
 	r.addNative(root, "=", 1, func(a *Activation) (*Object, error) {
 		return r.Boolean(equal(a.receiver, a.args[0])), nil
 	})
+	r.installCollectionClasses(root)
+	r.installBlocks(root)
 	r.installCollections()
+	r.installSequenceProtocols()
 	return r
 }
 
@@ -244,7 +250,7 @@ func (r *Runtime) nextID() ID {
 //
 // Implements: J-02@1/AC-06.
 func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
-	c := &Class{runtime: r, id: r.nextID(), name: name, superclass: superclass, sealed: sealed,
+	c := &Class{runtime: r, id: r.nextID(), name: name, superclass: superclass, sealed: sealed, builtin: true,
 		slots: make(map[string]bool), methods: make(map[string]nativeMethod)}
 	r.classes[name] = c
 	return c
@@ -262,7 +268,7 @@ func (r *Runtime) Class(name string) (*Class, bool) {
 // Class names must be unique; slot names must be nonempty, unique, and absent
 // from all superclasses. Invalid definitions leave the registry unchanged.
 //
-// Implements: J-02@1/AC-02, J-02@1/AC-06.
+// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03.
 func (r *Runtime) NewClass(name string, superclass *Class, slots ...string) (*Class, error) {
 	if err := r.checkClass(superclass); err != nil {
 		return nil, err
@@ -287,6 +293,7 @@ func (r *Runtime) NewClass(name string, superclass *Class, slots ...string) (*Cl
 	}
 	c := r.newClass(name, superclass, false)
 	c.slots = declared
+	c.builtin = false
 	return c, nil
 }
 
@@ -328,16 +335,20 @@ func (r *Runtime) newObject(c *Class, payload any) *Object {
 	return o
 }
 
-// New creates an instance of an ordinary class with nil-initialized slots.
-// Kernel classes require their dedicated constructors to ensure valid payloads.
+// New allocates an ordinary object or an ordered collection with initialized storage.
 //
-// Implements: J-02@1/AC-02, J-02@1/AC-06.
+// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03.
 func (r *Runtime) New(c *Class) (*Object, error) {
 	if err := r.checkClass(c); err != nil {
 		return nil, err
 	}
-	if c.sealed {
-		return nil, fmt.Errorf("%w: use the %s constructor", ErrClass, c.name)
+	if c.sealed || c.abstract {
+		return nil, fmt.Errorf("%w: %s does not support new", ErrClass, c.name)
+	}
+	for parent := c; parent != nil; parent = parent.superclass {
+		if parent == r.classes["OrderedCollection"] {
+			return r.newObject(c, &orderedCollection{}), nil
+		}
 	}
 	return r.newObject(c, nil), nil
 }
@@ -371,12 +382,12 @@ func (r *Runtime) String(value string) *Object { return r.newObject(r.classes["S
 // The explicit nonnegative arity is checked before dispatch. Kernel class methods
 // are sealed; selector syntax and Smalltalk source parsing are outside J-02.
 //
-// Implements: J-02@1/AC-01, J-03@1/AC-04.
+// Implements: J-02@1/AC-01, J-03@1/AC-04, J-08@1/AC-01.
 func (r *Runtime) DefineMethod(c *Class, selector string, arity int, method NativeMethod) error {
 	if err := r.checkClass(c); err != nil {
 		return err
 	}
-	if c.sealed {
+	if c.builtin && c.name != "Object" {
 		return fmt.Errorf("%w: %s is sealed", ErrClass, c.name)
 	}
 	if selector == "" || strings.TrimSpace(selector) != selector || arity < 0 || method == nil {

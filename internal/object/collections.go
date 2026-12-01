@@ -82,9 +82,10 @@ func (r *Runtime) OrderedCollection() *Object {
 // installCollections installs the minimal dictionary, set, and sequence protocols.
 // Equality ignores user-defined = methods so mutable keys remain findable.
 //
-// Implements: J-02@1/AC-03, J-02@1/AC-04, J-02@1/AC-05.
+// Implements: J-02@1/AC-03, J-02@1/AC-04, J-02@1/AC-05, J-07@1/AC-04.
 func (r *Runtime) installCollections() {
 	d := r.classes["Dictionary"]
+	r.addNative(d, "keysAndValuesDo:", 1, r.keysAndValuesDo)
 	r.addNative(d, "at:put:", 2, func(a *Activation) (*Object, error) {
 		values := a.receiver.payload.(dictionary)
 		k := key(a.args[0])
@@ -111,6 +112,7 @@ func (r *Runtime) installCollections() {
 		return r.Integer(int64(len(a.receiver.payload.(dictionary)))), nil
 	})
 	s := r.classes["Set"]
+	r.addNative(s, "do:", 1, r.setDo)
 	r.addNative(s, "add:", 1, func(a *Activation) (*Object, error) {
 		values := a.receiver.payload.(set)
 		k := key(a.args[0])
@@ -127,6 +129,7 @@ func (r *Runtime) installCollections() {
 		return r.Integer(int64(len(a.receiver.payload.(set)))), nil
 	})
 	c := r.classes["OrderedCollection"]
+	r.addNative(c, "do:", 1, r.collectionDo)
 	r.addNative(c, "add:", 1, func(a *Activation) (*Object, error) {
 		values := a.receiver.payload.(*orderedCollection)
 		values.elements = append(values.elements, a.args[0])
@@ -152,6 +155,10 @@ func (r *Runtime) installCollections() {
 	r.addNative(c, "size", 0, func(a *Activation) (*Object, error) {
 		return r.Integer(int64(len(a.receiver.payload.(*orderedCollection).elements))), nil
 	})
+	for _, selector := range []string{"do:", "at:", "at:put:", "size"} {
+		r.classes["Array"].methods[selector] = c.methods[selector]
+	}
+	r.addNative(d, "do:", 1, r.dictionaryDo)
 }
 
 // collectionIndex checks a one-based integer index before converting it to Go's index.
@@ -166,4 +173,103 @@ func collectionIndex(value *Object, length int) (int, error) {
 		return 0, fmt.Errorf("%w: %d for size %d", ErrIndex, index, length)
 	}
 	return int(index - 1), nil
+}
+
+// collectionDo visits a snapshot of the original elements in collection order.
+//
+// Implements: J-07@1/AC-04, J-07@1/AC-05.
+func (r *Runtime) collectionDo(a *Activation) (*Object, error) {
+	block := a.args[0]
+	if _, err := checkBlock(block, 1); err != nil {
+		return nil, err
+	}
+	ctx := a.Context()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	elements := append([]*Object(nil), a.receiver.payload.(*orderedCollection).elements...)
+	return r.visitElements(a, elements)
+}
+
+// setDo visits each original Set member once in unspecified order.
+//
+// Implements: J-07@1/AC-04, J-07@1/AC-05.
+func (r *Runtime) setDo(a *Activation) (*Object, error) {
+	if _, err := checkBlock(a.args[0], 1); err != nil {
+		return nil, err
+	}
+	ctx := a.Context()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	members := a.receiver.payload.(set)
+	elements := make([]*Object, 0, len(members))
+	for _, member := range members {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		elements = append(elements, member)
+	}
+	return r.visitElements(a, elements)
+}
+
+// visitElements sends each snapshotted element to the validated block and returns the receiver.
+//
+// Implements: J-07@1/AC-04, J-07@1/AC-05.
+func (r *Runtime) visitElements(a *Activation, elements []*Object) (*Object, error) {
+	ctx := a.Context()
+	block := a.args[0]
+	for _, element := range elements {
+		if _, err := r.SendContext(ctx, block, "value:", element); err != nil {
+			return nil, err
+		}
+	}
+	return a.receiver, ctx.Err()
+}
+
+// dictionaryDo visits the initial Dictionary values, one per entry, in unspecified order.
+//
+// Implements: J-08@1/AC-02.
+func (r *Runtime) dictionaryDo(a *Activation) (*Object, error) {
+	if _, err := checkBlock(a.args[0], 1); err != nil {
+		return nil, err
+	}
+	ctx := a.Context()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d := a.receiver.payload.(dictionary)
+	values := make([]*Object, 0, len(d))
+	for _, entry := range d {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		values = append(values, entry.value)
+	}
+	return r.visitElements(a, values)
+}
+
+// keysAndValuesDo visits a snapshot of dictionary pairs in unspecified order.
+//
+// Implements: J-07@1/AC-04, J-07@1/AC-05.
+func (r *Runtime) keysAndValuesDo(a *Activation) (*Object, error) {
+	block := a.args[0]
+	if _, err := checkBlock(block, 2); err != nil {
+		return nil, err
+	}
+	ctx := a.Context()
+	values := a.receiver.payload.(dictionary)
+	entries := make([]dictionaryEntry, 0, len(values))
+	for _, entry := range values {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	for _, entry := range entries {
+		if _, err := r.SendContext(ctx, block, "value:value:", entry.key, entry.value); err != nil {
+			return nil, err
+		}
+	}
+	return a.receiver, ctx.Err()
 }

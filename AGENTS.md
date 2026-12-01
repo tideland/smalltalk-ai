@@ -25,6 +25,11 @@ as adopted work or invent missing scope. Preserve historical versioned jobs,
 queries, agent instructions, decisions, and run records in their existing paths.
 Distinguish implemented, reviewed, and committed states.
 
+Maintain the root CHANGELOG.md for user-facing product changes. Add concise
+entries under [Unreleased], grouped by Added, Changed, Fixed, or Removed as
+applicable. Preserve existing entries and release history. Keep development
+evidence in development/runs/.
+
 ## Go source traceability
 
 After the behavioral description in each maintained function, method, and type

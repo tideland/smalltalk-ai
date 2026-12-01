@@ -1,4 +1,4 @@
-# Smalltalk AI subset 1
+# Smalltalk AI source dialect
 
 This package interprets source over `internal/object`. It does not translate
 Smalltalk to Go, and it has no database, HTTP, file, process, network, or provider
@@ -28,7 +28,9 @@ KeywordExpression := BinaryExpression (Keyword BinaryExpression)*
 BinaryExpression  := UnaryExpression (BinarySelector UnaryExpression)*
 UnaryExpression   := Primary Identifier*
 Primary      := Integer | String | true | false | nil | self | Identifier
-              | "(" Expression ")"
+              | "(" Expression ")" | Block
+Block        := "[" BlockArguments? Temporaries? (Statement (Period Statement)* Period?)? "]"
+BlockArguments := ":" Identifier (":" Identifier)? "|"
 Workspace    := Temporaries? (Statement (Period | EndOfInput))*
 ```
 
@@ -36,7 +38,7 @@ Workspace    := Temporaries? (Statement (Period | EndOfInput))*
 send consumes one binary-expression argument per keyword. Receiver and arguments
 evaluate left to right. Unary sends bind before binary sends, binary sends bind
 before keyword sends, and binary sends associate left to right. A workspace does
-not accept `^`. Blocks, cascades, symbols, arrays, `super`, non-local returns,
+not accept `^`. Cascades, symbols, arrays, `super`, non-local returns,
 loops, reflection, and unknown syntax are rejected.
 
 ## Semantics and limits
@@ -47,10 +49,59 @@ by the method's defining class. They cannot write arguments, `self`, or literals
 There is no implicit variable creation. A method without an explicit return
 returns `self`; a workspace returns its last expression or nil when empty.
 
-Only `ClassName new` is accepted as a named class receiver. `Dictionary new`,
-`Set new`, and `OrderedCollection new` call the existing runtime constructors.
-No first-class classes or general class-side methods are added. Normal runtime
-dispatch determines selectors, arity, inheritance, and private-slot access.
+Blocks can declare zero, one, or two arguments and are invoked with `value`,
+`value:`, or `value:value:`. They return their last expression or nil when
+empty. Argument counts must match. A block reads the nearest lexical declaration,
+including captured method arguments, `self`, and the defining class's slots.
+Assignments to captured temporaries update the shared binding. Inner arguments
+and temporaries shadow enclosing declarations, arguments are read-only, and
+temporaries start at nil for each invocation. For example,
+`[:x | | copy | copy := x. copy] value: 42` evaluates to `42`. A returned
+block can be called within the same source execution. Non-local returns
+(`^` in a block body) produce a syntax diagnostic.
+
+Boolean `ifTrue:`, `ifFalse:`, and `ifTrue:ifFalse:` take zero-argument
+blocks. The selected body alone runs, and its value is returned. A skipped
+one-branch conditional returns nil. The argument expressions themselves follow
+ordinary eager message evaluation.
+
+`OrderedCollection>>do:` takes a one-argument block and visits the initial
+elements in order. `Set>>do:` takes a one-argument block and visits each
+initial member once in unspecified order. `Dictionary>>keysAndValuesDo:` takes
+a two-argument block and visits the initial pairs in unspecified order. Assigning, adding, or
+replacing entries during iteration affects later iterations. The current
+traversal retains its initial references, so changes inside referenced objects
+are still visible. All three messages return their receiver. Block calls, including
+empty callbacks, use the same execution budget and cancellation context as
+source methods.
+
+The Inspector can show a live closure's identity and class. Saving a root
+graph that reaches a live closure fails without changing the last durable
+save. Source text containing block literals can be saved and reopened.
+See the [getting-started example](../../docs/getting-started.md) and
+[J-07@1](../../development/jobs/J-07@1.md).
+
+`ClassName new` constructs ordinary classes and supported built-in collections.
+`Array new: 3` creates a fixed-size sequence of three nil elements. Array
+uses one-based `at:` and `at:put:`, and supports `size` and `do:`. Array
+length is capped at 100,000. `Array new` creates an empty array.
+
+Integer `to:` and `to:by:` construct an immutable, lazy Interval with an
+inclusive bound. For example, `5 to: 1 by: -2` represents 5, 3, 1. Its
+messages are `at:`, `size`, and `do:`. The step must be nonzero. A step
+pointing away from the bound produces an empty interval.
+
+Collection provides `collect:` and `select:` through the receiver's `do:`.
+Both return an OrderedCollection in traversal order. `select:` requires a
+Boolean predicate. `Dictionary>>do:` passes values. Use
+`keysAndValuesDo:` when both the key and value are needed.
+
+Array, Interval, and OrderedCollection inherit from SequenceableCollection.
+Set and Dictionary inherit directly from Collection. A project-defined
+OrderedCollection subclass inherits its element storage and messages and can
+declare its own slots. Version 1 object snapshots reopen with their original
+identities unless a legacy project already uses a newly reserved built-in
+class name. A subsequent Save writes version 2 in the same bbolt layout.
 
 The source envelope fields are `schema`, `class`, `superclass`, `slots`, `methods`,
 and `workspace`. Each ordered method contains `protocol`, `selector`, and exact

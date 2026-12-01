@@ -157,7 +157,7 @@ func (s *Service) Open(path string, create bool) error {
 // Stage adds an immutable definition revision without committing storage.
 // An identical existing revision is a no-op, including its dirty-state effect.
 //
-// Implements: J-05@1/AC-04, J-05@1/AC-07.
+// Implements: J-05@1/AC-04, J-05@1/AC-07, J-08@1/AC-01.
 func (s *Service) Stage(revision project.Revision) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,6 +173,9 @@ func (s *Service) Stage(revision project.Revision) error {
 			return err
 		}
 		if source {
+			if parent, exists := s.project.Runtime().Class(definition.Superclass); exists && !parent.CanSubclass() {
+				return fmt.Errorf("class %s cannot be subclassed", definition.Superclass)
+			}
 			for _, existing := range s.project.Revisions() {
 				if existing.Kind != "query" || (existing.Identifier == revision.Identifier && existing.Version == revision.Version) {
 					continue
@@ -202,22 +205,38 @@ func (s *Service) Stage(revision project.Revision) error {
 
 // ClassRevision identifies a source class and its latest staged definition.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05.
 type ClassRevision struct {
 	Class, Superclass, Identifier string
 	Version                       int
+	Builtin, CanSubclass          bool
+	Methods                       []object.MethodReference
 }
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return nil, err
 	}
-	return s.classes()
+	classes, err := s.classes()
+	if err != nil {
+		return nil, err
+	}
+	for i := range classes {
+		classes[i].CanSubclass = true
+	}
+	for _, c := range s.project.Runtime().BuiltinClasses() {
+		entry := ClassRevision{Class: c.Name(), Builtin: true, CanSubclass: c.CanSubclass(), Methods: c.BuiltinMethods()}
+		if parent := c.Superclass(); parent != nil {
+			entry.Superclass = parent.Name()
+		}
+		classes = append(classes, entry)
+	}
+	return classes, nil
 }
 
 const deletedClassRevision = "smalltalk-ai/deleted-class/v1"
@@ -242,7 +261,7 @@ func (s *Service) classes() ([]ClassRevision, error) {
 			return nil, err
 		}
 		if source && revision.Version > latest[definition.Class].Version {
-			latest[definition.Class] = ClassRevision{definition.Class, definition.Superclass, revision.Identifier, revision.Version}
+			latest[definition.Class] = ClassRevision{Class: definition.Class, Superclass: definition.Superclass, Identifier: revision.Identifier, Version: revision.Version}
 		}
 	}
 	for name, class := range latest {
@@ -391,22 +410,63 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 	return run, nil
 }
 
-// ExampleDefinition returns the deterministic ArchitectureReview query and local execution-agent definitions.
+// ExampleDefinition returns the ReviewNotes class and workspace from the getting-started guide.
 //
-// Implements: J-06@1/AC-04.
+// Implements: J-08@3/AC-07.
 func ExampleDefinition() (project.Revision, project.Revision, error) {
-	definition := smalltalk.Definition{Schema: smalltalk.Schema, Class: "ArchitectureReview", Superclass: "Object", Methods: []smalltalk.Method{{Protocol: "evaluation", Selector: "review:", Source: "review: aSpecification\n    | result |\n    result := Dictionary new.\n    result at: 'specification' put: aSpecification.\n    result at: 'status' put: 'reviewed locally'.\n    ^ result"}}, Workspace: "ArchitectureReview new review: 'Example specification'"}
+	definition := smalltalk.Definition{
+		Schema: smalltalk.Schema, Class: "ReviewNotes", Superclass: "Object",
+		Slots: []string{"title", "findings"},
+		Methods: []smalltalk.Method{
+			{Protocol: "initialization", Selector: "initialize", Source: `initialize
+    title := 'Untitled review'.
+    findings := OrderedCollection new.
+    ^ self`},
+			{Protocol: "accessing", Selector: "title", Source: `title
+    ^ title`},
+			{Protocol: "accessing", Selector: "title:", Source: `title: aString
+    title := aString.
+    ^ self`},
+			{Protocol: "accessing", Selector: "addFinding:", Source: `addFinding: aString
+    findings add: aString.
+    ^ self`},
+			{Protocol: "accessing", Selector: "findingAt:", Source: `findingAt: anIndex
+    ^ findings at: anIndex`},
+			{Protocol: "accessing", Selector: "findingCount", Source: `findingCount
+    ^ findings size`},
+			{Protocol: "accessing", Selector: "copyFindings", Source: `copyFindings
+    | copy |
+    copy := OrderedCollection new.
+    findings do: [:finding |
+        copy add: finding
+    ].
+    ^ copy`},
+		},
+		Workspace: `| review byCategory report |
+review := ReviewNotes new initialize.
+review addFinding: 'Check the backup procedure'.
+review addFinding: 'Document the rollback procedure'.
+byCategory := Dictionary new.
+byCategory at: 'release' put: review copyFindings.
+report := Dictionary new.
+byCategory keysAndValuesDo: [:category :entries |
+    report at: category put: entries size
+].
+report at: 'firstFinding' put: (review copyFindings at: 1).
+report`,
+	}
 	text, err := smalltalk.Encode(definition)
 	if err != nil {
 		return project.Revision{}, project.Revision{}, err
 	}
-	return project.Revision{Kind: "query", Identifier: "architecture-review", Version: 1, Text: text}, project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: "smalltalk/local-executor/v1"}, nil
+	return project.Revision{Kind: "query", Identifier: "review-notes", Version: 1, Text: text},
+		project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: "smalltalk/local-executor/v1"}, nil
 }
 
 // StartSource submits the exact staged source and local-agent revisions through J-04 with a service-owned deadline.
 // Browser request and event-stream lifetimes do not control this execution context.
 //
-// Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06.
+// Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06, J-08@3/AC-06.
 func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -494,7 +554,23 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 	s.runner = runner
 	s.runCancel = cancel
 	s.state.Borrowed = true
+	go s.releaseUnsuccessfulSource(run)
 	return run, nil
+}
+
+// releaseUnsuccessfulSource joins a failed or cancelled source run if it still owns the project.
+//
+// Implements: J-08@3/AC-06.
+func (s *Service) releaseUnsuccessfulSource(run *agent.Run) {
+	record, _ := run.Wait(context.Background())
+	if record.State != agent.Failed && record.State != agent.Cancelled {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == run {
+		s.release()
+	}
 }
 
 // sourceRevision copies an exact agent-run query into the interpreter's storage-independent input type.

@@ -140,6 +140,8 @@ func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*P
 			n.Truncated = len([]rune(value)) > stringLimit
 		case bool:
 			n.Value = fmt.Sprint(value)
+		case interval:
+			n.Value = fmt.Sprintf("%d to: %d by: %d", value.start, value.stop, value.step)
 		}
 		add := func(name string, key, value *Object) error {
 			if remaining <= 0 {
@@ -249,7 +251,7 @@ type EntryState struct{ Key, Value ID }
 // ObjectState records one object; its class determines the permitted payload.
 // Text is a Go string, including arbitrary bytes; adapters must encode it losslessly.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04.
 type ObjectState struct {
 	ID       ID
 	Class    ID
@@ -259,14 +261,15 @@ type ObjectState struct {
 	Boolean  bool
 	Entries  []EntryState
 	Elements []ID
+	Interval [3]int64
 }
 
 // Capture traverses named roots and singleton values, retaining every class and the allocation high-water mark.
-// Unregistered native methods fail explicitly, including methods on unreachable classes.
+// Unregistered native methods and reachable live block closures fail explicitly.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04.
 func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
-	s := Snapshot{Version: 1, Scope: r.scope, HighWater: r.next, Roots: make(map[string]ID)}
+	s := Snapshot{Version: 2, Scope: r.scope, HighWater: r.next, Roots: make(map[string]ID)}
 	for _, c := range r.classes {
 		cs := ClassState{ID: c.id, Name: c.name}
 		if c.superclass != nil {
@@ -318,6 +321,10 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 		}
 		switch payload := o.payload.(type) {
 		case nil:
+		case interval:
+			os.Interval = [3]int64{payload.start, payload.stop, payload.step}
+		case blockClosure:
+			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:
 			os.Integer = payload
 		case string:
@@ -367,42 +374,61 @@ func Restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04.
 func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error) {
-	if s.Version != 1 {
-		return nil, nil, fmt.Errorf("unsupported snapshot version %d; supported version is 1", s.Version)
+	if s.Version != 1 && s.Version != 2 {
+		return nil, nil, fmt.Errorf("unsupported snapshot version %d; supported versions are 1 and 2", s.Version)
 	}
 	if len(s.Scope) < 26 || len(s.Scope) > 128 || strings.Trim(s.Scope, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
 		return nil, nil, fmt.Errorf("invalid project identity scope %q", s.Scope)
 	}
 	r := NewRuntime()
-	kernel := make(map[ID]*Class)
-	for _, c := range r.classes {
-		kernel[c.id] = c
-	}
+	kernel := r.BuiltinClasses()
 	classes := make(map[ID]*Class)
 	used := make(map[ID]bool)
 	definitions := make(map[ID]ClassState)
+	classIDs := make(map[string]ID)
 	for _, cs := range s.Classes {
-		if cs.ID == 0 || cs.ID > s.HighWater || used[cs.ID] {
-			return nil, nil, fmt.Errorf("invalid or duplicate class identity %d (high-water %d)", cs.ID, s.HighWater)
+		if cs.ID == 0 || cs.ID > s.HighWater || used[cs.ID] || classIDs[cs.Name] != 0 {
+			return nil, nil, fmt.Errorf("invalid or duplicate class %q at identity %d", cs.Name, cs.ID)
 		}
 		used[cs.ID] = true
 		definitions[cs.ID] = cs
-		if c := kernel[cs.ID]; c != nil {
-			super := ID(0)
-			if c.superclass != nil {
-				super = c.superclass.id
-			}
-			if cs.Name != c.name || cs.Super != super || len(cs.Slots) != 0 || (c.sealed && len(cs.Methods) != 0) {
-				return nil, nil, fmt.Errorf("incompatible kernel class %s at identity %d", c.name, cs.ID)
-			}
-			classes[cs.ID] = c
-		}
+		classIDs[cs.Name] = cs.ID
 	}
-	for id := range kernel {
-		if classes[id] == nil {
-			return nil, nil, fmt.Errorf("missing kernel class identity %d", id)
+	var missing []*Class
+	for _, c := range kernel {
+		id := classIDs[c.name]
+		legacy := c.id < r.nilObject.id
+		if s.Version == 1 && !legacy {
+			if id != 0 {
+				return nil, nil, fmt.Errorf("legacy project defines newly reserved class %s", c.name)
+			}
+			missing = append(missing, c)
+			continue
+		}
+		if id == 0 || (legacy && id != c.id) {
+			return nil, nil, fmt.Errorf("missing or incompatible kernel class %s", c.name)
+		}
+		cs := definitions[id]
+		var super ID
+		if c.superclass != nil {
+			super = classIDs[c.superclass.name]
+			if s.Version == 1 {
+				super = classIDs["Object"]
+			}
+		}
+		if cs.Super != super || len(cs.Slots) != 0 || (c.name != "Object" && len(cs.Methods) != 0) {
+			return nil, nil, fmt.Errorf("incompatible kernel class %s at identity %d", c.name, id)
+		}
+		c.id = id
+		classes[id] = c
+	}
+	if s.Version == 1 {
+		for _, cs := range s.Classes {
+			if classes[cs.ID] == nil && cs.Super == r.classes["OrderedCollection"].id {
+				return nil, nil, fmt.Errorf("legacy project has unsupported OrderedCollection subclass %s", cs.Name)
+			}
 		}
 	}
 	for len(classes) < len(s.Classes) {
@@ -463,7 +489,14 @@ func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 		clean.Slots = nil
 		clean.ID = 0
 		clean.Class = 0
-		switch o.class.name {
+		kind := o.class.name
+		for c := o.class.superclass; c != nil; c = c.superclass {
+			if c == r.classes["OrderedCollection"] {
+				kind = c.name
+				break
+			}
+		}
+		switch kind {
 		case "UndefinedObject":
 			if o != r.nilObject {
 				return nil, nil, fmt.Errorf("extra nil singleton at identity %d", os.ID)
@@ -486,7 +519,19 @@ func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 		case "Set":
 			o.payload = make(set)
 			clean.Elements = nil
-		case "OrderedCollection":
+		case "Interval":
+			value, err := makeInterval(os.Interval[0], os.Interval[1], os.Interval[2])
+			if err != nil {
+				return nil, nil, err
+			}
+			o.payload = value
+			clean.Interval = [3]int64{}
+		case "Collection", "SequenceableCollection":
+			return nil, nil, fmt.Errorf("abstract class %s has an instance", kind)
+		case "OrderedCollection", "Array":
+			if kind == "Array" && len(os.Elements) > maxArraySize {
+				return nil, nil, fmt.Errorf("invalid Array size on object %d", os.ID)
+			}
 			o.payload = &orderedCollection{}
 			clean.Elements = nil
 		}
@@ -565,6 +610,12 @@ func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 	}
 	r.scope = s.Scope
 	r.next = s.HighWater
+	if uint64(^ID(0)-r.next) < uint64(len(missing)) {
+		return nil, nil, fmt.Errorf("insufficient identities to upgrade snapshot")
+	}
+	for _, c := range missing {
+		c.id = r.nextID()
+	}
 	// Resolve host code only after structural validation has succeeded.
 	for id, cs := range definitions {
 		selectors := make(map[string]bool)

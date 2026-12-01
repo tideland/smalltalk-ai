@@ -78,7 +78,10 @@ func New(directory, host string, service *workspace.Service) (*Server, error) {
 	if _, err := rand.Read(secret[:]); err != nil {
 		return nil, err
 	}
-	return &Server{Service: service, root: root, host: host, token: hex.EncodeToString(secret[:]), done: make(chan struct{})}, nil
+	return &Server{
+		Service: service, root: root, host: host, token: hex.EncodeToString(secret[:]),
+		done: make(chan struct{}), logger: log.New(os.Stderr, "", log.LstdFlags),
+	}, nil
 }
 
 // URL returns the local launch URL with its capability in the fragment.
@@ -103,9 +106,7 @@ func (s *Server) Stop() error {
 //
 // Implements: J-05@1/AC-02, J-06@1/AC-09.
 func (s *Server) logAction(action, label string) {
-	if s.logger != nil {
-		s.logger.Printf("%s %q", action, label)
-	}
+	s.logger.Printf("%s %q", action, label)
 }
 
 // ServeHTTP enforces authority, origin, capability, and bounded JSON commands.
@@ -380,7 +381,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": s.Service.ExecutionTrace()}
+			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": s.Service.ExecutionTrace()}
 		}
 		value := map[string]any{"state": s.Service.Snapshot(), "run": run, "preview": s.Service.ExecutionPreview()}
 		data, _ := json.Marshal(value)
@@ -402,11 +403,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run listens only on IPv4 loopback and serves until context cancellation.
-// It prints the capability URL to output and writes lifecycle logs to diagnostics.
+// It prints the capability URL to output and writes lifecycle and HTTP server logs to process stderr.
 // On cancellation it stops streams, joins native work, and closes storage.
 //
 // Implements: J-05@1/AC-01, J-05@1/AC-03.
-func Run(ctx context.Context, directory string, port int, output, diagnostics io.Writer) error {
+func Run(ctx context.Context, directory string, port int, output io.Writer) error {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
@@ -416,12 +417,12 @@ func Run(ctx context.Context, directory string, port int, output, diagnostics io
 	if err != nil {
 		return err
 	}
-	app.logger = log.New(diagnostics, "", log.LstdFlags)
 	defer app.Stop()
-	server := &http.Server{Handler: app, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: app, ErrorLog: app.logger, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)
 	go func() { finished <- server.Serve(listener) }()
 	fmt.Fprintln(output, "Workspace:", app.URL())
+	app.logAction("workspace listening", listener.Addr().String())
 	select {
 	case err := <-finished:
 		if errors.Is(err, http.ErrServerClosed) {

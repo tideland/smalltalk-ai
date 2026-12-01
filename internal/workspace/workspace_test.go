@@ -228,9 +228,9 @@ func TestSourceAcceptanceAndRestore(t *testing.T) {
 	}
 }
 
-// TestSourceProcessRestore verifies persistent source descriptors and inherited dispatch in a fresh Go process.
+// TestSourceProcessRestore verifies persistent source descriptors and inherited block dispatch in a fresh Go process.
 //
-// Verifies: J-06@1/AC-07, J-06@1/AC-08.
+// Verifies: J-06@1/AC-07, J-06@1/AC-08, J-07@1/AC-02, J-07@1/AC-06.
 func TestSourceProcessRestore(t *testing.T) {
 	path := os.Getenv("SMALLTALK_SOURCE_RESTORE_PATH")
 	if path != "" {
@@ -239,7 +239,7 @@ func TestSourceProcessRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.Shutdown()
-		revision, ok, err := s.Revision("query", "architecture-review", 1)
+		revision, ok, err := s.Revision("query", "review-notes", 1)
 		check(t, err)
 		if !ok {
 			t.Fatal("query revision missing")
@@ -248,16 +248,16 @@ func TestSourceProcessRestore(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("definition: %v", err)
 		}
-		result, err := smalltalk.Execute(context.Background(), s.project.Runtime(), definition.Workspace, "architecture-review@1")
+		result, err := smalltalk.Execute(context.Background(), s.project.Runtime(), definition.Workspace, "review-notes@1")
 		if err != nil {
 			t.Fatalf("restored method execution: %v", err)
 		}
-		value, err := s.project.Runtime().Send(result, "at:", s.project.Runtime().String("status"))
+		value, err := s.project.Runtime().Send(result, "at:", s.project.Runtime().String("firstFinding"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if text, _ := value.Text(); text != "reviewed locally" {
-			t.Fatalf("status=%q", text)
+		if text, _ := value.Text(); text != "Check the backup procedure" {
+			t.Fatalf("firstFinding=%q", text)
 		}
 		rt := s.project.Runtime()
 		child, err := smalltalk.Execute(context.Background(), rt, "RestoreChild new", "restore-child")
@@ -292,8 +292,8 @@ func TestSourceProcessRestore(t *testing.T) {
 	for _, definition := range []smalltalk.Definition{
 		{Schema: smalltalk.Schema, Class: "RestoreParent", Superclass: "Object", Slots: []string{"secret"},
 			Methods: []smalltalk.Method{
-				{Protocol: "accessing", Selector: "store:", Source: "store: value\n    secret := value. ^ self"},
-				{Protocol: "accessing", Selector: "secret", Source: "secret\n    ^ secret"},
+				{Protocol: "accessing", Selector: "store:", Source: "store: value\n    [secret := value] value. ^ self"},
+				{Protocol: "accessing", Selector: "secret", Source: "secret\n    ^ [secret] value"},
 			}},
 		{Schema: smalltalk.Schema, Class: "RestoreChild", Superclass: "RestoreParent"},
 	} {
@@ -338,7 +338,7 @@ func TestCorruptSourceDescriptor(t *testing.T) {
 			return err
 		}
 		for _, class := range snapshot.Classes {
-			if class.Name != "ArchitectureReview" {
+			if class.Name != "ReviewNotes" {
 				continue
 			}
 			class.Methods[0].Binding.Version++

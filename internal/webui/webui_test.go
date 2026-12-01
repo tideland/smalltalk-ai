@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -240,7 +239,7 @@ func TestRunCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var output bytes.Buffer
-	if err := Run(ctx, t.TempDir(), 0, &output, io.Discard); err != nil {
+	if err := Run(ctx, t.TempDir(), 0, &output); err != nil {
 		if !strings.Contains(err.Error(), "operation not permitted") {
 			t.Fatal(err)
 		}
@@ -248,10 +247,10 @@ func TestRunCancellation(t *testing.T) {
 	} else if !strings.Contains(output.String(), "http://127.0.0.1:") {
 		t.Fatal(output.String())
 	}
-	if err := Run(ctx, t.TempDir(), -1, &output, io.Discard); err == nil {
+	if err := Run(ctx, t.TempDir(), -1, &output); err == nil {
 		t.Fatal("invalid port accepted")
 	}
-	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output, io.Discard); err == nil {
+	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output); err == nil {
 		t.Fatal("missing directory accepted")
 	}
 	// Verify cancelled request contexts terminate streams without closing the service.
@@ -292,5 +291,50 @@ func (s *streamRecorder) Flush() {
 	select {
 	case s.flushed <- struct{}{}:
 	default:
+	}
+}
+
+// TestLifecycleStderr verifies that a newly constructed server logs directly to process stderr.
+//
+// Verifies: J-06@2/AC-09.
+func TestLifecycleStderr(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stderr.log")
+	stderr, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	original := os.Stderr
+	os.Stderr = stderr
+	app, err := New(dir, "127.0.0.1:12345", workspace.New(nil))
+	os.Stderr = original
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Stop() })
+
+	for _, c := range []command{
+		{Action: "create", Name: "logging.db"},
+		{Action: "draft-event", Revision: project.Revision{Kind: "created method draft"}, Name: "Example › test"},
+		{Action: "stage", Revision: project.Revision{Kind: "query", Identifier: "example", Version: 1, Text: "private source text"}},
+		{Action: "save"},
+		{Action: "close"},
+	} {
+		if response := request(t, app, c); response.Code != 200 {
+			t.Fatalf("%s: %s", c.Action, response.Body.String())
+		}
+	}
+	logged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"created project", "created method draft", "staged definition", "saved project", "closed project"} {
+		if !bytes.Contains(logged, []byte(event)) {
+			t.Errorf("missing %q in stderr: %s", event, logged)
+		}
+	}
+	if bytes.Contains(logged, []byte(app.token)) || bytes.Contains(logged, []byte("private source text")) {
+		t.Fatalf("unexpected capability or source text in stderr: %s", logged)
 	}
 }
