@@ -53,6 +53,21 @@ func (r *Runtime) DefineBoundMethod(c *Class, selector string, binding Binding, 
 	return nil
 }
 
+// RemoveBoundMethodsExcept removes matching local bindings that are absent from keep.
+// Inherited methods and unrelated native bindings are preserved.
+//
+// Implements: J-06@1/AC-02, J-06@1/AC-03.
+func (r *Runtime) RemoveBoundMethodsExcept(c *Class, prefix string, keep map[string]bool) {
+	if c == nil || c.runtime != r || c.sealed || prefix == "" {
+		return
+	}
+	for selector, method := range c.methods {
+		if method.binding != nil && strings.HasPrefix(method.binding.Name, prefix) && !keep[selector] {
+			delete(c.methods, selector)
+		}
+	}
+}
+
 // Snapshot is the versioned, database-independent trusted persistence boundary.
 // Callers must serialize runtime use while capturing or restoring state.
 //
@@ -64,6 +79,146 @@ type Snapshot struct {
 	Classes   []ClassState
 	Objects   []ObjectState
 	Roots     map[string]ID
+}
+
+// PreviewNode is a bounded, detached view of an object and its references.
+// A repeated identity is represented by Reference and is not recursively expanded.
+//
+// Implements: J-06@1/AC-10.
+type PreviewNode struct {
+	ID        ID             `json:"id"`
+	Class     string         `json:"class"`
+	Value     string         `json:"value,omitempty"`
+	Reference bool           `json:"reference,omitempty"`
+	Truncated bool           `json:"truncated,omitempty"`
+	Children  []PreviewEntry `json:"children,omitempty"`
+}
+
+// PreviewEntry names one collection item or declared slot in a detached object preview.
+//
+// Implements: J-06@1/AC-10.
+type PreviewEntry struct {
+	Name  string       `json:"name"`
+	Key   *PreviewNode `json:"key,omitempty"`
+	Value *PreviewNode `json:"value"`
+}
+
+// Preview copies a bounded graph view and safely marks cycles or shared identities.
+// Limits must be positive; stringLimit is measured in Unicode code points.
+//
+// Implements: J-06@1/AC-10.
+func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*PreviewNode, error) {
+	if err := r.checkObject(root); err != nil {
+		return nil, err
+	}
+	if maxNodes < 1 || maxDepth < 1 || stringLimit < 1 {
+		return nil, fmt.Errorf("%w: preview limits must be positive", ErrDefinition)
+	}
+	seen := map[ID]bool{}
+	remaining := maxNodes
+	var visit func(*Object, int) (*PreviewNode, error)
+	visit = func(o *Object, depth int) (*PreviewNode, error) {
+		if err := r.checkObject(o); err != nil {
+			return nil, err
+		}
+		n := &PreviewNode{ID: o.id, Class: o.class.name}
+		if seen[o.id] {
+			n.Reference = true
+			return n, nil
+		}
+		seen[o.id] = true
+		remaining--
+		if remaining < 0 || depth >= maxDepth {
+			n.Truncated = true
+			return n, nil
+		}
+		switch value := o.payload.(type) {
+		case int64:
+			n.Value = fmt.Sprint(value)
+		case string:
+			n.Value = truncateRunes(value, stringLimit)
+			n.Truncated = len([]rune(value)) > stringLimit
+		case bool:
+			n.Value = fmt.Sprint(value)
+		}
+		add := func(name string, key, value *Object) error {
+			if remaining <= 0 {
+				n.Truncated = true
+				return nil
+			}
+			entry := PreviewEntry{Name: name}
+			if key != nil {
+				child, err := visit(key, depth+1)
+				if err != nil {
+					return err
+				}
+				entry.Key = child
+			}
+			child, err := visit(value, depth+1)
+			if err != nil {
+				return err
+			}
+			entry.Value = child
+			n.Children = append(n.Children, entry)
+			return nil
+		}
+		switch payload := o.payload.(type) {
+		case dictionary:
+			entries := make([]dictionaryEntry, 0, len(payload))
+			for _, entry := range payload {
+				entries = append(entries, entry)
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].key.id < entries[j].key.id })
+			for _, entry := range entries {
+				if err := add("", entry.key, entry.value); err != nil {
+					return nil, err
+				}
+			}
+		case set:
+			values := make([]*Object, 0, len(payload))
+			for _, value := range payload {
+				values = append(values, value)
+			}
+			sort.Slice(values, func(i, j int) bool { return values[i].id < values[j].id })
+			for i, value := range values {
+				if err := add(fmt.Sprint(i+1), nil, value); err != nil {
+					return nil, err
+				}
+			}
+		case *orderedCollection:
+			for i, value := range payload.elements {
+				if err := add(fmt.Sprint(i+1), nil, value); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if n.Truncated {
+			return n, nil
+		}
+		names := make([]string, 0, len(o.slots))
+		for name := range o.slots {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := add(name, nil, o.slots[name]); err != nil {
+				return nil, err
+			}
+		}
+		return n, nil
+	}
+	return visit(root, 0)
+}
+
+// truncateRunes limits display strings without cutting a UTF-8 encoding.
+//
+// Implements: J-06@1/AC-10.
+func truncateRunes(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit]) + "…"
 }
 
 // ClassState preserves a class's identity, layout, superclass, and custom methods.

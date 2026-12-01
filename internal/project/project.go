@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,12 @@ type Revision struct {
 	Text       string
 }
 
+// BindingBuilder constructs trusted runtime bindings from detached immutable revisions.
+// It must parse definitions without evaluating source and must not retain mutable project data.
+//
+// Implements: J-06@1/AC-08.
+type BindingBuilder func([]Revision) (object.Bindings, error)
+
 // revisionKey scopes an immutable revision identity within one project.
 //
 // Implements: J-03@1/AC-05.
@@ -63,6 +70,7 @@ type Project struct {
 	roots      map[string]*object.Object
 	revisions  map[revisionKey]Revision
 	bindings   object.Bindings
+	builder    BindingBuilder
 	generation uint64
 }
 
@@ -71,6 +79,14 @@ type Project struct {
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-07.
 func Create(path string, bindings object.Bindings) (*Project, error) {
+	return CreateWithBindingBuilder(path, bindings, nil)
+}
+
+// CreateWithBindingBuilder creates a project whose future restores can reconstruct trusted source methods.
+// The original Create API remains native-only and unchanged in behavior.
+//
+// Implements: J-06@1/AC-08.
+func CreateWithBindingBuilder(path string, bindings object.Bindings, builder BindingBuilder) (*Project, error) {
 	if path == "" {
 		return nil, fmt.Errorf("create project: empty path")
 	}
@@ -98,6 +114,7 @@ func Create(path string, bindings object.Bindings) (*Project, error) {
 			os.Remove(absolute)
 		}
 	}()
+	p.builder = builder
 	p.runtime = object.NewRuntime()
 	snapshot, err := p.runtime.Capture(nil)
 	if err != nil {
@@ -162,6 +179,14 @@ func connect(path string, bindings object.Bindings, readOnly bool) (*Project, er
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-08.
 func Open(path string, bindings object.Bindings) (*Project, error) {
+	return OpenWithBindingBuilder(path, bindings, nil)
+}
+
+// OpenWithBindingBuilder validates and opens a project using trusted bindings rebuilt from stored revisions.
+// Source is compiled before Restore but never evaluated during Open.
+//
+// Implements: J-06@1/AC-08.
+func OpenWithBindingBuilder(path string, bindings object.Bindings, builder BindingBuilder) (*Project, error) {
 	if path == "" {
 		return nil, fmt.Errorf("open project: empty path")
 	}
@@ -180,6 +205,7 @@ func Open(path string, bindings object.Bindings) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	candidate.builder = builder
 	validationErr := candidate.load()
 	closeErr := candidate.Close()
 	if err := errors.Join(validationErr, closeErr); err != nil {
@@ -189,6 +215,7 @@ func Open(path string, bindings object.Bindings) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.builder = builder
 	// Revalidate after the lock transition so changes between the two opens are not trusted.
 	if err := p.load(); err != nil {
 		p.Close()
@@ -220,21 +247,29 @@ func (p *Project) load() error {
 		if snapshot.Scope != string(meta.Get([]byte("scope"))) {
 			return fmt.Errorf("%w: project scope mismatch", ErrData)
 		}
-		r, roots, err := object.Restore(snapshot, p.bindings)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrData, err)
-		}
+		loaded := make([]Revision, 0)
 		if err := revisions.ForEach(func(key, value []byte) error {
 			revision, err := readRevision(key, value)
 			if err != nil {
 				return err
 			}
-			if err := p.PutRevision(revision); err != nil {
-				return fmt.Errorf("%w: %w", ErrData, err)
-			}
+			loaded = append(loaded, revision)
 			return nil
 		}); err != nil {
 			return err
+		}
+		for _, revision := range loaded {
+			if err := p.PutRevision(revision); err != nil {
+				return fmt.Errorf("%w: %w", ErrData, err)
+			}
+		}
+		registry, err := p.bindingRegistry()
+		if err != nil {
+			return fmt.Errorf("%w: source bindings: %w", ErrData, err)
+		}
+		r, roots, err := object.Restore(snapshot, registry)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrData, err)
 		}
 		p.runtime, p.roots, p.generation = r, roots, generation
 		return nil
@@ -316,6 +351,26 @@ func (p *Project) Revision(kind, identifier string, version int) (Revision, bool
 	return revision, ok
 }
 
+// Revisions returns detached immutable revisions in deterministic identity order.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-08.
+func (p *Project) Revisions() []Revision {
+	out := make([]Revision, 0, len(p.revisions))
+	for _, revision := range p.revisions {
+		out = append(out, revision)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		if out[i].Identifier != out[j].Identifier {
+			return out[i].Identifier < out[j].Identifier
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
+}
+
 // Save atomically commits the graph, roots, high-water mark, and all revisions.
 // Failures roll back database writes; unsaved in-memory edits remain available.
 //
@@ -328,7 +383,11 @@ func (p *Project) Save() error {
 	if err != nil {
 		return fmt.Errorf("save project: %w", err)
 	}
-	if _, _, err := object.Restore(snapshot, p.bindings); err != nil {
+	registry, err := p.bindingRegistry()
+	if err != nil {
+		return fmt.Errorf("validate source bindings: %w", err)
+	}
+	if _, _, err := object.Restore(snapshot, registry); err != nil {
 		return fmt.Errorf("validate save: %w", err)
 	}
 	data, err := encode(snapshot)
@@ -380,6 +439,34 @@ func (p *Project) Save() error {
 	}
 	p.generation++
 	return nil
+}
+
+// bindingRegistry combines immutable native registrations with source bindings rebuilt from staged revisions.
+//
+// Implements: J-06@1/AC-08.
+func (p *Project) bindingRegistry() (object.Bindings, error) {
+	registry := make(object.Bindings, len(p.bindings))
+	for key, adapter := range p.bindings {
+		registry[key] = adapter
+	}
+	if p.builder == nil {
+		return registry, nil
+	}
+	revisions := make([]Revision, 0, len(p.revisions))
+	for _, revision := range p.revisions {
+		revisions = append(revisions, revision)
+	}
+	built, err := p.builder(revisions)
+	if err != nil {
+		return nil, err
+	}
+	for key, adapter := range built {
+		if _, exists := registry[key]; exists {
+			return nil, fmt.Errorf("%w: source binding collides with native binding %q@%d", ErrData, key.Name, key.Version)
+		}
+		registry[key] = adapter
+	}
+	return registry, nil
 }
 
 // Close releases the project's storage resources and file lock; repeated calls are harmless.

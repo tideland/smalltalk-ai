@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -239,7 +240,7 @@ func TestRunCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var output bytes.Buffer
-	if err := Run(ctx, t.TempDir(), 0, &output); err != nil {
+	if err := Run(ctx, t.TempDir(), 0, &output, io.Discard); err != nil {
 		if !strings.Contains(err.Error(), "operation not permitted") {
 			t.Fatal(err)
 		}
@@ -247,10 +248,10 @@ func TestRunCancellation(t *testing.T) {
 	} else if !strings.Contains(output.String(), "http://127.0.0.1:") {
 		t.Fatal(output.String())
 	}
-	if err := Run(ctx, t.TempDir(), -1, &output); err == nil {
+	if err := Run(ctx, t.TempDir(), -1, &output, io.Discard); err == nil {
 		t.Fatal("invalid port accepted")
 	}
-	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output); err == nil {
+	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output, io.Discard); err == nil {
 		t.Fatal("missing directory accepted")
 	}
 	// Verify cancelled request contexts terminate streams without closing the service.

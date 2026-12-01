@@ -1,9 +1,11 @@
 package object
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -54,6 +56,18 @@ func (c *Class) Name() string { return c.name }
 //
 // Implements: J-02@1/AC-01.
 func (c *Class) Superclass() *Class { return c.superclass }
+
+// DeclaredSlots returns the sorted private slot names declared directly by this class.
+//
+// Implements: J-06@1/AC-02, J-06@1/AC-03.
+func (c *Class) DeclaredSlots() []string {
+	names := make([]string, 0, len(c.slots))
+	for name := range c.slots {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // Object is an instance with private slots and an optional kernel-owned payload.
 // Its zero value is invalid; create instances through their owning runtime.
@@ -127,6 +141,17 @@ type Activation struct {
 	receiver *Object
 	owner    *Class
 	args     []*Object
+	context  context.Context
+}
+
+// Context returns the context attached to this method activation.
+//
+// Implements: J-06@1/AC-02, J-06@1/AC-06.
+func (a *Activation) Context() context.Context {
+	if a.context == nil {
+		return context.Background()
+	}
+	return a.context
 }
 
 // Self returns the message receiver.
@@ -377,6 +402,17 @@ func (r *Runtime) addNative(c *Class, selector string, arity int, method NativeM
 //
 // Implements: J-02@1/AC-01, J-02@1/AC-02, J-02@1/AC-06.
 func (r *Runtime) Send(receiver *Object, selector string, args ...*Object) (*Object, error) {
+	return r.SendContext(context.Background(), receiver, selector, args...)
+}
+
+// SendContext dispatches a message while making the supplied context available to methods.
+// It otherwise preserves Send ownership, arity, inheritance, and result checks.
+//
+// Implements: J-06@1/AC-02, J-06@1/AC-05, J-06@1/AC-06.
+func (r *Runtime) SendContext(ctx context.Context, receiver *Object, selector string, args ...*Object) (*Object, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrDefinition)
+	}
 	if err := r.checkObject(receiver); err != nil {
 		return nil, err
 	}
@@ -393,7 +429,7 @@ func (r *Runtime) Send(receiver *Object, selector string, args ...*Object) (*Obj
 		if len(args) != method.arity {
 			return nil, fmt.Errorf("%w: %s expects %d, got %d", ErrArity, selector, method.arity, len(args))
 		}
-		activation := &Activation{runtime: r, receiver: receiver, owner: c, args: append([]*Object(nil), args...)}
+		activation := &Activation{runtime: r, receiver: receiver, owner: c, args: append([]*Object(nil), args...), context: ctx}
 		result, err := method.run(activation)
 		if err != nil {
 			return nil, fmt.Errorf("send %s: %w", selector, err)

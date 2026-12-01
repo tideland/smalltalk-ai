@@ -1,5 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Smalltalk AI</title><link rel="stylesheet" href="/assets/app.css"></head>
-<body><header><strong>Smalltalk AI</strong><span>Local project workspace</span><button id="reset">Reset layout</button><button id="show">Show panels</button></header>
+<body><header><strong>Smalltalk AI</strong><details id="project-menu"><summary>Project</summary><div><button data-command="create">New Project…</button><button data-command="open">Open Project…</button><button data-command="close">Close Project</button><button data-command="save">Save Project</button></div></details><span></span><button id="reset">Reset layout</button></header>
 <div id="message" role="alert">Connecting…</div><div id="workspace"></div>
+<dialog class="app-dialog" id="project-exit" aria-labelledby="project-exit-title" aria-describedby="project-exit-text">
+<form method="dialog"><h2 id="project-exit-title">Close project?</h2><p id="project-exit-text"></p>
+<div class="dialog-actions"><button value="cancel" autofocus>Cancel</button><button value="discard">Discard Changes</button><button value="save">Save and Continue</button><button value="continue">Close Project</button></div></form></dialog>
+<dialog class="app-dialog" id="workbench-dialog" aria-labelledby="workbench-dialog-title" aria-describedby="workbench-dialog-text">
+<form method="dialog"><h2 id="workbench-dialog-title"></h2><p id="workbench-dialog-text"></p><div class="dialog-fields"></div>
+<div class="dialog-actions"><button value="cancel" formnovalidate>Cancel</button><button value="confirm">Continue</button></div></form></dialog>
 <script type="module" src="/assets/app.js"></script></body></html>

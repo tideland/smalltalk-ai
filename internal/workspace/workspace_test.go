@@ -1,14 +1,22 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/project"
+	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
 // check fails immediately on an unexpected error.
@@ -154,6 +162,208 @@ func TestBorrowing(t *testing.T) {
 	replacement := New(nil)
 	defer replacement.Shutdown()
 	check(t, replacement.Open(path, false))
+}
+
+// TestSourceAcceptanceAndRestore verifies source execution, owned verification, explicit acceptance, and durable reopen.
+//
+// Verifies: J-06@1/AC-03, J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-07, J-06@1/AC-08, J-06@1/AC-10.
+func TestSourceAcceptanceAndRestore(t *testing.T) {
+	s := NewWithSourceExecution(nil)
+	t.Cleanup(func() { _ = s.Shutdown() })
+	path := filepath.Join(t.TempDir(), "source.db")
+	check(t, s.Open(path, true))
+	query, localAgent, err := ExampleDefinition()
+	check(t, err)
+	check(t, s.Stage(query))
+	check(t, s.Stage(localAgent))
+	check(t, s.Save())
+	run, err := s.StartSource(agent.Reference{Identifier: localAgent.Identifier, Version: localAgent.Version}, agent.Reference{Identifier: query.Identifier, Version: query.Version})
+	check(t, err)
+	record, err := run.Wait(context.Background())
+	check(t, err)
+	if record.State != agent.Succeeded {
+		t.Fatalf("state=%s err=%v", record.State, record.Err)
+	}
+	if s.ExecutionPreview() == nil {
+		t.Fatal("missing bounded preview")
+	}
+	if _, _, err := s.Revision("query", query.Identifier, query.Version); err != ErrBusy {
+		t.Fatalf("borrowed revision read: %v", err)
+	}
+	check(t, s.Release())
+	if err := s.AcceptResult("reviewResult", false, record.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(path, false); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.InspectRoot("reviewResult")
+	check(t, err)
+	if preview.Class != "Dictionary" || len(preview.Children) != 2 {
+		t.Fatalf("preview=%+v", preview)
+	}
+	root, ok, err := s.Revision("query", query.Identifier, query.Version)
+	check(t, err)
+	if !ok {
+		t.Fatal("source revision missing after reopen")
+	}
+	definition, ok, err := smalltalk.Decode(root.Text)
+	if err != nil || !ok {
+		t.Fatalf("source definition missing after reopen: %v", err)
+	}
+	reopened, err := smalltalk.Execute(context.Background(), s.project.Runtime(), definition.Workspace, query.Identifier+"@1")
+	if err != nil {
+		t.Fatalf("restored source method did not execute: %v", err)
+	}
+	preview, err = s.project.Runtime().Preview(reopened, 200, 8, 4096)
+	check(t, err)
+	if len(preview.Children) != 2 {
+		t.Fatalf("reopened method result=%+v", preview)
+	}
+}
+
+// TestSourceProcessRestore verifies persistent source descriptors and inherited dispatch in a fresh Go process.
+//
+// Verifies: J-06@1/AC-07, J-06@1/AC-08.
+func TestSourceProcessRestore(t *testing.T) {
+	path := os.Getenv("SMALLTALK_SOURCE_RESTORE_PATH")
+	if path != "" {
+		s := NewWithSourceExecution(nil)
+		if err := s.Open(path, false); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Shutdown()
+		revision, ok, err := s.Revision("query", "architecture-review", 1)
+		check(t, err)
+		if !ok {
+			t.Fatal("query revision missing")
+		}
+		definition, ok, err := smalltalk.Decode(revision.Text)
+		if err != nil || !ok {
+			t.Fatalf("definition: %v", err)
+		}
+		result, err := smalltalk.Execute(context.Background(), s.project.Runtime(), definition.Workspace, "architecture-review@1")
+		if err != nil {
+			t.Fatalf("restored method execution: %v", err)
+		}
+		value, err := s.project.Runtime().Send(result, "at:", s.project.Runtime().String("status"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text, _ := value.Text(); text != "reviewed locally" {
+			t.Fatalf("status=%q", text)
+		}
+		rt := s.project.Runtime()
+		child, err := smalltalk.Execute(context.Background(), rt, "RestoreChild new", "restore-child")
+		check(t, err)
+		if _, err := rt.Send(child, "store:", rt.String("private")); err != nil {
+			t.Fatal(err)
+		}
+		inherited, err := rt.Send(child, "secret")
+		check(t, err)
+		if text, ok := inherited.Text(); !ok || text != "private" {
+			t.Fatalf("inherited private-slot dispatch: got %q", text)
+		}
+		return
+	}
+	path = filepath.Join(t.TempDir(), "fresh-process.db")
+	s := NewWithSourceExecution(nil)
+	if err := s.Open(path, true); err != nil {
+		t.Fatal(err)
+	}
+	query, localAgent, err := ExampleDefinition()
+	check(t, err)
+	check(t, s.Stage(query))
+	check(t, s.Stage(localAgent))
+	check(t, s.Save())
+	run, err := s.StartSource(agent.Reference{Identifier: localAgent.Identifier, Version: 1}, agent.Reference{Identifier: query.Identifier, Version: 1})
+	check(t, err)
+	record, err := run.Wait(context.Background())
+	check(t, err)
+	check(t, s.Release())
+	check(t, s.AcceptResult("reviewResult", false, record.ID))
+	check(t, s.Save())
+	for _, definition := range []smalltalk.Definition{
+		{Schema: smalltalk.Schema, Class: "RestoreParent", Superclass: "Object", Slots: []string{"secret"},
+			Methods: []smalltalk.Method{
+				{Protocol: "accessing", Selector: "store:", Source: "store: value\n    secret := value. ^ self"},
+				{Protocol: "accessing", Selector: "secret", Source: "secret\n    ^ secret"},
+			}},
+		{Schema: smalltalk.Schema, Class: "RestoreChild", Superclass: "RestoreParent"},
+	} {
+		text, err := smalltalk.Encode(definition)
+		check(t, err)
+		revision := project.Revision{Kind: "query", Identifier: definition.Class, Version: 1, Text: text}
+		check(t, s.Stage(revision))
+		_, err = smalltalk.Activate(s.project.Runtime(), sourceRevision(revision))
+		check(t, err)
+	}
+	check(t, s.Save())
+	check(t, s.Shutdown())
+	command := exec.Command(os.Args[0], "-test.run=^TestSourceProcessRestore$")
+	command.Env = append(os.Environ(), "SMALLTALK_SOURCE_RESTORE_PATH="+path)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fresh process failed: %v\n%s", err, output)
+	}
+}
+
+// TestCorruptSourceDescriptor verifies that refusing a damaged binding leaves the file untouched.
+//
+// Verifies: J-06@1/AC-08.
+func TestCorruptSourceDescriptor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "damaged-source.db")
+	s := NewWithSourceExecution(nil)
+	check(t, s.Open(path, true))
+	query, _, err := ExampleDefinition()
+	check(t, err)
+	check(t, s.Stage(query))
+	_, err = smalltalk.Activate(s.project.Runtime(), sourceRevision(query))
+	check(t, err)
+	check(t, s.Save())
+	check(t, s.Shutdown())
+
+	db, err := bolt.Open(path, 0600, nil)
+	check(t, err)
+	updateErr := db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte("project"))
+		var snapshot object.Snapshot
+		if err := gob.NewDecoder(bytes.NewReader(bucket.Get([]byte("snapshot")))).Decode(&snapshot); err != nil {
+			return err
+		}
+		for _, class := range snapshot.Classes {
+			if class.Name != "ArchitectureReview" {
+				continue
+			}
+			class.Methods[0].Binding.Version++
+			var damaged bytes.Buffer
+			if err := gob.NewEncoder(&damaged).Encode(snapshot); err != nil {
+				return err
+			}
+			return bucket.Put([]byte("snapshot"), damaged.Bytes())
+		}
+		return errors.New("source class missing from snapshot")
+	})
+	check(t, db.Close())
+	check(t, updateErr)
+	before, err := os.ReadFile(path)
+	check(t, err)
+	s = NewWithSourceExecution(nil)
+	defer s.Shutdown()
+	if err := s.Open(path, false); !errors.Is(err, project.ErrData) || !strings.Contains(err.Error(), "binding") {
+		t.Fatalf("Open = %v, want invalid source binding", err)
+	}
+	after, err := os.ReadFile(path)
+	check(t, err)
+	if !bytes.Equal(before, after) || s.Snapshot().ID != "" {
+		t.Fatal("failed Open changed the database or published a project")
+	}
 }
 
 // TestFailedAdmission verifies ownership returns after synchronous request failure.

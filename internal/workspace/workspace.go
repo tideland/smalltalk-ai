@@ -6,11 +6,16 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/project"
+	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
 var (
@@ -39,12 +44,18 @@ type State struct {
 //
 // Implements: J-05@1/AC-02, J-05@1/AC-07.
 type Service struct {
-	mu       sync.Mutex
-	bindings object.Bindings
-	project  *project.Project
-	runner   *agent.Runner
-	run      *agent.Run
-	state    State
+	mu          sync.Mutex
+	bindings    object.Bindings
+	builder     project.BindingBuilder
+	project     *project.Project
+	runner      *agent.Runner
+	run         *agent.Run
+	runCancel   context.CancelFunc
+	state       State
+	observation sync.Mutex
+	preview     *object.PreviewNode
+	result      *object.Object
+	trace       []string
 }
 
 // New creates a workspace with a copied trusted native binding registry.
@@ -56,6 +67,26 @@ func New(bindings object.Bindings) *Service {
 		copy[key] = value
 	}
 	return &Service{bindings: copy}
+}
+
+// NewWithSourceExecution creates a service that reconstructs versioned source methods before project restore.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-08.
+func NewWithSourceExecution(bindings object.Bindings) *Service {
+	s := New(bindings)
+	s.builder = buildSourceBindings
+	return s
+}
+
+// buildSourceBindings converts detached project revisions into interpreter source bindings.
+//
+// Implements: J-06@1/AC-08.
+func buildSourceBindings(revisions []project.Revision) (object.Bindings, error) {
+	sourceRevisions := make([]smalltalk.Revision, len(revisions))
+	for i, revision := range revisions {
+		sourceRevisions[i] = smalltalk.Revision{Kind: revision.Kind, Identifier: revision.Identifier, Version: revision.Version, Text: revision.Text}
+	}
+	return smalltalk.BuildBindings(sourceRevisions)
 }
 
 // Snapshot returns copied workspace metadata and never reads the project.
@@ -102,9 +133,17 @@ func (s *Service) Open(path string, create bool) error {
 	var p *project.Project
 	var err error
 	if create {
-		p, err = project.Create(path, s.bindings)
+		if s.builder != nil {
+			p, err = project.CreateWithBindingBuilder(path, s.bindings, s.builder)
+		} else {
+			p, err = project.Create(path, s.bindings)
+		}
 	} else {
-		p, err = project.Open(path, s.bindings)
+		if s.builder != nil {
+			p, err = project.OpenWithBindingBuilder(path, s.bindings, s.builder)
+		} else {
+			p, err = project.Open(path, s.bindings)
+		}
 	}
 	if err != nil {
 		return err
@@ -125,6 +164,32 @@ func (s *Service) Stage(revision project.Revision) error {
 	if err := s.access(); err != nil {
 		return err
 	}
+	if revision.Kind == "query" {
+		if revision.Text == deletedClassRevision {
+			return errors.New("use the class deletion action to delete a class")
+		}
+		definition, source, err := smalltalk.Decode(revision.Text)
+		if err != nil {
+			return err
+		}
+		if source {
+			for _, existing := range s.project.Revisions() {
+				if existing.Kind != "query" || (existing.Identifier == revision.Identifier && existing.Version == revision.Version) {
+					continue
+				}
+				other, ok, decodeErr := smalltalk.Decode(existing.Text)
+				if decodeErr != nil {
+					return decodeErr
+				}
+				if ok && other.Class == definition.Class && existing.Identifier != revision.Identifier {
+					return errors.New("class name is already owned by another query")
+				}
+				if ok && other.Class == definition.Class && (other.Superclass != definition.Superclass || !sameStrings(other.Slots, definition.Slots)) {
+					return errors.New("source class layout is immutable; choose a new class name")
+				}
+			}
+		}
+	}
 	previous, exists := s.project.Revision(revision.Kind, revision.Identifier, revision.Version)
 	if err := s.project.PutRevision(revision); err != nil {
 		return err
@@ -133,6 +198,123 @@ func (s *Service) Stage(revision project.Revision) error {
 		s.state.Dirty = true
 	}
 	return nil
+}
+
+// ClassRevision identifies a source class and its latest staged definition.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-09.
+type ClassRevision struct {
+	Class, Superclass, Identifier string
+	Version                       int
+}
+
+// Classes returns detached class metadata without exposing live project objects.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-09.
+func (s *Service) Classes() ([]ClassRevision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return nil, err
+	}
+	return s.classes()
+}
+
+const deletedClassRevision = "smalltalk-ai/deleted-class/v1"
+
+// classes reads the latest source class revisions while the service lock is held.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-09.
+func (s *Service) classes() ([]ClassRevision, error) {
+	revisions := s.project.Revisions()
+	latest := map[string]ClassRevision{}
+	deleted := map[string]int{}
+	for _, revision := range revisions {
+		if revision.Kind != "query" {
+			continue
+		}
+		if revision.Text == deletedClassRevision {
+			deleted[revision.Identifier] = max(deleted[revision.Identifier], revision.Version)
+			continue
+		}
+		definition, source, err := smalltalk.Decode(revision.Text)
+		if err != nil {
+			return nil, err
+		}
+		if source && revision.Version > latest[definition.Class].Version {
+			latest[definition.Class] = ClassRevision{definition.Class, definition.Superclass, revision.Identifier, revision.Version}
+		}
+	}
+	for name, class := range latest {
+		if deleted[class.Identifier] > class.Version {
+			delete(latest, name)
+		}
+	}
+	classes := make([]ClassRevision, 0, len(latest))
+	for _, class := range latest {
+		classes = append(classes, class)
+	}
+	slices.SortFunc(classes, func(a, b ClassRevision) int {
+		return strings.Compare(a.Class, b.Class)
+	})
+	return classes, nil
+}
+
+// DeleteClass stages a deletion revision while preserving historical definitions and instances.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-09.
+func (s *Service) DeleteClass(identifier string, version int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return "", err
+	}
+	classes, err := s.classes()
+	if err != nil {
+		return "", err
+	}
+	for _, class := range classes {
+		if class.Identifier != identifier || class.Version != version {
+			continue
+		}
+		for _, child := range classes {
+			if child.Superclass == class.Class {
+				return "", fmt.Errorf("delete subclass %s first", child.Class)
+			}
+		}
+		for _, revision := range s.project.Revisions() {
+			if revision.Kind == "query" && revision.Identifier == identifier {
+				version = max(version, revision.Version)
+			}
+		}
+		if err := s.project.PutRevision(project.Revision{
+			Kind: "query", Identifier: identifier, Version: version + 1, Text: deletedClassRevision,
+		}); err != nil {
+			return "", err
+		}
+		s.state.Dirty = true
+		return class.Class, nil
+	}
+	return "", errors.New("class changed or no longer exists; reload it before deleting")
+}
+
+// sameStrings compares ordered source slot declarations.
+//
+// Implements: J-06@1/AC-03.
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	values := map[string]bool{}
+	for _, value := range a {
+		values[value] = true
+	}
+	for _, value := range b {
+		if !values[value] {
+			return false
+		}
+	}
+	return true
 }
 
 // Revision returns an immutable definition value only while service ownership holds.
@@ -209,6 +391,249 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 	return run, nil
 }
 
+// ExampleDefinition returns the deterministic ArchitectureReview query and local execution-agent definitions.
+//
+// Implements: J-06@1/AC-04.
+func ExampleDefinition() (project.Revision, project.Revision, error) {
+	definition := smalltalk.Definition{Schema: smalltalk.Schema, Class: "ArchitectureReview", Superclass: "Object", Methods: []smalltalk.Method{{Protocol: "evaluation", Selector: "review:", Source: "review: aSpecification\n    | result |\n    result := Dictionary new.\n    result at: 'specification' put: aSpecification.\n    result at: 'status' put: 'reviewed locally'.\n    ^ result"}}, Workspace: "ArchitectureReview new review: 'Example specification'"}
+	text, err := smalltalk.Encode(definition)
+	if err != nil {
+		return project.Revision{}, project.Revision{}, err
+	}
+	return project.Revision{Kind: "query", Identifier: "architecture-review", Version: 1, Text: text}, project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: "smalltalk/local-executor/v1"}, nil
+}
+
+// StartSource submits the exact staged source and local-agent revisions through J-04 with a service-owned deadline.
+// Browser request and event-stream lifetimes do not control this execution context.
+//
+// Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06.
+func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return nil, err
+	}
+	if s.builder == nil {
+		return nil, errors.New("source execution is not configured")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, ok := s.project.Revision("query", queryRef.Identifier, queryRef.Version)
+	if !ok {
+		cancel()
+		return nil, errors.New("exact staged source query does not exist")
+	}
+	agentRevision, ok := s.project.Revision("agent", agentRef.Identifier, agentRef.Version)
+	if !ok || agentRevision.Text != "smalltalk/local-executor/v1" {
+		cancel()
+		return nil, errors.New("exact local execution agent revision is missing or unsupported")
+	}
+	s.observation.Lock()
+	s.preview = nil
+	s.result = nil
+	s.trace = nil
+	s.observation.Unlock()
+	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
+		def, err := smalltalk.Activate(inv.Project.Runtime(), sourceRevision(inv.Query))
+		if err != nil {
+			return nil, err
+		}
+		result, trace, err := smalltalk.ExecuteDetailed(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version))
+		if err != nil {
+			s.observation.Lock()
+			s.trace = append(trace, err.Error())
+			if len(s.trace) > 1000 {
+				s.trace = s.trace[:1000]
+			}
+			s.observation.Unlock()
+			return nil, err
+		}
+		preview, err := inv.Project.Runtime().Preview(result, 200, 8, 4096)
+		if err != nil {
+			return nil, err
+		}
+		s.observation.Lock()
+		s.result = result
+		s.preview = preview
+		s.trace = append(trace, fmt.Sprintf("result %s#%d", result.Class().Name(), result.ID()))
+		s.observation.Unlock()
+		return result, nil
+	}
+	verify := func(ctx context.Context, inv agent.Invocation, result *object.Object) (agent.Verdict, error) {
+		if !inv.Project.Runtime().Owns(result) {
+			return agent.Verdict{Findings: []string{"result belongs to another runtime"}}, nil
+		}
+		if inv.Query.Identifier == "architecture-review" {
+			spec, err := inv.Project.Runtime().SendContext(ctx, result, "at:", inv.Project.Runtime().String("specification"))
+			if err != nil {
+				return agent.Verdict{Findings: []string{err.Error()}}, nil
+			}
+			status, err := inv.Project.Runtime().SendContext(ctx, result, "at:", inv.Project.Runtime().String("status"))
+			if err != nil {
+				return agent.Verdict{Findings: []string{err.Error()}}, nil
+			}
+			specText, _ := spec.Text()
+			statusText, _ := status.Text()
+			if specText != "Example specification" || statusText != "reviewed locally" {
+				return agent.Verdict{Findings: []string{"ArchitectureReview result does not match the documented example"}}, nil
+			}
+		}
+		return agent.Verdict{Passed: true, Findings: []string{"owned runtime result verified"}}, nil
+	}
+	runner, err := agent.New(agent.Config{Workers: 1, Queue: 1}, s.project)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	run, err := runner.Submit(ctx, agent.Request{Project: s.project, Agent: agentRef, Query: queryRef, Task: task, Verify: verify})
+	if err != nil {
+		cancel()
+		runner.Shutdown()
+		return nil, err
+	}
+	s.run = run
+	s.runner = runner
+	s.runCancel = cancel
+	s.state.Borrowed = true
+	return run, nil
+}
+
+// sourceRevision copies an exact agent-run query into the interpreter's storage-independent input type.
+//
+// Implements: J-06@1/AC-03, J-06@1/AC-05.
+func sourceRevision(revision project.Revision) smalltalk.Revision {
+	return smalltalk.Revision{Kind: revision.Kind, Identifier: revision.Identifier, Version: revision.Version, Text: revision.Text}
+}
+
+// ExecutionPreview returns a copied bounded object preview without touching a borrowed runtime.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-10.
+func (s *Service) ExecutionPreview() *object.PreviewNode {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	return clonePreview(s.preview)
+}
+
+// ExecutionTrace returns a detached bounded trace for the current source run.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-10.
+func (s *Service) ExecutionTrace() []string {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	return append([]string(nil), s.trace...)
+}
+
+// clonePreview copies detached preview nodes so transport callers cannot mutate service state.
+//
+// Implements: J-06@1/AC-10.
+func clonePreview(n *object.PreviewNode) *object.PreviewNode {
+	if n == nil {
+		return nil
+	}
+	c := *n
+	c.Children = append([]object.PreviewEntry(nil), n.Children...)
+	for i := range c.Children {
+		c.Children[i].Key = clonePreview(c.Children[i].Key)
+		c.Children[i].Value = clonePreview(c.Children[i].Value)
+	}
+	return &c
+}
+
+// AcceptResult stages a verified run's object and provenance under an explicit named root.
+// It requires runner shutdown to have returned ownership and never implicitly saves.
+//
+// Implements: J-06@1/AC-07.
+func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return err
+	}
+	if root == "" || strings.TrimSpace(root) != root || strings.ContainsAny(root, "/\\") || strings.HasPrefix(root, "__") {
+		return errors.New("invalid or reserved result root name")
+	}
+	if s.run == nil || s.run.Snapshot().ID != runID || s.run.Snapshot().State != agent.Succeeded {
+		return errors.New("the selected run is not a successful verified result")
+	}
+	s.observation.Lock()
+	result := s.result
+	trace := append([]string(nil), s.trace...)
+	s.observation.Unlock()
+	if result == nil || !s.project.Runtime().Owns(result) {
+		return errors.New("verified result is no longer available")
+	}
+	if _, exists := s.project.Root(root); exists && !replace {
+		return errors.New("result root exists; explicit replacement confirmation is required")
+	}
+	provenance := s.project.Runtime().Dictionary()
+	rt := s.project.Runtime()
+	put := func(key string, value *object.Object) error {
+		_, err := rt.Send(provenance, "at:put:", rt.String(key), value)
+		return err
+	}
+	if err := put("schema", rt.String("smalltalk-ai/accepted-result/v1")); err != nil {
+		return err
+	}
+	if err := put("project", rt.String(s.project.ID())); err != nil {
+		return err
+	}
+	if err := put("result-id", rt.Integer(int64(result.ID()))); err != nil {
+		return err
+	}
+	if err := put("run-id", rt.Integer(int64(runID))); err != nil {
+		return err
+	}
+	record := s.run.Snapshot()
+	for _, pair := range []struct {
+		k string
+		v agent.Reference
+	}{{"agent", record.Agent}, {"query", record.Query}} {
+		value := rt.String(fmt.Sprintf("%s@%d", pair.v.Identifier, pair.v.Version))
+		if err := put(pair.k, value); err != nil {
+			return err
+		}
+	}
+	traceValue := rt.OrderedCollection()
+	for _, line := range trace {
+		if _, err := rt.Send(traceValue, "add:", rt.String(line)); err != nil {
+			return err
+		}
+	}
+	if err := put("trace", traceValue); err != nil {
+		return err
+	}
+	if err := put("verdict", rt.String("passed")); err != nil {
+		return err
+	}
+	provenanceRoot := "__executions/" + root
+	if _, exists := s.project.Root(provenanceRoot); exists && !replace {
+		return errors.New("provenance root exists; explicit replacement confirmation is required")
+	}
+	if err := s.project.SetRoot(root, result); err != nil {
+		return err
+	}
+	if err := s.project.SetRoot(provenanceRoot, provenance); err != nil {
+		return err
+	}
+	s.state.Dirty = true
+	return nil
+}
+
+// InspectRoot returns a bounded copied preview of a named project root when ownership is available.
+//
+// Implements: J-06@1/AC-10.
+func (s *Service) InspectRoot(name string) (*object.PreviewNode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return nil, err
+	}
+	value, ok := s.project.Root(name)
+	if !ok {
+		return nil, errors.New("named result root does not exist")
+	}
+	return s.project.Runtime().Preview(value, 200, 8, 4096)
+}
+
 // release joins native work before restoring project ownership under the lock.
 // It conservatively marks staged state because callbacks may have mutated it.
 //
@@ -218,6 +643,10 @@ func (s *Service) release() {
 		return
 	}
 	s.runner.Shutdown()
+	if s.runCancel != nil {
+		s.runCancel()
+		s.runCancel = nil
+	}
 	s.runner = nil
 	s.state.Borrowed = false
 	s.state.Dirty = true

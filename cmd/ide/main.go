@@ -50,7 +50,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *web {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := webui.Run(ctx, *directory, *port, stdout); err != nil {
+		if err := webui.Run(ctx, *directory, *port, stdout, stderr); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

@@ -33,13 +33,47 @@ must be controlled by you. The browser selects direct regular `.db` files there;
 creating a project never overwrites an existing file. No upload or recursive file
 browser is provided. Tabs using the same launch URL share one project workspace.
 
-The Project, Definition Editor, and Activity panels can be docked, split, and
-arranged as tabs. Their tool containers persist; Close document clears a document
-after protecting modified text. Choose kind, identifier, and revision explicitly
-when loading or staging a definition. Stage creates an immutable revision in
-project memory. Save staged project commits it durably. Editing alone does neither.
-To change already-staged text, select a new revision number. Close requires
-explicit discard of staged changes. Errors leave editing buffers available.
+See the [getting-started guide](docs/getting-started.md) for a complete query class example.
+
+Use the **Project** menu to create, open, save, or close a project. The left
+column contains **Tree** and **Settings**. The middle **Browser** shows classes
+by inheritance, with their protocols and methods below. The right workbench
+contains **Editor**, **Workspace**, **Inspector**, **Debugger**, and
+**Evaluations**. Evaluations shows execution records and traces.
+
+Create a class and choose its superclass, then add a protocol and method. A
+protocol is persisted with its first method. **Stage class changes** creates an
+immutable revision containing the class and its methods. **Save Project** commits
+it durably. The Workspace has a separate draft and a **Stage workspace expression**
+action, which creates a revision of the same source envelope when the class is
+clean. The class browser lists the latest staged revision of each class. Older
+revisions and plain text definitions remain available via **Definition properties**.
+
+**Class Properties** in the browser displays the superclass and instance
+variables. Set them before the first stage. Class deletion is staged and
+requires deleting any subclasses first. Deleting a method or protocol edits the
+class draft. A protocol deletion removes its methods, so stage the class before
+saving. Historical revisions and existing instances are retained. The server
+writes lifecycle and class, protocol, and method logs to stderr as they happen.
+The launch URL is printed to stdout.
+Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
+to move keyboard focus out of an editor.
+
+For the deterministic example, open a project, choose
+**Create ArchitectureReview example** in **Settings**, and save the project.
+Choose **Run staged workspace** in **Workspace** or
+Run staged source; it runs the exact query revision through the bounded Smalltalk
+interpreter and mandatory owned-result verifier without a model provider or key.
+The copied Inspector preview and Evaluations show the run result. Release
+execution joins the runner and returns project ownership. Accept verified result
+stages the object and provenance beneath the chosen root name; Save commits both.
+After reopening, load and run the exact source revision again. Run never saves or
+uses a dirty browser buffer. Replacing a named root requires confirmation.
+
+The interpreter implements the documented subset 1 only; it does not claim full
+ANSI Smalltalk, a stepping debugger, or model/tool integrations. Runtime source
+methods are rebuilt from exact immutable query revisions before object restore;
+source is never evaluated by Open.
 
 Browser-local drafts retain text/identity separately from the saved panel layout.
 Reset layout retains editor state and undo while rebuilding the panels; corrupt
@@ -47,14 +81,16 @@ layouts fall back to defaults. Use a fixed port to reuse the same browser storag
 across server restarts. Draft recovery does not recover project changes lost by
 unsaved shutdown. Browser revisions must contain valid UTF-8 text.
 
-Activity observes copied native run metadata. Disconnecting the browser never
-cancels a run. Cancel run signals cancellation; Release execution also joins the
-runner and returns project ownership. While execution owns a project, even after
-terminal completion, save/close/revision access remains busy until release. Native
-runs currently start through the Go host API; source execution remains future work.
+Activity observes copied run metadata. Disconnecting the browser never cancels a
+run. Cancel run signals cancellation; Release execution joins the runner and
+returns project ownership. While execution owns a project, even after terminal
+completion, save/close/revision access remains busy until release. Execution has
+a service-owned five-second deadline and bounded source, AST, step, depth, preview,
+and trace limits.
 
 Browser acceptance tests are supplied but have not passed in the restricted
-implementation environment. Frontend development/build instructions are in
+implementation environment because loopback listeners are denied. Frontend
+development/build instructions are in
 [frontend/README.md](frontend/README.md); ordinary Go builds use retained embedded
 assets and require neither Node nor npm.
 
@@ -79,8 +115,8 @@ Use one owner per database path and serialize project/runtime operations.
 Failed saves retain the last committed database and leave pending memory edits
 available. Unsaved state is lost on close or restart. An open project holds an
 exclusive file lock; another open returns `ErrLocked` after a one-second wait.
-Close the current owner before reopening the same database. Smalltalk source
-parsing and execution remain future work.
+Close the current owner before reopening the same database. Source-backed methods
+are registered by the trusted host builder; native-only project APIs remain valid.
 
 The coordinated `internal/workspace` host service owns one project and serializes
 create/open, immutable revision staging, save, and explicit discard/close. It blocks

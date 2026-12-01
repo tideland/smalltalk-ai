@@ -61,9 +61,14 @@ cancellable native agent runs with mandatory verification and is committed at
 `d098e57082cdc5d6918d55ea755e4b064eeb08af`; separate review/publication state was
 not independently checked. J-05 has a versioned assignment and implemented embedded Web UI with verified
 service/HTTP behavior and reproducible frontend assets. Real browser acceptance
-is blocked by execution restrictions; see [J-05-01](runs/J-05-01.md). The later query-to-saved-result job still
-needs a concrete implementation assignment. Its UI entry point will be the browser
-workspace.
+is blocked by execution restrictions; see [J-05-01](runs/J-05-01.md). J-05 is committed locally at `871c3adeb9fdd89c79d44fcf252f47a6cd9a805c`;
+remote publication and separate human review were not independently checked.
+J-06 has a [versioned assignment](jobs/J-06@1.md) for bounded Smalltalk source
+execution through verification and explicit saved results, with a browser inspired
+by the project/protocol/method/editor/workspace sketch. Its implementation and
+verification limits are recorded in [J-06-01](runs/J-06-01.md) and
+[J-06-02](runs/J-06-02.md). The owner reports testing Chrome and initially accepts
+Firefox, WebKit, and Safari. Review is pending.
 [INC-0001](plan/INC-0001.md) establishes this documentation/traceability structure.
 
 The earlier design's numbered INC examples were illustrative, not adopted work
@@ -133,3 +138,25 @@ Browser buffers, HTTP access, layout restoration/reset, embedded assets, and
 SSE observation are implemented under [ADR-05@3](decisions/ADR-05@3.md). Browser
 acceptance remains unverified because the sandbox blocks listeners and browser
 startup. Object and project packages have no HTTP or browser dependencies.
+
+## Source execution increment
+
+[J-06](plan/J-06.md) implements a bounded Smalltalk dialect, immutable source
+envelopes, context/budget-aware runtime dispatch, and source binding reconstruction
+before project restore. [ADR-03@3](decisions/ADR-03@3.md) describes the implemented
+source-binding direction; ADR-03@2 remains authoritative for existing native runtime
+and storage behavior. Current implementation and outstanding evidence are in
+[J-06-01](runs/J-06-01.md).
+[ADR-06@1](decisions/ADR-06@1.md) specifies the execution/result ownership and browser
+workflow. The deterministic ArchitectureReview example needs no model service.
+
+The browser uses three Dockview columns for project tree/settings, a vertical
+class/protocol/method browser, and a tabbed workbench. The class browser loads
+the latest staged source revisions and shows inheritance. Class staging and
+workspace expression staging have separate controls. Both still produce immutable
+source envelopes for exact execution. CodeMirror provides the two editors. Buffers, staged definitions, active source methods, verified
+results, accepted roots and durable saves remain explicit separate states. Source
+methods must save/reopen without serializing closures or executing during Open.
+No providers, credentials, full language or stepping debugger are included.
+[J-06@2](jobs/J-06@2.md) records the interactive refinements and replay baseline. The
+[handover](handover/J-06.md) preserves the implementation entry point.

@@ -15,6 +15,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/workspace"
 )
@@ -46,6 +48,7 @@ type Server struct {
 	done     chan struct{}
 	once     sync.Once
 	commands sync.Mutex
+	logger   *log.Logger
 }
 
 // New validates a local directory and exact loopback authority and creates a capability.
@@ -88,7 +91,21 @@ func (s *Server) URL() string { return "http://" + s.host + "/#" + s.token }
 // Implements: J-05@1/AC-01, J-05@1/AC-07.
 func (s *Server) Stop() error {
 	s.once.Do(func() { close(s.done) })
-	return s.Service.Shutdown()
+	path := s.Service.Snapshot().Path
+	err := s.Service.Shutdown()
+	if path != "" && err == nil {
+		s.logAction("closed project on shutdown", path)
+	}
+	return err
+}
+
+// logAction records a successful browser action with a quoted label and no source text.
+//
+// Implements: J-05@1/AC-02, J-06@1/AC-09.
+func (s *Server) logAction(action, label string) {
+	if s.logger != nil {
+		s.logger.Printf("%s %q", action, label)
+	}
 }
 
 // ServeHTTP enforces authority, origin, capability, and bounded JSON commands.
@@ -186,6 +203,10 @@ type command struct {
 	Name      string
 	Discard   bool
 	Revision  project.Revision
+	Agent     agent.Reference
+	Query     agent.Reference
+	RunID     uint64
+	Replace   bool
 }
 
 // path accepts only regular project files directly inside the configured directory.
@@ -212,7 +233,7 @@ func (s *Server) path(name string) (string, error) {
 // Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07.
 func (s *Server) execute(c command) (any, error) {
 	switch c.Action {
-	case "stage", "read", "save", "close", "cancel", "release":
+	case "delete-class", "draft-event", "classes", "stage", "read", "save", "close", "cancel", "release", "create-example", "run", "accept", "inspect":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -238,9 +259,64 @@ func (s *Server) execute(c command) (any, error) {
 			return nil, err
 		}
 		err = s.Service.Open(path, c.Action == "create")
+		if err == nil {
+			action := "opened project"
+			if c.Action == "create" {
+				action = "created project"
+			}
+			s.logAction(action, path)
+		}
 		return s.Service.Snapshot(), err
+	case "draft-event":
+		switch c.Revision.Kind {
+		case "created class draft", "created protocol draft", "created method draft",
+			"deleted class draft", "deleted protocol draft", "deleted method draft", "closed definition draft":
+			s.logAction(c.Revision.Kind, c.Name)
+			return nil, nil
+		default:
+			return nil, errors.New("unknown draft event")
+		}
+	case "delete-class":
+		name, err := s.Service.DeleteClass(c.Revision.Identifier, c.Revision.Version)
+		if err == nil {
+			s.logAction("staged class deletion", name)
+		}
+		return nil, err
+	case "classes":
+		return s.Service.Classes()
 	case "stage":
-		return nil, s.Service.Stage(c.Revision)
+		if err := s.Service.Stage(c.Revision); err != nil {
+			return nil, err
+		}
+		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
+		return nil, nil
+	case "create-example":
+		query, localAgent, err := workspace.ExampleDefinition()
+		if err != nil {
+			return nil, err
+		}
+		if err = s.Service.Stage(query); err != nil {
+			return nil, err
+		}
+		if err = s.Service.Stage(localAgent); err != nil {
+			return nil, err
+		}
+		s.logAction("staged example class and agent", query.Identifier)
+		return map[string]any{"query": query, "agent": localAgent, "state": s.Service.Snapshot()}, nil
+	case "run":
+		run, err := s.Service.StartSource(c.Agent, c.Query)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ID": run.Snapshot().ID, "State": run.Snapshot().State}, nil
+	case "accept":
+		return nil, s.Service.AcceptResult(c.Name, c.Replace, c.RunID)
+	case "inspect":
+		preview, err := s.Service.InspectRoot(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		return preview, nil
 	case "read":
 		revision, ok, err := s.Service.Revision(c.Revision.Kind, c.Revision.Identifier, c.Revision.Version)
 		if err != nil {
@@ -252,11 +328,21 @@ func (s *Server) execute(c command) (any, error) {
 		if !utf8.ValidString(revision.Text) || !utf8.ValidString(revision.Identifier) {
 			return nil, errors.New("this revision contains non-UTF-8 bytes and cannot be edited in the browser")
 		}
+		s.logAction("opened definition", fmt.Sprintf("%s@%d", revision.Identifier, revision.Version))
 		return revision, nil
 	case "save":
-		return nil, s.Service.Save()
+		if err := s.Service.Save(); err != nil {
+			return nil, err
+		}
+		s.logAction("saved project", s.Service.Snapshot().Path)
+		return nil, nil
 	case "close":
-		return nil, s.Service.Close(c.Discard)
+		path := s.Service.Snapshot().Path
+		err := s.Service.Close(c.Discard)
+		if err == nil {
+			s.logAction("closed project", path)
+		}
+		return nil, err
 	case "cancel":
 		return nil, s.Service.Cancel()
 	case "release":
@@ -286,9 +372,17 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if record.Err != nil {
 				problem = record.Err.Error()
 			}
-			run = map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "Error": problem}
+			duration := time.Duration(0)
+			if !record.StartedAt.IsZero() {
+				end := record.FinishedAt
+				if end.IsZero() {
+					end = time.Now()
+				}
+				duration = end.Sub(record.StartedAt)
+			}
+			run = map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": s.Service.ExecutionTrace()}
 		}
-		value := map[string]any{"state": s.Service.Snapshot(), "run": run}
+		value := map[string]any{"state": s.Service.Snapshot(), "run": run, "preview": s.Service.ExecutionPreview()}
 		data, _ := json.Marshal(value)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: workspace\ndata: %s\n\n", data); err != nil {
@@ -308,19 +402,21 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run listens only on IPv4 loopback and serves until context cancellation.
-// It prints a capability URL, stops streams, joins native work, and closes storage.
+// It prints the capability URL to output and writes lifecycle logs to diagnostics.
+// On cancellation it stops streams, joins native work, and closes storage.
 //
 // Implements: J-05@1/AC-01, J-05@1/AC-03.
-func Run(ctx context.Context, directory string, port int, output io.Writer) error {
+func Run(ctx context.Context, directory string, port int, output, diagnostics io.Writer) error {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	app, err := New(directory, listener.Addr().String(), workspace.New(nil))
+	app, err := New(directory, listener.Addr().String(), workspace.NewWithSourceExecution(nil))
 	if err != nil {
 		return err
 	}
+	app.logger = log.New(diagnostics, "", log.LstdFlags)
 	defer app.Stop()
 	server := &http.Server{Handler: app, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)

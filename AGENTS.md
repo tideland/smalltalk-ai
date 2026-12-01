@@ -50,3 +50,5 @@ doc conventions, and Go formatting. Run checks appropriate to the actual change;
 comment-only work does not require new behavioral tests or repeated platform
 builds. Retain runnable development alternatives in isolated modules so they do
 not enter the application's production dependency graph.
+
+Use the workbench's styled dialogs for application prompts and confirmations.
