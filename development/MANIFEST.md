@@ -158,7 +158,7 @@ workspace expression staging have separate controls. Both still produce immutabl
 source envelopes for exact execution. CodeMirror provides the two editors. Buffers, staged definitions, active source methods, verified
 results, accepted roots and durable saves remain explicit separate states. Source
 methods must save/reopen without serializing closures or executing during Open.
-No providers, credentials, full language or stepping debugger are included.
+J-06 excluded providers, credentials, full language, and a stepping debugger.
 [J-06@2](jobs/J-06@2.md) records the interactive refinements and replay baseline. The
 [handover](handover/J-06.md) preserves the implementation entry point.
 
@@ -175,3 +175,9 @@ shared collection transformations and source-defined OrderedCollection
 subclasses. The object snapshot advances to version 2 within the same bbolt
 layout. Version 1 snapshots are upgraded in memory while preserving existing
 identities. See [J-08-01](runs/J-08-01.md).
+
+[J-09](plan/J-09.md) implements the first model-backed query. The ReviewNotes
+example uses an explicit `Model complete:` send, with OpenAI behind a Go adapter
+under [ADR-08@1](decisions/ADR-08@1.md). [J-09@2](jobs/J-09@2.md) adds a tab-free
+Project panel with dedicated Settings views and one-level tree disclosure.
+Implementation and verification evidence are in [J-09-01](runs/J-09-01.md).

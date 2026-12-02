@@ -6,31 +6,42 @@ import {join} from 'node:path';
 let child,url,directory;
 test.beforeEach(async()=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
- child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--projects',directory],{stdio:['ignore','pipe','pipe']});
+ const env = {...process.env, OPENAI_API_KEY:'', OPENAI_MODEL:''};
+ child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--projects',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
  });
 });
 test.afterEach(async()=>{if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}await rm(directory,{recursive:true,force:true});});
 async function ready(page){await page.goto(url);await expect(page.locator('#connection')).toHaveText('Notifications connected.');}
+async function menu(page, menuID, name) {
+ await page.locator(`#${menuID} summary`).click();
+ await page.locator(`#${menuID}`).getByRole('button',{name,exact:true}).click();
+}
+const project = (page, name) => menu(page, 'project-menu', name);
+const settings = (page, name) => menu(page, 'settings-menu', name);
 async function create(page){
- await page.locator('#project-menu summary').click();
- await page.getByRole('button',{name:'New Project…',exact:true}).click();
+ await project(page,'New Project…');
  await page.locator('#create').click();await expect(page.locator('#project-state')).toContainText('Project saved.');}
 async function type(page,text){await page.locator('#editor .cm-content').click();await page.keyboard.insertText(text);}
+
+async function runState(page) {
+ const text = await page.locator('#run').textContent();
+ return text?.trimStart().startsWith('{') ? JSON.parse(text).State : undefined;
+}
 
 test('project lifecycle, immutable definitions, browser and staged dirty protection',async({page})=>{
  await ready(page);await create(page);await type(page,'example source');
  await page.locator('#stage').click();await expect(page.locator('#project-state')).toContainText('Unsaved project changes');
- await page.locator('#close').click();await page.locator('#project-exit').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#project-state')).toContainText('Unsaved project changes');
- await page.locator('#save').click();await expect(page.locator('#project-state')).toContainText('Project saved.');
+ await project(page,'Close Project');await page.locator('#project-exit').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#project-state')).toContainText('Unsaved project changes');
+ await project(page,'Save Project');await expect(page.locator('#project-state')).toContainText('Project saved.');
  await type(page,' changed');
  await page.locator('#stage').click();await expect(page.locator('#message')).toContainText('immutable');await expect(page.locator('#editor .cm-content')).toContainText('changed');
  await page.getByText('Definition properties',{exact:true}).click();
  await page.locator('#close-document').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toContainText('changed');
  await page.locator('#close-document').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Discard Drafts',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('');
- await page.locator('#close').click();await expect(page.locator('#project-state')).toHaveText('No project open.');
- await page.locator('#files').selectOption('project.db');await page.locator('#open').click();await expect(page.locator('#project-state')).toContainText('Project saved.');
+ await project(page,'Close Project');await expect(page.locator('#project-state')).toHaveText('No project open.');
+ await project(page,'Open Project…');await page.locator('#files').selectOption('project.db');await page.locator('#open').click();await expect(page.locator('#project-state')).toContainText('Project saved.');
  await page.locator('#load').click();await expect(page.locator('#editor .cm-content')).toHaveText('example source');
  await page.locator('#filename').fill('other.db');
  await page.locator('#create').click();
@@ -52,11 +63,11 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
   const position=selector=>document.querySelector(selector).closest('.panel').getBoundingClientRect();
   const project=position('#tree'), browser=position('#classes'), editor=position('#editor');
   return project.left<browser.left && browser.left<editor.left
-   && Math.abs(project.height-editor.height)<2 && editor.width>browser.width
-   && panel('tree').group===panel('project').group
+   && editor.width>browser.width
+   && panel('project').group.panels.length===1
    && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
- for (const name of ['Structure','Settings','Browser','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+ for (const name of ['Browser','Editor','Workspace','Inspector','Debugger','Evaluations']) {
   const tab=page.getByRole('tab',{name,exact:true});
   await expect(tab).toHaveCount(1);
   await expect(tab.getByRole('button',{name:/close/i})).toHaveCount(0);
@@ -77,28 +88,28 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
 
 test('layout restoration, reset protection, corrupt fallback and draft recovery',async({page})=>{
  await ready(page);await create(page);await type(page,'recover draft');
- await page.evaluate(()=>{workspaceUI.dock.getPanel('activity').api.moveTo({group:workspaceUI.dock.getPanel('project').group,position:'center'});});
+ await page.evaluate(()=>{workspaceUI.dock.getPanel('activity').api.moveTo({group:workspaceUI.dock.getPanel('browser').group,position:'center'});});
  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('smalltalk-ai.layout.v1'))?.layout.panels.activity)).toBeTruthy();
  const groups=await page.evaluate(()=>workspaceUI.dock.groups.length);
  await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  page.once('dialog',dialog=>dialog.accept());await page.reload();await page.evaluate(()=>workspaceUI.dock.getPanel('editor').api.setActive());await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');expect(await page.evaluate(()=>workspaceUI.dock.groups.length)).toBe(groups);
- await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(8);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
- await page.evaluate(()=>localStorage.setItem('smalltalk-ai.layout.v1','{broken'));
+ await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(7);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
+ await page.addInitScript(()=>localStorage.setItem('smalltalk-ai.layout.v1','{broken'));
  page.once('dialog',dialog=>dialog.accept());await page.reload();await expect(page.locator('#message')).toContainText('Invalid or incompatible layout');await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
 });
 
 test('ReviewNotes runs, verifies, previews, accepts, saves, reopens and reruns',async({page})=>{
- await ready(page);await create(page);await page.locator('#example').click();
+ await ready(page);await create(page);await settings(page,'Demo');await page.locator('#example').click();
  await expect(page.locator('#project-state')).toContainText('Unsaved project changes');
- await page.locator('#save').click();await page.locator('#run-source').click();
- await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()||'{}').State).toBe('succeeded');
+ await project(page,'Save Project');await settings(page,'Run Status');await page.locator('#run-source').click();
+ await expect.poll(async()=>runState(page)).toBe('succeeded');
  await expect(page.locator('#object-preview')).toContainText('Dictionary');
- await page.locator('#release').click();await page.locator('#accept-result').click();await page.locator('#save').click();
+ await page.locator('#release').click();await page.locator('#accept-result').click();await project(page,'Save Project');
  await expect(page.locator('#project-state')).toContainText('Project saved.');
- await page.locator('#close').click();await page.locator('#files').selectOption('project.db');await page.locator('#open').click();
+ await project(page,'Close Project');await project(page,'Open Project…');await page.locator('#files').selectOption('project.db');await page.locator('#open').click();
  await page.locator('#classes').getByRole('button',{name:'ReviewNotes',exact:true}).click();
  await expect(page.locator('#editor .cm-content')).toContainText('initialize');
- await page.locator('#run-source').click();await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()||'{}').State).toBe('succeeded');
+ await settings(page,'Run Status');await page.locator('#run-source').click();await expect.poll(async()=>runState(page)).toBe('succeeded');
  await expect(page.locator('#object-preview')).toContainText('Check the backup procedure');
 });
 
@@ -127,8 +138,8 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
  await newClass('DetailedReview','Review');
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('DetailedReview revision 1 staged');
- await page.locator('#save').click();
- await page.locator('#close').click();
+ await project(page,'Save Project');
+ await project(page,'Close Project');
  await page.locator('#files').selectOption('project.db');
  await page.locator('#open').click();
  await expect(page.locator('#classes .navigation-row:not([data-builtin])')).toHaveText(['Review','DetailedReview']);
@@ -140,6 +151,7 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
   dock.getPanel('workspace').api.setActive();
   workspaceEditor.dispatch({changes:{from:0,to:workspaceEditor.state.doc.length,insert:'Review new "workspace draft"'}});
  });
+ await page.locator('#classes').getByRole('button',{name:'Expand Review',exact:true}).click();
  await page.locator('#classes').getByRole('button',{name:'DetailedReview',exact:true}).click();
  await page.locator('#workbench-dialog').getByRole('button',{name:'Switch Class',exact:true}).click();
  await expect(page.locator('#method-path')).toHaveText('DetailedReview');
@@ -151,23 +163,23 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
 
 test('workspace syntax errors carry a selectable source location',async({page})=>{
  await ready(page);await create(page);
- await page.getByRole('tab', {name:'Settings',exact:true}).click();
+ await settings(page,'Demo');
  await page.locator('#example').click();
  await page.getByRole('tab', {name:'Workspace',exact:true}).click();
  await page.locator('#workspace-editor .cm-content').click();await page.keyboard.press('ControlOrMeta+a');await page.keyboard.insertText('[');
  await page.locator('#stage-workspace').click();await page.locator('#run-workspace').click();
- await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()||'{}').State).toBe('failed');
+ await expect.poll(async()=>runState(page)).toBe('failed');
  await expect(page.locator('#message')).toContainText('workspace review-notes@2:1:1');
  await expect.poll(()=>page.evaluate(()=>{
   const {from,to}=workspaceUI.workspaceEditor.state.selection.main;
   return workspaceUI.workspaceEditor.state.doc.sliceString(from,to);
  })).toBe('[');
- await expect(page.locator('#project-state')).not.toContainText('A run is holding the project open.');
+ await expect.poll(()=>page.evaluate(()=>workspaceUI.state.Borrowed)).toBe(false);
 });
 
 test('disconnect keeps project open and shutdown is visible',async({page})=>{
  await ready(page);await create(page);
- await page.evaluate(()=>workspaceUI.source.close());await page.locator('#refresh').click();await expect(page.locator('#project-state')).toContainText('Project saved.');
+ await page.evaluate(()=>workspaceUI.source.dispatchEvent(new Event('error')));await page.locator('#refresh').click();await expect(page.locator('#project-state')).toContainText('Project saved.');
  await page.reload();await expect(page.locator('#connection')).toHaveText('Notifications connected.');
  const exit=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGTERM');await exit;
  await expect(page.locator('#message')).toContainText('Server stopped.');
@@ -176,7 +188,7 @@ test('disconnect keeps project open and shutdown is visible',async({page})=>{
 test('stages and runs Smalltalk block iteration from the workspace', async ({page}) => {
  await ready(page);
  await create(page);
- await page.getByRole('tab', {name: 'Settings', exact: true}).click();
+ await settings(page,'Demo');
  await page.locator('#example').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes');
  await page.getByRole('tab', {name: 'Workspace', exact: true}).click();
@@ -191,7 +203,7 @@ true ifTrue: [result copyFindings] ifFalse: [missingVariable]`);
  await page.locator('#stage-workspace').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes revision 2 staged');
  await page.locator('#run-workspace').click();
- await expect.poll(async () => JSON.parse(await page.locator('#run').textContent() || '{}').State).toBe('succeeded');
+ await expect.poll(async () => runState(page)).toBe('succeeded');
  await expect(page.locator('#object-preview')).toContainText('Check the backup procedure');
 });
 
@@ -232,13 +244,13 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await create(page);
  const classes = page.locator('#classes');
  await expect(classes.getByRole('button', {name: 'Object', exact: true})).toHaveAttribute('data-builtin', 'true');
+ await project(page,'Project Tree');
  const projectTree = page.locator('#tree');
  await projectTree.getByRole('button', {name: 'Collapse project.db', exact: true}).click();
  await expect(projectTree.getByText('Queries', {exact: true})).toBeHidden();
  await projectTree.getByRole('button', {name: 'Expand project.db', exact: true}).click();
  await expect(projectTree.getByText('Queries', {exact: true})).toBeVisible();
 
- await classes.getByRole('button', {name: 'Collapse Collection', exact: true}).click();
  await expect(classes.getByRole('button', {name: 'Dictionary', exact: true})).toBeHidden();
  await classes.getByRole('button', {name: 'Expand Collection', exact: true}).click();
  await classes.getByRole('button', {name: 'Dictionary', exact: true}).click();
@@ -247,6 +259,7 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await expect(page.locator('#builtin-reference')).toContainText('keysAndValuesDo: aBlock');
  await expect(page.locator('#builtin-reference')).toContainText('Implemented internally by the runtime (Dictionary)');
  await expect(page.locator('#editor')).toBeHidden();
+ await classes.getByRole('button', {name: 'Expand SequenceableCollection', exact: true}).click();
  await classes.getByRole('button', {name: 'OrderedCollection', exact: true}).click();
  await expect(page.locator('#delete-class')).toBeDisabled();
  await page.locator('#new-class').click();
@@ -256,10 +269,124 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await expect(picker.locator('option[value="Array"]')).toBeDisabled();
  await dialog.getByLabel('Class name').fill('SpecialCollection');
  await dialog.getByRole('button', {name: 'Create Class', exact: true}).click();
+ await classes.getByRole('button', {name: 'Expand OrderedCollection', exact: true}).click();
  await expect(classes.getByRole('button', {name: 'SpecialCollection', exact: true})).toBeVisible();
  await classes.getByRole('button', {name: 'Dictionary', exact: true}).click();
  await page.getByRole('button', {name: 'Back to editor', exact: true}).click();
  await expect(page.locator('#method-path')).toHaveText('SpecialCollection');
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('SpecialCollection revision 1 staged');
+});
+
+test('J-09 Project and Settings views preserve drafts and active run state', async ({page}) => {
+ await ready(page);
+ const title = page.locator('#project-title');
+ const tree = page.locator('#tree');
+ await expect(title).toHaveText('Project');
+ await expect(tree).toBeVisible();
+ await expect(page.getByRole('tab', {name:/^(Project|Structure|Settings)$/})).toHaveCount(0);
+ await expect(page.locator('#example')).toBeHidden();
+ await expect(page.locator('#run-state')).toBeHidden();
+
+ await create(page);
+ await settings(page,'Demo');
+ await expect(title).toHaveText('Demo');
+ await expect(tree).toBeHidden();
+ await page.locator('#example').click();
+ await expect(page.locator('#message')).toContainText('ReviewNotes');
+ await page.getByRole('tab',{name:'Editor',exact:true}).click();
+ await type(page,' "method draft"');
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
+ await page.locator('#workspace-editor .cm-content').click();
+ await page.keyboard.press('End');
+ await page.keyboard.insertText(' "draft"');
+ const snapshot = () => page.evaluate(() => ({
+  project: workspaceUI.state.ID,
+  method: workspaceUI.editor.state.doc.toString(),
+  workspace: workspaceUI.workspaceEditor.state.doc.toString(),
+ }));
+ const saved = await snapshot();
+
+ // Hold a running notification in the browser so navigation can be tested
+ // independently of the deterministic query's short execution time.
+ await page.evaluate(() => {
+  workspaceUI.source.close();
+  const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{ID:41,State:'running'}});
+  workspaceUI.source.dispatchEvent(new MessageEvent('workspace',{data}));
+ });
+ await settings(page,'Run Status');
+ await expect(title).toHaveText('Run Status');
+ await expect(page.locator('#run-state')).toHaveText('Run 41 (running)');
+ await expect(page.locator('#cancel')).toBeEnabled();
+ await settings(page,'Demo');
+ await expect(page.locator('#example')).toBeDisabled();
+ await project(page,'Project Tree');
+ await expect(title).toHaveText('Project');
+ await expect(tree.getByText('Executions',{exact:true})).toBeVisible();
+ await settings(page,'Run Status');
+ await expect(page.locator('#run-state')).toHaveText('Run 41 (running)');
+ expect(await snapshot()).toEqual(saved);
+});
+
+test('J-09 rejects the old Project tab layout and expands one level at a time', async ({page}) => {
+ await page.addInitScript(() => {
+  localStorage.setItem('smalltalk-ai.layout.v1', JSON.stringify({
+   version: 4, layout: {grid:{},panels:{tree:{title:'Structure'},project:{title:'Settings'}}},
+  }));
+ });
+ await ready(page);
+ await expect(page.locator('#message')).toContainText('Invalid or incompatible layout reset');
+ await expect(page.locator('#project-title')).toHaveText('Project');
+ await expect(page.getByRole('tab',{name:'Settings',exact:true})).toHaveCount(0);
+ await create(page);
+ await settings(page,'Demo');
+ await page.locator('#example').click();
+ await expect(page.locator('#message')).toContainText('ReviewNotes');
+ await project(page,'Project Tree');
+
+ const tree = page.locator('#tree');
+ const queries = tree.getByRole('button',{name:'Expand Queries',exact:true});
+ await expect(queries).toHaveAttribute('aria-expanded','false');
+ await expect(tree.getByText('ReviewNotes',{exact:true})).toBeHidden();
+ await queries.press('Enter');
+ await expect(tree.getByText('ReviewNotes',{exact:true})).toBeVisible();
+ await tree.getByRole('button',{name:'Collapse project.db',exact:true}).click();
+ await tree.getByRole('button',{name:'Expand project.db',exact:true}).click();
+ await expect(queries).toBeVisible();
+ await expect(tree.getByText('ReviewNotes',{exact:true})).toBeHidden();
+
+ const classes = page.locator('#classes');
+ const collection = classes.getByRole('button',{name:'Expand Collection',exact:true});
+ await expect(classes.getByRole('button',{name:'Object',exact:true})).toBeVisible();
+ await expect(collection).toBeVisible();
+ await expect(classes.getByRole('button',{name:'Dictionary',exact:true})).toBeHidden();
+ await collection.press('Space');
+ const sequence = classes.getByRole('button',{name:'Expand SequenceableCollection',exact:true});
+ await expect(sequence).toBeVisible();
+ await expect(classes.getByRole('button',{name:'OrderedCollection',exact:true})).toBeHidden();
+ await sequence.click();
+ await expect(classes.getByRole('button',{name:'OrderedCollection',exact:true})).toBeVisible();
+ await classes.getByRole('button',{name:'Collapse Collection',exact:true}).click();
+ await collection.click();
+ await expect(sequence).toHaveAttribute('aria-expanded','false');
+ await expect(classes.getByRole('button',{name:'OrderedCollection',exact:true})).toBeHidden();
+});
+
+test('J-09 OpenAI ReviewNotes asks before submitting and reports missing configuration', async ({page}) => {
+ await ready(page);
+ await create(page);
+ await settings(page,'Demo');
+ await page.locator('#model-example').click();
+ await expect(page.locator('#message')).toContainText('OpenAI ReviewNotes');
+ await settings(page,'Run Status');
+ await expect(page.locator('#run-source')).toBeHidden();
+ await page.locator('#run-model').click();
+ const confirmation = page.locator('#workbench-dialog');
+ await expect(confirmation).toContainText('will be sent to OpenAI');
+ await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(page.locator('#run-state')).toHaveText('No run yet.');
+ await page.locator('#run-model').click();
+ await confirmation.getByRole('button',{name:'Run with OpenAI',exact:true}).click();
+ await expect(page.locator('#message')).toContainText('configure OPENAI_API_KEY and OPENAI_MODEL');
+ await expect(page.locator('#run-state')).toHaveText('No run yet.');
 });

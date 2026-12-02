@@ -338,3 +338,71 @@ func TestLifecycleStderr(t *testing.T) {
 		t.Fatalf("unexpected capability or source text in stderr: %s", logged)
 	}
 }
+
+// TestModelExampleCommands checks model example staging, stale project guards,
+// and the run and result lifecycle through the authenticated Workbench API.
+//
+// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06.
+func TestModelExampleCommands(t *testing.T) {
+	s := workspace.NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
+		if !strings.HasPrefix(prompt, "Summarize these release review notes") {
+			return "", errors.New("unexpected example prompt")
+		}
+		return "Check backups and document rollback.", nil
+	})
+	app, err := New(t.TempDir(), "127.0.0.1:12345", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Stop()
+
+	if response := request(t, app, command{Action: "create", Name: "model.db"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	if response := request(t, app, command{Action: "create-model-example", ProjectID: "previous"}); response.Code != 400 {
+		t.Fatal("stale project command accepted")
+	}
+	response := request(t, app, command{Action: "create-model-example"})
+	var example struct {
+		Query project.Revision
+		Agent project.Revision
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &example); response.Code != 200 || err != nil {
+		t.Fatalf("stage example: %s (%v)", response.Body.String(), err)
+	}
+	response = request(t, app, command{
+		Action: "run",
+		Agent:  agent.Reference{Identifier: example.Agent.Identifier, Version: example.Agent.Version},
+		Query:  agent.Reference{Identifier: example.Query.Identifier, Version: example.Query.Version},
+	})
+	if response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	record := s.RunSnapshot()
+	for record.State != agent.Succeeded && time.Now().Before(deadline) {
+		if record.State == agent.Failed || record.State == agent.Cancelled {
+			t.Fatalf("unexpected run outcome: %+v", record)
+		}
+		time.Sleep(time.Millisecond)
+		record = s.RunSnapshot()
+	}
+	if record.State != agent.Succeeded {
+		t.Fatalf("run did not succeed: %+v", record)
+	}
+	for _, c := range []command{
+		{Action: "release"},
+		{Action: "accept", Name: "review", RunID: record.ID},
+		{Action: "save"},
+		{Action: "close"},
+		{Action: "open", Name: "model.db"},
+	} {
+		if response := request(t, app, c); response.Code != 200 {
+			t.Fatalf("%s: %s", c.Action, response.Body.String())
+		}
+	}
+	response = request(t, app, command{Action: "inspect", Name: "__executions/review"})
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "fake-model") {
+		t.Fatal(response.Body.String())
+	}
+}

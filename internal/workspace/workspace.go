@@ -42,8 +42,11 @@ type State struct {
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04.
 type Service struct {
+	model       string
+	complete    smalltalk.TextCompletion
+	modelRun    bool
 	mu          sync.Mutex
 	bindings    object.Bindings
 	builder     project.BindingBuilder
@@ -380,6 +383,7 @@ func (s *Service) Close(discard bool) error {
 	err := s.project.Close()
 	s.project = nil
 	s.run = nil
+	s.clearSourceObservation()
 	s.state = State{}
 	return err
 }
@@ -404,7 +408,9 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 		runner.Shutdown()
 		return nil, err
 	}
+	s.clearSourceObservation()
 	s.run = run
+	s.modelRun = false
 	s.runner = runner
 	s.state.Borrowed = true
 	return run, nil
@@ -460,13 +466,13 @@ report`,
 		return project.Revision{}, project.Revision{}, err
 	}
 	return project.Revision{Kind: "query", Identifier: "review-notes", Version: 1, Text: text},
-		project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: "smalltalk/local-executor/v1"}, nil
+		project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: localStrategy}, nil
 }
 
-// StartSource submits the exact staged source and local-agent revisions through J-04 with a service-owned deadline.
+// StartSource submits the exact staged source and execution-agent revisions through J-04 with a service-owned deadline.
 // Browser request and event-stream lifetimes do not control this execution context.
 //
-// Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06, J-08@3/AC-06.
+// Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06, J-08@3/AC-06, J-09@1/AC-01, J-09@1/AC-03, J-09@1/AC-04.
 func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -476,28 +482,31 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 	if s.builder == nil {
 		return nil, errors.New("source execution is not configured")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, ok := s.project.Revision("query", queryRef.Identifier, queryRef.Version)
-	if !ok {
-		cancel()
+	if _, ok := s.project.Revision("query", queryRef.Identifier, queryRef.Version); !ok {
 		return nil, errors.New("exact staged source query does not exist")
 	}
 	agentRevision, ok := s.project.Revision("agent", agentRef.Identifier, agentRef.Version)
-	if !ok || agentRevision.Text != "smalltalk/local-executor/v1" {
-		cancel()
-		return nil, errors.New("exact local execution agent revision is missing or unsupported")
+	if !ok || (agentRevision.Text != localStrategy && agentRevision.Text != modelStrategy) {
+		return nil, errors.New("exact execution agent revision is missing or unsupported")
 	}
-	s.observation.Lock()
-	s.preview = nil
-	s.result = nil
-	s.trace = nil
-	s.observation.Unlock()
+	modelRun := agentRevision.Text == modelStrategy
+	deadline := 5 * time.Second
+	var complete smalltalk.TextCompletion
+	if modelRun {
+		if s.complete == nil || strings.TrimSpace(s.model) == "" {
+			return nil, errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
+		}
+		complete = s.complete
+		deadline = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	s.clearSourceObservation()
 	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
 		def, err := smalltalk.Activate(inv.Project.Runtime(), sourceRevision(inv.Query))
 		if err != nil {
 			return nil, err
 		}
-		result, trace, err := smalltalk.ExecuteDetailed(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version))
+		result, trace, err := smalltalk.ExecuteWithModel(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete)
 		if err != nil {
 			s.observation.Lock()
 			s.trace = append(trace, err.Error())
@@ -521,6 +530,12 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 	verify := func(ctx context.Context, inv agent.Invocation, result *object.Object) (agent.Verdict, error) {
 		if !inv.Project.Runtime().Owns(result) {
 			return agent.Verdict{Findings: []string{"result belongs to another runtime"}}, nil
+		}
+		if inv.Query.Identifier == modelExample {
+			text, ok := result.Text()
+			if !ok || result.Class().Name() != "String" || strings.TrimSpace(text) == "" {
+				return agent.Verdict{Findings: []string{"ModelReviewNotes must return a nonblank String"}}, nil
+			}
 		}
 		if inv.Query.Identifier == "architecture-review" {
 			spec, err := inv.Project.Runtime().SendContext(ctx, result, "at:", inv.Project.Runtime().String("specification"))
@@ -551,6 +566,7 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 		return nil, err
 	}
 	s.run = run
+	s.modelRun = modelRun
 	s.runner = runner
 	s.runCancel = cancel
 	s.state.Borrowed = true
@@ -560,7 +576,7 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 
 // releaseUnsuccessfulSource joins a failed or cancelled source run if it still owns the project.
 //
-// Implements: J-08@3/AC-06.
+// Implements: J-08@3/AC-06, J-09@1/AC-03.
 func (s *Service) releaseUnsuccessfulSource(run *agent.Run) {
 	record, _ := run.Wait(context.Background())
 	if record.State != agent.Failed && record.State != agent.Cancelled {
@@ -578,6 +594,18 @@ func (s *Service) releaseUnsuccessfulSource(run *agent.Run) {
 // Implements: J-06@1/AC-03, J-06@1/AC-05.
 func sourceRevision(revision project.Revision) smalltalk.Revision {
 	return smalltalk.Revision{Kind: revision.Kind, Identifier: revision.Identifier, Version: revision.Version, Text: revision.Text}
+}
+
+// clearSourceObservation discards the previous source result and trace before
+// executing a different run or closing the project.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-10, J-09@1/AC-04.
+func (s *Service) clearSourceObservation() {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	s.preview = nil
+	s.result = nil
+	s.trace = nil
 }
 
 // ExecutionPreview returns a copied bounded object preview without touching a borrowed runtime.
@@ -617,7 +645,7 @@ func clonePreview(n *object.PreviewNode) *object.PreviewNode {
 // AcceptResult stages a verified run's object and provenance under an explicit named root.
 // It requires runner shutdown to have returned ownership and never implicitly saves.
 //
-// Implements: J-06@1/AC-07.
+// Implements: J-06@1/AC-07, J-09@1/AC-04.
 func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -665,6 +693,14 @@ func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
 	}{{"agent", record.Agent}, {"query", record.Query}} {
 		value := rt.String(fmt.Sprintf("%s@%d", pair.v.Identifier, pair.v.Version))
 		if err := put(pair.k, value); err != nil {
+			return err
+		}
+	}
+	if s.modelRun {
+		if err := put("provider", rt.String("OpenAI")); err != nil {
+			return err
+		}
+		if err := put("model", rt.String(s.model)); err != nil {
 			return err
 		}
 	}

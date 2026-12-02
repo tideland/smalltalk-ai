@@ -30,3 +30,18 @@ Close document protects modified buffers; tool tabs remain available. Normal
 layout changes retain editor DOM, selection and undo; Reset Layout deliberately
 rebuilds panel views while retaining EditorState. Browser storage is scoped to
 origin; a fixed server port allows restoration across server restarts.
+
+## Standard repository test run
+
+From the repository root, install the locked dependencies and browser once:
+
+```sh
+npm --prefix frontend ci
+(cd frontend && npx playwright install chromium)
+make test
+```
+
+`make test` runs the Go suite, checks the embedded frontend assets, and runs all
+Chromium scenarios. A failing browser assertion makes the command fail.
+Playwright uses its installed Chromium by default. To use Google Chrome already
+installed on your machine, run `make test-chrome`.

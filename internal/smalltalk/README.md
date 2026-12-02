@@ -1,8 +1,7 @@
 # Smalltalk AI source dialect
 
-This package interprets source over `internal/object`. It does not translate
-Smalltalk to Go, and it has no database, HTTP, file, process, network, or provider
-capabilities. Query revision text is executable only when it decodes as the
+This package interprets source over `internal/object`. Query revision text is
+executable only when it decodes as the
 versioned `smalltalk-ai/source-query/v1` envelope.
 
 ## Grammar
@@ -110,8 +109,15 @@ Every method binding identifies its exact query revision and envelope digest.
 Opening reconstructs trusted method closures from detached revision values but
 does not evaluate user source.
 
+A trusted host can make `Model complete:` available for an explicit model run.
+The send takes a nonblank String prompt and returns a String owned by the
+executing runtime. The workspace, source methods, and blocks share one call
+allowance and the run context. The host supplies the completion adapter at run
+time. See the [OpenAI ReviewNotes example](../../docs/getting-started.md#5-summarize-review-notes-with-openai).
+
 Defaults: 256 KiB per source document, 10,000 AST nodes, 100,000 evaluated
-expression/message nodes, 128 source-call depth, 5 seconds per browser run,
+expression/message nodes, 128 source-call depth, 5 seconds per local run or
+45 seconds per model run,
 1,000 trace events, and preview bounds of 200 nodes, depth 8, and 4,096 Unicode
 code points per string. Browser preview/trace values are copies; live objects are
 not exposed while J-04 owns a project.

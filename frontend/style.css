@@ -35,6 +35,7 @@ html,body{height:100%;margin:0;font:14px system-ui,sans-serif;background:#f6f8fa
  background: transparent;
  border: 0;
  color: #656d76;
+ font-size: 18px;
 }
 .tree-heading > button.tree-toggle:hover { background: #eaeef2; }
 .panel summary { cursor: pointer; }
@@ -42,9 +43,9 @@ html,body{height:100%;margin:0;font:14px system-ui,sans-serif;background:#f6f8fa
 .editor-panel > * { flex-shrink: 0; }
 .editor-panel #editor { flex: 1 0 110px; height: auto; min-height: 110px; }
 
-#project-menu { position: relative; z-index: 20; }
-#project-menu summary { cursor: pointer; padding: 6px 10px; }
-#project-menu > div {
+:is(#project-menu, #settings-menu) { position: relative; z-index: 20; }
+:is(#project-menu, #settings-menu) summary { cursor: pointer; padding: 6px 10px; }
+:is(#project-menu, #settings-menu) > div {
  position: absolute;
  min-width: 175px;
  padding: 5px;
@@ -53,7 +54,7 @@ html,body{height:100%;margin:0;font:14px system-ui,sans-serif;background:#f6f8fa
  border-radius: 4px;
  box-shadow: 0 6px 14px #1f232826;
 }
-#project-menu button { display: block; width: 100%; margin: 0; text-align: left; }
+:is(#project-menu, #settings-menu) button { display: block; width: 100%; margin: 0; text-align: left; }
 .class-browser { display: grid; grid-template-rows: repeat(3,minmax(0,1fr)); padding: 0; }
 .class-browser section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid #d0d7de; }
 .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 5px 8px; }
@@ -120,3 +121,6 @@ html, body {
  width: 100%;
  margin-inline: 0;
 }
+
+.tree-heading > button.tree-toggle:focus-visible { outline: 2px solid #0969da; }
+.project-settings > button[hidden] { display: none; }

@@ -17,13 +17,14 @@ import (
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
-// TestDocumentedBlockWorkflow stages and runs the guide's exact Smalltalk snippets across reopen.
+// TestDocumentedBlockWorkflow stages and runs the local ReviewNotes snippets across reopen.
 //
 // Verifies: J-07@1/AC-04, J-07@1/AC-06, J-07@1/AC-07, J-08@3/AC-06, J-08@3/AC-07.
 func TestDocumentedBlockWorkflow(t *testing.T) {
 	guide, err := os.ReadFile("../../docs/getting-started.md")
 	check(t, err)
-	snippets := strings.Split(string(guide), "```smalltalk\n")
+	localGuide, _, _ := strings.Cut(string(guide), "\n## 5. Summarize review notes with OpenAI\n")
+	snippets := strings.Split(localGuide, "```smalltalk\n")
 	if len(snippets) != 10 {
 		t.Fatalf("expected nine Smalltalk snippets, got %d", len(snippets)-1)
 	}

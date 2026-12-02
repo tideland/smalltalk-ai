@@ -18,6 +18,9 @@ go run ./cmd/ide --version
 go run ./cmd/ide --help
 ```
 
+For the full development test run, including Chromium, use `make test` after
+[setting up Playwright](frontend/README.md#standard-repository-test-run).
+
 The current version output is `ide dev`. Running without arguments displays help.
 
 Start the local workspace with an existing project directory:
@@ -36,8 +39,11 @@ browser is provided. Tabs using the same launch URL share one project workspace.
 See the [getting-started guide](docs/getting-started.md) for a complete query class example.
 
 Use the **Project** menu to create, open, save, or close a project. The left
-column contains **Structure** and **Settings**. The middle **Browser** shows classes
-by inheritance, with their protocols and methods below. The right workbench
+panel opens on the **Project** tree. **Settings → Demo** and **Settings → Run
+Status** each replace the tree in the same panel. Use **Project → Project Tree**
+to return. The project and class trees initially show their first two levels.
+The middle **Browser** shows classes by inheritance, with their protocols and
+methods below. The right workbench
 contains **Editor**, **Workspace**, **Inspector**, **Debugger**, and
 **Evaluations**. Evaluations shows execution records and traces.
 
@@ -63,17 +69,23 @@ Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
 to move keyboard focus out of an editor.
 
 For the deterministic example, open a project, choose
-**Create ReviewNotes example** in **Settings**, and save the project.
-Choose **Run staged workspace** in **Workspace** or
-Run staged source; it runs the exact query revision through the bounded Smalltalk
+**Create ReviewNotes example** in **Settings → Demo**, and save the project.
+Choose **Run staged workspace** in **Workspace** or **Run staged source** in
+**Settings → Run Status**. This runs the exact query revision through the bounded Smalltalk
 interpreter and mandatory owned-result verifier without a model provider or key.
 The copied Inspector preview and Evaluations show the run result. Failed or
 cancelled source runs return project ownership automatically and keep their
-diagnostics in Evaluations. Use **Finish run** after a successful run. Accept verified result
-stages the object and its execution record under the chosen **Saved result name**.
+diagnostics in Evaluations. Use **Finish run** in **Run Status** after a successful
+run. **Accept verified result** stages the object and its execution record under the chosen **Saved result name**.
 **Save Project** commits both.
 After reopening, load and run the exact source revision again. Run never saves or
 uses a dirty browser buffer. Replacing a named root requires confirmation.
+
+The OpenAI ReviewNotes example uses an explicit `Model complete:` send to get a
+summary. Configure `OPENAI_API_KEY` and `OPENAI_MODEL` in the host environment
+before starting the IDE and confirm the request in the Workbench. The
+[OpenAI example in the guide](docs/getting-started.md#5-summarize-review-notes-with-openai)
+covers setup, inspection, and saving the result with its model provenance.
 
 The [source dialect](internal/smalltalk/README.md) includes lexical blocks, lazy
 Boolean conditionals, and ordered collection and Dictionary iteration. The

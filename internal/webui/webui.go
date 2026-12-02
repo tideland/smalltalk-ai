@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
+	"github.com/tideland/smalltalk-ai/internal/openai"
 	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/workspace"
 )
@@ -86,7 +87,7 @@ func New(directory, host string, service *workspace.Service) (*Server, error) {
 
 // URL returns the local launch URL with its capability in the fragment.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05.
 func (s *Server) URL() string { return "http://" + s.host + "/#" + s.token }
 
 // Stop ends event streams before joining execution and closing project storage.
@@ -231,10 +232,10 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05.
 func (s *Server) execute(c command) (any, error) {
 	switch c.Action {
-	case "delete-class", "draft-event", "classes", "stage", "read", "save", "close", "cancel", "release", "create-example", "run", "accept", "inspect":
+	case "delete-class", "draft-event", "classes", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "run", "accept", "inspect":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -291,19 +292,23 @@ func (s *Server) execute(c command) (any, error) {
 		}
 		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
 		return nil, nil
-	case "create-example":
-		query, localAgent, err := workspace.ExampleDefinition()
+	case "create-example", "create-model-example":
+		example := workspace.ExampleDefinition
+		if c.Action == "create-model-example" {
+			example = workspace.ModelExampleDefinition
+		}
+		query, executionAgent, err := example()
 		if err != nil {
 			return nil, err
 		}
 		if err = s.Service.Stage(query); err != nil {
 			return nil, err
 		}
-		if err = s.Service.Stage(localAgent); err != nil {
+		if err = s.Service.Stage(executionAgent); err != nil {
 			return nil, err
 		}
 		s.logAction("staged example class and agent", query.Identifier)
-		return map[string]any{"query": query, "agent": localAgent, "state": s.Service.Snapshot()}, nil
+		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
 	case "run":
 		run, err := s.Service.StartSource(c.Agent, c.Query)
 		if err != nil {
@@ -406,18 +411,34 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // It prints the capability URL to output and writes lifecycle and HTTP server logs to process stderr.
 // On cancellation it stops streams, joins native work, and closes storage.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05.
 func Run(ctx context.Context, directory string, port int, output io.Writer) error {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	app, err := New(directory, listener.Addr().String(), workspace.NewWithSourceExecution(nil))
+	service := workspace.NewWithSourceExecution(nil)
+	key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+	model := strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
+	if key != "" && model != "" {
+		service = workspace.NewWithModelExecution(nil, model, openai.NewCompletion(key, model))
+	}
+	app, err := New(directory, listener.Addr().String(), service)
 	if err != nil {
 		return err
 	}
 	defer app.Stop()
+	var missing []string
+	if key == "" {
+		missing = append(missing, "OPENAI_API_KEY")
+	}
+	if model == "" {
+		missing = append(missing, "OPENAI_MODEL")
+	}
+	if len(missing) > 0 {
+		app.logAction("OpenAI disabled; missing or blank in IDE process", strings.Join(missing, ", "))
+	}
 	server := &http.Server{Handler: app, ErrorLog: app.logger, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)
 	go func() { finished <- server.Serve(listener) }()

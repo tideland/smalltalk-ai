@@ -3,7 +3,7 @@
 Create a project and build a query class that stores a title and an ordered
 collection of findings. You can run the example locally without a model provider
 or credentials. To load the completed class and the workspace from section 4,
-choose **Create ReviewNotes example** in **Settings** after creating a project.
+choose **Create ReviewNotes example** in **Settings → Demo** after creating a project.
 
 ## 1. Create a project
 
@@ -101,8 +101,8 @@ Workspace returns the value of its last expression. In **Inspector**, the
 dictionary should contain the title `Release review`, the first finding
 `Check the backup procedure`, and a finding count of `2`.
 
-Click **Finish run**, then **Project → Save Project** to keep the staged source.
-To keep the result too, use **Accept verified result** in **Settings** with a
+In **Settings → Run Status**, click **Finish run**, then use **Project → Save Project** to keep the staged source.
+To keep the result too, use **Accept verified result** in **Run Status** with a
 root name such as `releaseReview`, then save again.
 
 ## 4. Iterate over the collection with a closure
@@ -145,3 +145,44 @@ The Inspector shows `release` with the value `2` and `firstFinding` with the
 value `Check the backup procedure`. `keysAndValuesDo:` supplies the key and
 value separately; Dictionary traversal order is unspecified. Click **Finish
 run** before accepting the result or saving the project.
+
+## 5. Summarize review notes with OpenAI
+
+Set `OPENAI_API_KEY` and `OPENAI_MODEL` in the environment of the IDE process
+before launching it. Use a model identifier available to your API account that
+supports the Responses API. Keep the key in host configuration. The project
+stores the source and, after acceptance and saving, the output and provenance.
+
+In an open project, choose **Settings → Demo → Create OpenAI ReviewNotes
+example**. The bundled `ModelReviewNotes` class has a `summarize:` method:
+
+```smalltalk
+summarize: prompt
+    ^ Model complete: prompt
+```
+
+The staged workspace supplies sample release notes:
+
+```smalltalk
+ModelReviewNotes new summarize: 'Summarize these release review notes in two short bullets:
+Check the backup procedure.
+Document the rollback procedure.'
+```
+
+Choose **Settings → Run Status → Run with OpenAI…** or **Run staged workspace**
+and confirm that the explicit prompt will go to OpenAI. Stage any edits first.
+The run uses the exact staged query and agent revisions. **Cancel run** stops an
+active run. On success, check the text in **Inspector** and the verdict in
+**Evaluations**. In **Run Status**, click **Finish run**, enter a **Saved result
+name**, and click **Accept verified result**. Use **Project → Save Project** to
+make the accepted result and provenance durable.
+
+After reopening, enter the same name in **Run Status**. **Inspect accepted
+result** shows the saved text. **Inspect result provenance** shows the exact
+query and agent references, provider, and requested model. Both actions read
+the saved project locally.
+
+The model execution has a 45-second deadline and allows one nonstreaming
+request per run. It accepts a nonblank String prompt up to 16 KiB, requests up
+to 1,024 output tokens with provider response storage disabled, and bounds the
+response body to 256 KiB and returned text to 32 KiB.

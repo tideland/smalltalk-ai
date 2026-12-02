@@ -4,6 +4,9 @@
 
 ### Added
 
+- OpenAI-backed ReviewNotes example using `Model complete:` with explicit run
+  confirmation and durable provider and model provenance.
+
 - Collapsible branches in the Project tree and class hierarchy.
 - Smalltalk lexical block closures with up to two arguments and lazy Boolean conditionals.
 - Ordered collection and Set iteration with `do:` and Dictionary iteration with `keysAndValuesDo:`.
@@ -16,6 +19,11 @@
 
 ### Changed
 
+- The tab-free Project panel opens on the project tree. A Settings menu switches
+  the panel to Demo or Run Status.
+- Project and Browser trees show two levels initially and reveal one level per
+  expansion. Larger disclosure controls show the current expansion state.
+
 - Group Save Project with the other project actions and use full-width
   buttons in Settings.
 
@@ -27,6 +35,10 @@
 - The bundled example now loads ReviewNotes from the getting-started guide.
 
 ### Fixed
+
+- OpenAI diagnostics distinguish known API quota and rate-limit errors.
+
+- IDE startup logs identify missing OpenAI environment variables by name.
 
 - New method headers start empty. Failed or cancelled source runs return
   ownership so coding can continue.

@@ -12,8 +12,9 @@ evidence. Original input versions remain in their established directories.
 | [J-04](J-04.md) | Make agent runs cancellable and verifiable | Implemented, verified, and committed |
 | [J-05](J-05.md) | Provide the project workflow through a Web UI | Implemented and committed; Go/frontend checks pass; browser acceptance pending |
 | [J-06](J-06.md) | Execute a Smalltalk query from the GUI through to a saved result | Implemented and committed; Chrome owner-tested; remaining browsers initially accepted by owner |
-| [J-07](J-07.md) | Add Smalltalk block closures and collection iteration | Implemented; Go verification passed; browser check blocked; review pending |
-| [J-08](J-08.md) | Browse and extend the collection hierarchy | Implemented; review pending |
+| [J-07](J-07.md) | Add Smalltalk block closures and collection iteration | Implemented and committed at `72de55b`; Go verification passed; browser check blocked |
+| [J-08](J-08.md) | Browse and extend the collection hierarchy | Implemented and committed at `72de55b`; Go verification passed; browser check blocked |
+| [J-09](J-09.md) | Run a model-backed ReviewNotes query and simplify Workbench navigation | Implemented; credential-free checks passed; owner verified live OpenAI; 13 local Chrome scenarios passed; review pending |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 
 The six titles are recovered from the original roadmap summary retained in the
