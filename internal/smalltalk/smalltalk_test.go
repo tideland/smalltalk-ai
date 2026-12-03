@@ -301,3 +301,107 @@ func mustNew(t *testing.T, rt *object.Runtime, c *object.Class) *object.Object {
 	}
 	return o
 }
+
+// TestScalarProtocols exercises scalar messages through source execution, including a block passed to a method.
+//
+// Verifies: J-10@3/AC-11, J-10@3/AC-12, J-10@3/AC-13.
+func TestScalarProtocols(t *testing.T) {
+	rt := object.NewRuntime()
+	definition := Definition{Schema: Schema, Class: "ScalarExample", Superclass: "Object", Methods: []Method{
+		{Protocol: "evaluating", Selector: "do:", Source: "do: aBlock\n ^ aBlock value"},
+	}}
+	text, err := Encode(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Activate(rt, Revision{Kind: "query", Identifier: "scalars", Version: 1, Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		source string
+		want   any
+	}{
+		{"ScalarExample new do: [ 1 + 1 ]", int64(2)},
+		{"10 - 3 * 2", int64(14)},
+		{"-7 // 3", int64(-3)},
+		{"7 // -3", int64(-3)},
+		{`-7 \\ 3`, int64(2)},
+		{`7 \\ -3`, int64(-2)},
+		{`-9223372036854775808 \\ -1`, int64(0)},
+		{"-3 < 2", true},
+		{"-3 <= -3", true},
+		{"3 > 2", true},
+		{"3 >= 4", false},
+		{"-32 asString", "-32"},
+		{"'ab' , 'cd'", "abcd"},
+		{"'ab' < 'ac'", true},
+		{"'ä🙂z' size", int64(3)},
+		{"'ä🙂z' at: 2", "🙂"},
+		{"'ä🙂z' copyFrom: 2 to: 3", "🙂z"},
+		{"'ä🙂z' copyFrom: 4 to: 3", ""},
+		{"'ä🙂z' includesSubstring: '🙂z'", true},
+		{"'ä🙂z' findString: 'z'", int64(3)},
+		{"'ä🙂z' findString: 'x'", int64(0)},
+		{"'aba' copyReplaceAll: 'a' with: 'ö'", "öbö"},
+		{"('a,,b' splitOn: ',') at: 2", ""},
+		{"('ä🙂' splitOn: '') at: 2", "🙂"},
+		{"' äÖ ' trimBoth asLowercase asUppercase", "ÄÖ"},
+		{"' -32 ' trimBoth asInteger", int64(-32)},
+	} {
+		result, err := Execute(context.Background(), rt, tc.source, "scalars@1")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.source, err)
+		}
+		var got any
+		switch tc.want.(type) {
+		case int64:
+			if value, ok := result.Integer(); ok {
+				got = value
+			}
+		case string:
+			if value, ok := result.Text(); ok {
+				got = value
+			}
+		case bool:
+			if value, ok := result.Boolean(); ok {
+				got = value
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("%s: got %s %v, want %v", tc.source, result.Class().Name(), got, tc.want)
+		}
+	}
+	for className, selectors := range map[string][]string{
+		"Integer": {"+", "-", "*", "//", `\\`, "<", "<=", ">", ">=", "asString"},
+		"String": {",", "<", "<=", ">", ">=", "size", "at:", "copyFrom:to:", "includesSubstring:",
+			"findString:", "copyReplaceAll:with:", "splitOn:", "trimBoth", "asUppercase", "asLowercase", "asInteger"},
+	} {
+		class, _ := rt.Class(className)
+		references := make(map[string]object.MethodReference)
+		for _, method := range class.BuiltinMethods() {
+			references[method.Selector] = method
+		}
+		for _, selector := range selectors {
+			ref := references[selector]
+			if ref.Owner != className || ref.Header == "" || ref.Description == "" || ref.Protocol == "" {
+				t.Errorf("missing complete browser reference for %s>>%s: %+v", className, selector, ref)
+			}
+		}
+	}
+
+	for source, message := range map[string]string{
+		"1 // 0":                          "division by zero",
+		"9223372036854775807 + 1":         "overflow",
+		"-9223372036854775808 - 1":        "overflow",
+		"9223372036854775807 * 2":         "overflow",
+		"-9223372036854775808 // -1":      "overflow",
+		"1 + '2'":                         "requires an Integer",
+		"'abc' at: 0":                     "out of bounds",
+		"'abc' copyFrom: 2 to: 4":         "out of bounds",
+		"'9223372036854775808' asInteger": "64-bit range",
+	} {
+		if _, err := Execute(context.Background(), rt, source, "scalars@1"); err == nil || !strings.Contains(err.Error(), message) {
+			t.Fatalf("%s: got %v, want %q", source, err, message)
+		}
+	}
+}

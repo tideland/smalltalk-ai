@@ -297,6 +297,18 @@ func (p *Project) IsOpen() bool { return p.db != nil }
 // Implements: J-03@1/AC-01, J-03@1/AC-03.
 func (p *Project) Root(name string) (*object.Object, bool) { o, ok := p.roots[name]; return o, ok }
 
+// RootNames returns the staged root names in deterministic order.
+//
+// Implements: J-10@1/AC-04.
+func (p *Project) RootNames() []string {
+	names := make([]string, 0, len(p.roots))
+	for name := range p.roots {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // SetRoot stages a named root after validating its name and runtime ownership.
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-03.

@@ -1,10 +1,12 @@
 package webui
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -239,7 +241,7 @@ func TestRunCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var output bytes.Buffer
-	if err := Run(ctx, t.TempDir(), 0, &output); err != nil {
+	if err := Run(ctx, t.TempDir(), 0, &output, io.Discard); err != nil {
 		if !strings.Contains(err.Error(), "operation not permitted") {
 			t.Fatal(err)
 		}
@@ -247,10 +249,10 @@ func TestRunCancellation(t *testing.T) {
 	} else if !strings.Contains(output.String(), "http://127.0.0.1:") {
 		t.Fatal(output.String())
 	}
-	if err := Run(ctx, t.TempDir(), -1, &output); err == nil {
+	if err := Run(ctx, t.TempDir(), -1, &output, io.Discard); err == nil {
 		t.Fatal("invalid port accepted")
 	}
-	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output); err == nil {
+	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output, io.Discard); err == nil {
 		t.Fatal("missing directory accepted")
 	}
 	// Verify cancelled request contexts terminate streams without closing the service.
@@ -294,19 +296,20 @@ func (s *streamRecorder) Flush() {
 	}
 }
 
-// TestLifecycleStderr verifies that a newly constructed server logs directly to process stderr.
+// TestLifecycleStderr verifies that each successful action reaches stderr before shutdown.
 //
 // Verifies: J-06@2/AC-09.
 func TestLifecycleStderr(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "stderr.log")
-	stderr, err := os.Create(path)
+	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stderr.Close()
+	defer reader.Close()
+	defer writer.Close()
+
 	original := os.Stderr
-	os.Stderr = stderr
+	os.Stderr = writer
 	app, err := New(dir, "127.0.0.1:12345", workspace.New(nil))
 	os.Stderr = original
 	if err != nil {
@@ -314,35 +317,37 @@ func TestLifecycleStderr(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = app.Stop() })
 
-	for _, c := range []command{
-		{Action: "create", Name: "logging.db"},
-		{Action: "draft-event", Revision: project.Revision{Kind: "created method draft"}, Name: "Example › test"},
-		{Action: "stage", Revision: project.Revision{Kind: "query", Identifier: "example", Version: 1, Text: "private source text"}},
-		{Action: "save"},
-		{Action: "close"},
+	lines := bufio.NewReader(reader)
+	for _, tc := range []struct {
+		command command
+		event   string
+	}{
+		{command{Action: "create", Name: "logging.db"}, "created project"},
+		{command{Action: "draft-event", Revision: project.Revision{Kind: "created method draft"}, Name: "Example › test"}, "created method draft"},
+		{command{Action: "stage", Revision: project.Revision{Kind: "query", Identifier: "example", Version: 1, Text: "private source text"}}, "staged definition"},
+		{command{Action: "save"}, "saved project"},
+		{command{Action: "close"}, "closed project"},
 	} {
-		if response := request(t, app, c); response.Code != 200 {
-			t.Fatalf("%s: %s", c.Action, response.Body.String())
+		if response := request(t, app, tc.command); response.Code != 200 {
+			t.Fatalf("%s: %s", tc.command.Action, response.Body.String())
 		}
-	}
-	logged, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range []string{"created project", "created method draft", "staged definition", "saved project", "closed project"} {
-		if !bytes.Contains(logged, []byte(event)) {
-			t.Errorf("missing %q in stderr: %s", event, logged)
+		if err := reader.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if bytes.Contains(logged, []byte(app.token)) || bytes.Contains(logged, []byte("private source text")) {
-		t.Fatalf("unexpected capability or source text in stderr: %s", logged)
+		line, err := lines.ReadString('\n')
+		if err != nil || !strings.Contains(line, tc.event) {
+			t.Fatalf("waiting for %q before shutdown: %q (%v)", tc.event, line, err)
+		}
+		if strings.Contains(line, app.token) || strings.Contains(line, "private source text") {
+			t.Fatalf("unexpected capability or source text in stderr: %s", line)
+		}
 	}
 }
 
 // TestModelExampleCommands checks model example staging, stale project guards,
 // and the run and result lifecycle through the authenticated Workbench API.
 //
-// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06.
+// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06, J-10@2/AC-09.
 func TestModelExampleCommands(t *testing.T) {
 	s := workspace.NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
 		if !strings.HasPrefix(prompt, "Summarize these release review notes") {
@@ -354,7 +359,13 @@ func TestModelExampleCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	logFile, err := os.CreateTemp(t.TempDir(), "ide-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
 	defer app.Stop()
+	app.logger.SetOutput(logFile)
 
 	if response := request(t, app, command{Action: "create", Name: "model.db"}); response.Code != 200 {
 		t.Fatal(response.Body.String())
@@ -369,6 +380,12 @@ func TestModelExampleCommands(t *testing.T) {
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &example); response.Code != 200 || err != nil {
 		t.Fatalf("stage example: %s (%v)", response.Body.String(), err)
+	}
+	catalog := request(t, app, command{Action: "navigation"})
+	for _, query := range []string{"review-notes-model-risks", "review-notes-model-follow-ups"} {
+		if catalog.Code != 200 || !strings.Contains(catalog.Body.String(), query) {
+			t.Fatalf("model demo omitted %s: %s", query, catalog.Body)
+		}
 	}
 	response = request(t, app, command{
 		Action: "run",
@@ -404,5 +421,132 @@ func TestModelExampleCommands(t *testing.T) {
 	response = request(t, app, command{Action: "inspect", Name: "__executions/review"})
 	if response.Code != 200 || !strings.Contains(response.Body.String(), "fake-model") {
 		t.Fatal(response.Body.String())
+	}
+	for deadline := time.Now().Add(time.Second); ; {
+		logged, err := os.ReadFile(logFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(logged, []byte("submitted run")) && bytes.Contains(logged, []byte("finished run")) {
+			for _, fragment := range []string{"query review-notes-model@1", "agent openai-smalltalk@1", "state succeeded"} {
+				if !strings.Contains(string(logged), fragment) {
+					t.Fatalf("run log omitted %s: %s", fragment, logged)
+				}
+			}
+			if bytes.Contains(logged, []byte("Check backups")) {
+				t.Fatal("run log included the model reply")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run logs did not reach the file before shutdown: %s", logged)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestNavigationCommands verifies project scoping and credential-free inspection
+// of staged definitions, saved executions, and host model metadata.
+//
+// Verifies: J-10@1/AC-01, J-10@1/AC-02, J-10@1/AC-04, J-10@1/AC-05, J-10@1/AC-06, J-10@1/AC-07, J-10@2/AC-08.
+func TestNavigationCommands(t *testing.T) {
+	plain := fixture(t)
+	if response := request(t, plain, command{Action: "model-configuration"}); response.Code != 200 ||
+		strings.TrimSpace(response.Body.String()) != `{"Provider":"OpenAI","Model":""}` {
+		t.Fatalf("unconfigured model response: %d %s", response.Code, response.Body)
+	}
+	service := workspace.NewWithModelExecution(nil, "test-model", func(context.Context, string) (string, error) {
+		return "", errors.New("configuration inspection invoked the adapter")
+	})
+	app, err := New(t.TempDir(), "127.0.0.1:12345", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Stop() })
+	ok := func(c command) string {
+		t.Helper()
+		response := request(t, app, c)
+		if response.Code != 200 {
+			t.Fatalf("%s: HTTP %d %s", c.Action, response.Code, response.Body)
+		}
+		return strings.TrimSpace(response.Body.String())
+	}
+	if got := ok(command{Action: "model-configuration"}); got != `{"Provider":"OpenAI","Model":"test-model"}` {
+		t.Fatalf("configured model response: %s", got)
+	}
+	ok(command{Action: "create", Name: "nav.db"})
+	ok(command{Action: "create-example"})
+	ok(command{Action: "create-model-example"})
+	catalog := ok(command{Action: "navigation"})
+	for _, identifier := range []string{"local-smalltalk", "openai-smalltalk", "review-notes", "review-notes-model"} {
+		if !strings.Contains(catalog, `"Identifier":"`+identifier+`"`) {
+			t.Fatalf("missing %s from %s", identifier, catalog)
+		}
+	}
+	if response := request(t, app, command{Action: "navigation", ProjectID: "previous-project"}); response.Code != 400 {
+		t.Fatalf("stale project command: HTTP %d %s", response.Code, response.Body)
+	}
+	agentRef := agent.Reference{Identifier: "local-smalltalk", Version: 1}
+	queryRef := agent.Reference{Identifier: "review-notes", Version: 1}
+	definition := ok(command{Action: "read", Revision: project.Revision{Kind: "agent", Identifier: agentRef.Identifier, Version: agentRef.Version}})
+	if !strings.Contains(definition, "smalltalk/local-executor/v1") || service.RunSnapshot() != nil {
+		t.Fatalf("agent inspection changed execution state or omitted the source: %s", definition)
+	}
+	ok(command{Action: "run", Agent: agentRef, Query: queryRef})
+	deadline := time.Now().Add(time.Second)
+	for service.RunSnapshot().State != agent.Succeeded {
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not succeed: %+v", service.RunSnapshot())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if response := request(t, app, command{Action: "saved-execution", Name: "notes"}); response.Code != 409 {
+		t.Fatalf("borrowed project inspection: HTTP %d %s", response.Code, response.Body)
+	}
+	ok(command{Action: "release"})
+	ok(command{Action: "accept", Name: "notes", RunID: service.RunSnapshot().ID})
+	ok(command{Action: "save"})
+	ok(command{Action: "close"})
+	ok(command{Action: "open", Name: "nav.db"})
+	saved := ok(command{Action: "saved-execution", Name: "notes"})
+	for _, fragment := range []string{"local-smalltalk@1", "review-notes@1", "passed", "Outcome"} {
+		if !strings.Contains(saved, fragment) {
+			t.Fatalf("missing %s from %s", fragment, saved)
+		}
+	}
+}
+
+// TestClassBrowserCapabilities verifies class metadata for the two special receivers.
+//
+// Verifies: J-10@6/AC-18, J-10@8/AC-23.
+func TestClassBrowserCapabilities(t *testing.T) {
+	app := fixture(t)
+	if response := request(t, app, command{Action: "create", Name: "browser.db"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	response := request(t, app, command{Action: "classes"})
+	var classes []workspace.ClassRevision
+	if err := json.Unmarshal(response.Body.Bytes(), &classes); response.Code != 200 || err != nil {
+		t.Fatalf("classes: HTTP %d: %s (%v)", response.Code, response.Body, err)
+	}
+	for name, selectors := range map[string][]string{"Model": {"complete:"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+		count := 0
+		for _, class := range classes {
+			if class.Class != name {
+				continue
+			}
+			count++
+			if !class.Builtin || class.CanSubclass || len(class.Methods) != len(selectors) {
+				t.Fatalf("invalid class reference: %+v", class)
+			}
+			for i, selector := range selectors {
+				if class.Methods[i].Selector != selector {
+					t.Fatalf("invalid selector reference: %+v", class.Methods[i])
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one reference for %s, got %d", name, count)
+		}
 	}
 }

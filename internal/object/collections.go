@@ -60,6 +60,20 @@ type set map[valueKey]*Object
 // Implements: J-02@1/AC-05.
 type orderedCollection struct{ elements []*Object }
 
+// DictionaryStringEntry looks up an owned dictionary entry without allocating a runtime key.
+//
+// Implements: J-10@1/AC-04.
+func (r *Runtime) DictionaryStringEntry(o *Object, text string) *Object {
+	if !r.Owns(o) {
+		return nil
+	}
+	values, ok := o.payload.(dictionary)
+	if !ok {
+		return nil
+	}
+	return values[valueKey{class: r.classes["String"], text: text}].value
+}
+
 // Dictionary creates an empty mutable dictionary with fixed kernel key equality.
 //
 // Implements: J-02@1/AC-03.

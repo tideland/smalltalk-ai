@@ -181,3 +181,11 @@ example uses an explicit `Model complete:` send, with OpenAI behind a Go adapter
 under [ADR-08@1](decisions/ADR-08@1.md). [J-09@2](jobs/J-09@2.md) adds a tab-free
 Project panel with dedicated Settings views and one-level tree disclosure.
 Implementation and verification evidence are in [J-09-01](runs/J-09-01.md).
+
+[J-10](plan/J-10.md) implements [navigation to staged definitions](jobs/J-10@1.md)
+and inspection of the exact revisions behind the latest run and saved accepted
+results. [J-10@2](jobs/J-10@2.md) adds provider and model lists and expands
+the OpenAI ReviewNotes demo with independent queries that inherit their
+completion method. Later revisions add scalar protocols, Class Browser tabs,
+JSON documents, and Transcript. [J-10@9](jobs/J-10@9.md) records the current
+Project View and opt-in file logging. The [J-10 run record](runs/J-10-01.md) tracks verification.

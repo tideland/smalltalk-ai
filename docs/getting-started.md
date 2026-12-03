@@ -169,6 +169,30 @@ Check the backup procedure.
 Document the rollback procedure.'
 ```
 
+The demo also stages two subclasses and uses one shared OpenAI agent. Open **Project → Project View** and select a query in the **Queries** list.
+
+| Query | Class | Result requested |
+| --- | --- | --- |
+| `review-notes-model` | `ModelReviewNotes` | Two-bullet summary of release notes |
+| `review-notes-model-risks` | `ModelRiskReviewNotes` | A Dictionary with risks, mitigations, and a risk count |
+| `review-notes-model-follow-ups` | `ModelFollowUpReviewNotes` | Follow-up checklist with explicitly named owners |
+
+The two subclasses call the inherited `summarize:` method via `self`.
+You can start with either subclass. The Workbench activates the latest staged
+source superclass revisions and identifies them in the execution trace.
+
+The risk-review query's latest revision requests a JSON reply, opens it with
+`JSON decode:`, and selects the risks with `jsonDocumentAt:`. It collects
+mitigations through `at:keysAndValuesDo:` and returns a report Dictionary in
+**Inspector**. **Transcript** shows when the request starts and how many risks
+were found. Use **Create OpenAI ReviewNotes example** again in an existing
+project to stage revision 3.
+
+
+**Settings → Provider and Model** lists OpenAI above the configured host
+model. If model execution is unavailable, the model list is empty. The view
+reads the host configuration locally.
+
 Choose **Settings → Run Status → Run with OpenAI…** or **Run staged workspace**
 and confirm that the explicit prompt will go to OpenAI. Stage any edits first.
 The run uses the exact staged query and agent revisions. **Cancel run** stops an
@@ -177,10 +201,10 @@ active run. On success, check the text in **Inspector** and the verdict in
 name**, and click **Accept verified result**. Use **Project → Save Project** to
 make the accepted result and provenance durable.
 
-After reopening, enter the same name in **Run Status**. **Inspect accepted
-result** shows the saved text. **Inspect result provenance** shows the exact
-query and agent references, provider, and requested model. Both actions read
-the saved project locally.
+After reopening, select the saved result in the Project view’s **Executions** list to see its outcome, exact agent and query references, provider,
+and requested model in **Evaluations**. You can also enter its name in
+**Run Status** and choose **Inspect accepted result** or **Inspect result
+provenance**.
 
 The model execution has a 45-second deadline and allows one nonstreaming
 request per run. It accepts a nonblank String prompt up to 16 KiB, requests up

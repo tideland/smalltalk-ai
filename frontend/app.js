@@ -10,7 +10,10 @@ const token = location.hash.slice(1);
 const message = document.querySelector('#message');
 const layoutKey = 'smalltalk-ai.layout.v1';
 let state = {}, editor, workspaceEditor, projectContent, activityContent, inspectorContent, protocolContent, methodsContent, suppress = false, latestRun;
+let catalog = {}, modelConfiguration, inspectedExecution, inspectedAgent, latestOutcome;
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, observedPreview;
+let transcriptContent, transcriptText = "";
+let propertiesContent, allMethodsContent;
 let classes = [], selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, methodPath, extraProtocols = [];
 const schema = "smalltalk-ai/source-query/v1";
 let baseline = {Kind:'query', Identifier:'example', Version:1, Text:''};
@@ -185,10 +188,8 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
  suppress = false;if(persist)changed();
 }
 function contentVisibility(){
- for (const id of ['source-properties','method-properties']) {
-  const block=document.querySelector('#'+id);
-  if (block) block.hidden=!sourceDefinition;
- }
+ const methods = document.querySelector('#method-properties');
+ if (methods) methods.hidden = !sourceDefinition;
 }
 function makeState(doc) {
  return EditorState.create({doc,extensions:[EditorState.tabSize.of(4),indentUnit.of('    '),lineNumbers(),drawSelection(),history(),keymap.of([indentWithTab,...defaultKeymap,...historyKeymap]),EditorView.lineWrapping,EditorView.updateListener.of(update=>{if(update.docChanged)changed();})]});
@@ -206,19 +207,57 @@ function selectMethod(index, force = false) {
  editor.focus();
 }
 async function loadClass(item) {
- if (sourceDefinition?.class === item.Class && fields.version.valueAsNumber === item.Version) {
-  selectedBuiltin = undefined;
-  renderNavigation();
-  return;
- }
- if ((dirty() || workspaceChanged()) && !await ask({
-  title:'Switch class?', text:'Edits to existing method bodies and the workspace are kept for this revision. Stage the class first to keep other changes.',
+ const ProjectID = state.ID;
+ const sameRevision = fields.kind.value === 'query' && fields.identifier.value === item.Identifier &&
+  fields.version.valueAsNumber === item.Version && documentProject === ProjectID;
+ if (!sameRevision && (dirty() || workspaceChanged() || extraProtocols.length) && !await ask({
+  title:'Switch class?', text:'The current draft is kept in this browser for its revision.',
   confirmLabel:'Switch Class'
  })) return;
- const revision = await api('read',{Revision:{Kind:'query',Identifier:item.Identifier,Version:item.Version}});
- documentProject = state.ID;
- setBuffer(revision);
+ if (ProjectID !== state.ID) return;
+ const revision = await api('read',{ProjectID,Revision:{Kind:'query',Identifier:item.Identifier,Version:item.Version}});
+ if (ProjectID !== state.ID) return;
+ const matchesBaseline = baseline.Kind === revision.Kind && baseline.Identifier === revision.Identifier &&
+  baseline.Version === revision.Version && baseline.Text === normalizedDefinition(revision.Text);
+ if (!sameRevision || !matchesBaseline) {
+  const prior = buffer();
+  if (documentProject === ProjectID && (dirty() || workspaceChanged() || extraProtocols.length)) {
+   storage.set(revisionDraftKey('definition',prior), JSON.stringify({
+    buffer:prior, baseline, workspace:sourceDefinition ? workspaceEditor.state.doc.toString() : undefined,
+    activeMethodIndex, activeProtocol, extraProtocols
+   }));
+  }
+  documentProject = ProjectID;
+  loadDefinitionDraft(revision);
+ } else {
+  selectedBuiltin = undefined;
+  renderNavigation();
+ }
+ dock.getPanel('browser').api.setActive();
  dock.getPanel('editor').api.setActive();
+}
+
+function normalizedDefinition(text) {
+ try {
+  const definition = JSON.parse(text);
+  if (definition?.schema === schema) return JSON.stringify({...definition, slots:definition.slots ?? []});
+ } catch {}
+ return text;
+}
+
+function loadDefinitionDraft(revision) {
+ const key = revisionDraftKey('definition',revision);
+ let draft;
+ try {draft = JSON.parse(storage.get(key));} catch {}
+ storage.remove(key);
+ if (draft?.baseline?.Text === normalizedDefinition(revision.Text) && typeof draft.buffer?.Text === 'string') {
+  setBuffer(draft.buffer,draft.baseline,false,draft);
+  extraProtocols = Array.isArray(draft.extraProtocols) ? draft.extraProtocols : [];
+  activeProtocol = draft.activeProtocol ?? activeProtocol;
+  changed();
+ } else {
+  setBuffer(revision);
+ }
 }
 async function newClass() {
  if (!state.ID || state.Borrowed) throw Error('Open an available project first.');
@@ -297,6 +336,7 @@ async function deleteClass() {
  })) return;
  if (item) await api('delete-class',{Revision:{Identifier:item.Identifier,Version:item.Version}});
  else await logDraft('deleted class draft',name);
+ storage.remove(revisionDraftKey('definition',buffer()));
  storage.removePrefix(revisionDraftKey('method',buffer()));
  storage.removePrefix(revisionDraftKey('workspace',buffer()));
  setBuffer({Kind:'query',Identifier:'example',Version:1,Text:''});
@@ -369,6 +409,7 @@ function treeItem(row, label, key, children, initiallyExpanded) {
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'tree-toggle';
+  toggle.dataset.treeKey = key;
   function updateExpansion() {
    const expanded = branchExpansion.get(key) ?? initiallyExpanded;
    branch.hidden = !expanded;
@@ -393,29 +434,115 @@ function treeItem(row, label, key, children, initiallyExpanded) {
  return item;
 }
 
-function projectTreeItem(label, children = [], branch = '') {
- const row = document.createElement('div');
- row.className = 'navigation-row';
- row.textContent = label;
- row.title = label;
- return treeItem(row, label, JSON.stringify(['project', state.ID, branch]), children, branch === '');
+function projectList(label, entries) {
+ const section = document.createElement('section');
+ const header = document.createElement('div');
+ header.className = 'list-heading';
+ const heading = document.createElement('h2');
+ heading.textContent = label;
+ const list = document.createElement('ul');
+ list.setAttribute('aria-label', label);
+ list.tabIndex = 0;
+ list.className = 'navigation-list';
+ list.append(...entries);
+ if (!entries.length) {
+  const empty = document.createElement('li');
+  empty.textContent = 'None';
+  list.append(empty);
+ }
+ header.append(heading);
+ section.append(header,list);
+ return section;
 }
+
+function projectLeaf(key, label, selected, operation) {
+ const projectID = state.ID;
+ const row = navigationButton(label, Boolean(selected), () => action(() => {
+  if (state.ID === projectID) return operation();
+ }));
+ row.dataset.treeKey = JSON.stringify([projectID,...key]);
+ const item = document.createElement('li');
+ item.append(row);
+ return item;
+}
+
+function renderProjectTree() {
+ const tree = projectContent?.querySelector('#tree');
+ if (!tree) return;
+ const signature = JSON.stringify([state.ID,catalog,latestRun?.ID,latestRun?.State,latestRun?.SubmittedAt,
+  documentProject,fields.kind?.value,fields.identifier?.value,fields.version?.value,
+  inspectedAgent?.Identifier,inspectedAgent?.Version,inspectedExecution?.Name,inspectedExecution?.current]);
+ if (tree.dataset.signature === signature) return;
+ tree.dataset.signature = signature;
+ const focusKey = tree.contains(document.activeElement) ? document.activeElement.dataset.treeKey : undefined;
+ const queries = (catalog.Queries ?? []).map(ref => projectLeaf(['query',ref.Identifier], ref.Identifier,
+  documentProject === state.ID && fields.kind?.value === 'query' &&
+   fields.identifier?.value === ref.Identifier && fields.version?.valueAsNumber === ref.Version,
+  () => loadClass(ref)));
+ const agents = (catalog.Agents ?? []).map(ref => projectLeaf(['agent',ref.Identifier], ref.Identifier,
+  inspectedAgent?.Identifier === ref.Identifier && inspectedAgent?.Version === ref.Version,
+  () => inspectAgent(ref)));
+ const executions = (catalog.Saved ?? []).map(name => projectLeaf(['saved',name], `Saved · ${name}`,
+  inspectedExecution?.Name === name, () => inspectSavedExecution(name)));
+ if (latestRun) executions.unshift(projectLeaf(['current'], `Run ${latestRun.ID} (${latestRun.State})`, inspectedExecution?.current,
+  () => showExecution({current:true})));
+ if (state.ID) {
+  tree.replaceChildren(projectList('Queries',queries),projectList('Agents',agents),projectList('Executions',executions));
+ } else {
+  tree.textContent = 'No project open';
+ }
+ if (focusKey) [...tree.querySelectorAll('button')].find(button => button.dataset.treeKey === focusKey)?.focus();
+}
+
+async function inspectAgent(ref) {
+ const ProjectID = state.ID;
+ const revision = await api('read',{ProjectID,Revision:{Kind:'agent',...ref}});
+ if (ProjectID !== state.ID) return;
+ inspectedAgent = revision;
+ renderInspector();
+ renderProjectTree();
+ dock.getPanel('inspector').api.setActive();
+}
+
+async function inspectSavedExecution(Name) {
+ const ProjectID = state.ID;
+ const saved = await api('saved-execution',{ProjectID,Name});
+ if (ProjectID === state.ID) showExecution(saved);
+}
+
+function showExecution(execution) {
+ inspectedExecution = execution;
+ renderEvaluation();
+ renderProjectTree();
+ dock.getPanel('activity').api.setActive();
+}
+
+function renderEvaluation() {
+ if (!activityContent) return;
+ const saved = inspectedExecution?.Name;
+ const details = saved ? inspectedExecution
+  : latestRun && (latestOutcome ? {...latestRun, Outcome:latestOutcome} : latestRun);
+ const heading = activityContent.querySelector('h2');
+ const output = activityContent.querySelector('#run');
+ const title = saved ? `Saved execution · ${saved}` : 'Current execution';
+ const text = details ? JSON.stringify(details,null,2) : 'No source execution yet.';
+ if (heading.textContent !== title) heading.textContent = title;
+ if (output.textContent !== text) output.textContent = text;
+}
+
+function renderInspector() {
+ if (!inspectorContent) return;
+ const definition = inspectorContent.querySelector('#agent-definition');
+ definition.hidden = !inspectedAgent;
+ inspectorContent.querySelector('#object-preview').hidden = !!inspectedAgent;
+ definition.textContent = inspectedAgent
+  ? `Agent ${inspectedAgent.Identifier}@${inspectedAgent.Version}\n\n${inspectedAgent.Text}` : '';
+}
+
 function renderNavigation() {
  const definition = sourceDefinition;
- const tree = projectContent?.querySelector('#tree');
  if (methodPath) methodPath.textContent = [definition?.class,definition?.methods[activeMethodIndex]?.protocol,definition?.methods[activeMethodIndex]?.selector].filter(Boolean).join(' › ') || 'Source';
- if (tree) {
-  const query = definition ? [projectTreeItem(definition.class)] : [];
-  const agents = definition ? [projectTreeItem(isModelExample() ? 'openai-smalltalk' : 'local-smalltalk')] : [];
-  const runs = latestRun ? [projectTreeItem(`Run ${latestRun.ID} (${latestRun.State})`)] : [];
-  tree.replaceChildren(state.ID
-   ? projectTreeItem(state.Path?.split(/[\\/]/).pop() || 'Open project', [
-      projectTreeItem('Queries', query, 'queries'),
-      projectTreeItem('Agents', agents, 'agents'),
-      projectTreeItem('Executions', runs, 'executions'),
-     ])
-   : projectTreeItem('No project open'));
- }
+ renderProjectTree();
  const methods = selectedBuiltin ? [] : definition?.methods ?? [];
  const protocols = selectedBuiltin ? [] : [...new Set([...extraProtocols,...methods.map(method => method.protocol)])];
  if (classList) {
@@ -456,18 +583,16 @@ function renderNavigation() {
   if (!rows.length) classList.textContent = 'No classes';
  }
  renderBuiltinReference();
+ renderClassProperties();
+ renderAllMethods();
  if (!selectedBuiltin) activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
  const browser = classList?.closest('.class-browser');
  if (browser) {
   browser.querySelector('#delete-class').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-protocol').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-method').disabled = !!selectedBuiltin || !definition || state.Borrowed;
-  browser.querySelector('#source-properties').hidden = !!selectedBuiltin || !definition;
   browser.querySelector('#delete-protocol').disabled = !!selectedBuiltin || !activeProtocol || state.Borrowed;
   browser.querySelector('#delete-method').disabled = !methods[activeMethodIndex] || methods[activeMethodIndex].protocol!==activeProtocol || state.Borrowed;
-  const staged = classes.some(item=>item.Identifier===fields.identifier?.value);
-  if (fields.superclass) fields.superclass.readOnly = staged;
-  if (fields.slots) fields.slots.readOnly = staged;
  }
  if (selectedBuiltin) return;
  if (protocolContent) {
@@ -508,15 +633,27 @@ async function api(Action, extra = {}) {
 async function refresh() {
  const next = await api('state');
  const names = await api('list');
- if (next.ID !== state.ID || !next.ID) {classes = []; selectedBuiltin = undefined;}
- if (next.ID && !next.Borrowed) {
-  const catalog = await api('classes',{ProjectID:next.ID}).catch(async error=>{
-   if (!(await api('state')).Borrowed) throw error;
-   return classes;
-  });
-  classes = catalog;
- }
  renderState(next);
+ if (next.ID) {
+  const identity = {ProjectID:next.ID};
+  try {
+   const nextCatalog = await api('navigation',identity);
+   if (state.ID === next.ID) {
+    catalog = nextCatalog;
+    renderProjectTree();
+   }
+   if (!next.Borrowed) {
+    const nextClasses = await api('classes',identity);
+    if (state.ID === next.ID) {
+     classes = nextClasses;
+     renderNavigation();
+    }
+   }
+  } catch (error) {
+   const current = await api('state');
+   if (current.ID === next.ID && !current.Borrowed) throw error;
+  }
+ }
  const select = projectContent.querySelector('#files');
  const selected = select.value;
  select.replaceChildren(...names.map(name=>{const option=document.createElement('option');option.value=name;option.textContent=name;return option;}));
@@ -524,8 +661,17 @@ async function refresh() {
  else if (names.length === 1) select.value = names[0];
 }
 function renderState(next, recover = true) {
- if (state.ID !== next.ID) branchExpansion.clear();
+ if (state.ID !== next.ID) {
+  branchExpansion.clear();
+  classes = [];
+  catalog = {};
+  renderTranscript("");
+  latestRun = latestOutcome = inspectedExecution = inspectedAgent = selectedBuiltin = undefined;
+  renderEvaluation();
+  renderInspector();
+ }
  state = next;
+ renderProjectTitle();
  renderNavigation();
  renderRunStatus();
  projectContent.querySelector('#project-state').textContent = next.Path ? `${next.Path.split(/[\\/]/).pop()}\n${next.Borrowed ? 'A run is holding the project open.' : next.Dirty ? 'Unsaved project changes.' : 'Project saved.'}` : 'No project open.';
@@ -595,8 +741,9 @@ async function closeProject(destination) {
   storage.remove('smalltalk-ai.draft.v1.'+current.ID);
   storage.removePrefix(`smalltalk-ai.method-draft.v2.${current.ID}.`);
   storage.removePrefix(`smalltalk-ai.workspace-draft.v2.${current.ID}.`);
+  storage.removePrefix(`smalltalk-ai.definition-draft.v2.${current.ID}.`);
  }
- state = {};
+ renderState({});
  branchExpansion.clear();
  classes = [];
  latestRun = selectedDiagnostic = observedPreview = documentProject = undefined;
@@ -607,19 +754,27 @@ async function closeProject(destination) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', files:'Project Files', demo:'Demo', run:'Run Status'};
+const projectViewTitles = {tree:'Project', files:'Project Files', demo:'Demo', run:'Run Status', model:'Provider and Model'};
 let projectView = 'tree';
+
+function renderProjectTitle() {
+ const heading = projectContent.querySelector('#project-title');
+ const filename = state.Path?.split(/[\\/]/).pop();
+ const title = projectView === 'tree' && filename ? `Project: ${filename}` : projectViewTitles[projectView];
+ heading.textContent = title;
+ heading.title = title;
+}
 
 function showProjectView(view) {
  projectView = view;
- projectContent.querySelector('#project-title').textContent = projectViewTitles[view];
+ renderProjectTitle();
  for (const section of projectContent.querySelectorAll('[data-project-view]')) {
   section.hidden = section.dataset.projectView !== view;
  }
 }
 
 function isModelExample() {
- return fields.identifier?.value === 'review-notes-model';
+ return ['review-notes-model','review-notes-model-risks','review-notes-model-follow-ups'].includes(fields.identifier?.value);
 }
 
 function renderRunStatus() {
@@ -654,13 +809,15 @@ async function runSource(useModel) {
  selectProjectView('run');
  await api('stage',{ProjectID,Revision:{Kind:'agent',...agent}});
  const value = await api('run',{ProjectID,Agent:{Identifier:agent.Identifier,Version:agent.Version},Query});
- latestRun = {...value, Agent:agent};
+ latestRun = {...value, Agent:agent, Query};
+ latestOutcome = undefined;
+ renderEvaluation();
  report(`Run ${value.ID} submitted using exact staged revisions.`);
 }
 
 function projectPanel() {
  projectContent = element(`<h2 id="project-title">Project</h2>
- <ul id="tree" class="project-tree" aria-label="Project tree" data-project-view="tree"></ul>
+ <div id="tree" class="project-lists" data-project-view="tree"></div>
  <section class="project-settings" data-project-view="files" hidden>
   <p id="project-state"></p>
   <label>New project filename <input id="filename" value="project.db"></label>
@@ -673,6 +830,11 @@ function projectPanel() {
   <button id="example">Create ReviewNotes example</button>
   <button id="model-example">Create OpenAI ReviewNotes example</button>
  </section>
+ <section class="project-settings" data-project-view="model" hidden>
+  <label>Providers <select id="model-providers" size="4"></select></label>
+  <label>Models <select id="provider-models" size="4"></select></label>
+  <p id="model-configuration" role="status"></p>
+ </section>
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
   <button id="run-source">Run staged source</button>
@@ -684,7 +846,10 @@ function projectPanel() {
   <button id="inspect-result">Inspect accepted result</button>
   <button id="inspect-provenance">Inspect result provenance</button>
  </section>`);
+ projectContent.classList.add('project-panel');
  showProjectView(projectView);
+ renderModelConfiguration();
+ projectContent.querySelector('#model-providers').onchange = renderProviderModels;
  const on=(id,handler)=>projectContent.querySelector('#'+id).onclick=()=>action(handler);
  on('refresh',async()=>{await refresh();report('Project list refreshed.');});
  for (const command of ['create','open']) on(command,async()=>{
@@ -719,7 +884,9 @@ function projectPanel() {
    const value = await api(command);
    setBuffer(value.query);
    documentProject = state.ID;
-   report(`${isModelExample() ? 'OpenAI' : 'Local'} ReviewNotes and its agent were staged. Save explicitly for durability.`);
+   report(id === 'model-example'
+    ? 'OpenAI ReviewNotes summary, risk review, follow-up queries, and shared agent were staged. Save explicitly for durability.'
+    : 'Local ReviewNotes and its agent were staged. Save explicitly for durability.');
   });
  }
  on('run-source',()=>runSource(false));
@@ -729,6 +896,8 @@ function projectPanel() {
   on(id,async()=>{
    const Name = prefix + projectContent.querySelector('#result-root').value;
    const value = await api('inspect',{Name});
+   inspectedAgent = undefined;
+   renderInspector();
    if (inspectorContent) inspectorContent.querySelector('#object-preview').textContent = JSON.stringify(value,null,2);
    dock.getPanel('inspector').api.setActive();
    report(`Inspecting named root ${Name}.`);
@@ -761,6 +930,7 @@ async function stageDefinition(workspaceOnly) {
  const previous = buffer();
  const workspaceDraft = workspaceChanged();
  await api('stage',{Revision:revision});
+ storage.remove(revisionDraftKey('definition',previous));
  if (sourceDefinition) {
   if (workspaceOnly) storage.remove(revisionDraftKey('workspace',previous));
   else {
@@ -799,7 +969,7 @@ function editorPanel() {
  editor=new EditorView({state:makeState(''),parent:content.querySelector('#editor')});
  content.querySelector('#load').onclick=()=>action(async()=>{
   if(!await protect('Load revision?'))return;
-  const projectID=state.ID;const revision=await api('read',{Revision:buffer()});documentProject=projectID;setBuffer(revision);report('Loaded exact immutable revision.');
+  const projectID=state.ID;const revision=await api('read',{Revision:buffer()});documentProject=projectID;loadDefinitionDraft(revision);report('Loaded exact immutable revision.');
  });
 	content.querySelector('#stage').onclick=()=>action(async()=>{
   if(!state.ID || documentProject!==state.ID)throw Error('This buffer belongs to a different project. Close the document before staging in this project.');
@@ -810,6 +980,7 @@ function editorPanel() {
   if (state.ID) {
    await logDraft('closed definition draft', fields.identifier.value);
    const closing = buffer();
+   storage.remove(revisionDraftKey('definition',closing));
    storage.removePrefix(revisionDraftKey('method',closing));
    storage.removePrefix(revisionDraftKey('workspace',closing));
   }
@@ -820,18 +991,15 @@ function editorPanel() {
  return {element:content,init(){},layout(){editor.requestMeasure();},onShow(){editor.requestMeasure();},dispose(){resize.disconnect();editor.destroy();editor=null;builtinReference=null;}};
 }
 function activityPanel() {
-	activityContent=element('<h2>Execution trace</h2><p id="connection">Connecting notifications…</p><pre id="run">No source execution yet.</pre>');
+	activityContent=element('<h2>Current execution</h2><p id="connection">Connecting notifications…</p><pre id="run">No source execution yet.</pre>');
+ renderEvaluation();
  return {element:activityContent,init(){},dispose(){activityContent=null;}};
 }
 function browserPanel() {
- const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><ul id="classes" class="navigation-list"></ul>
- <details id="source-properties" hidden><summary>Class Properties</summary><label>Class <input id="class-name" readonly></label><label>Superclass <input id="superclass"></label><label>Instance variables <input id="slots" placeholder="Comma-separated names"></label></details></section>
+ const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><ul id="classes" class="navigation-list" aria-label="Class tree" tabindex="0"></ul>
+ </section>
  <section><div class="list-heading"><h2>Protocols</h2><button id="new-protocol">New</button><button id="delete-protocol" aria-label="Delete protocol">Delete</button></div><div id="protocols" class="navigation-list"></div></section>
  <section><div class="list-heading"><h2>Methods</h2><button id="new-method">New</button><button id="delete-method" aria-label="Delete method">Delete</button></div><div id="methods" class="navigation-list"></div></section>`);
- for (const [key,id] of [['className','class-name'],['superclass','superclass'],['slots','slots']]) {
-  fields[key] = content.querySelector('#'+id);
-  fields[key].oninput = changed;
- }
  content.classList.add('class-browser');
  classList = content.querySelector('#classes');
  protocolContent = content.querySelector('#protocols');
@@ -842,15 +1010,126 @@ function browserPanel() {
  renderNavigation();
  return {element:content,init(){},dispose(){classList=protocolContent=methodsContent=null;}};
 }
+function renderClassProperties() {
+ if (!propertiesContent) return;
+ const builtin = classes.find(item => item.Class === selectedBuiltin && item.Builtin);
+ const source = propertiesContent.querySelector('#source-properties');
+ const reference = propertiesContent.querySelector('#builtin-class-properties');
+ source.hidden = Boolean(selectedBuiltin) || !sourceDefinition;
+ reference.hidden = !builtin;
+ propertiesContent.querySelector('#no-class-selected').hidden = !source.hidden || !reference.hidden;
+ if (builtin) {
+  reference.querySelector('[data-class]').textContent = builtin.Class;
+  reference.querySelector('[data-superclass]').textContent = builtin.Superclass || 'None';
+ }
+ const readOnly = state.Borrowed || classes.some(item => item.Identifier === fields.identifier?.value);
+ fields.superclass.readOnly = readOnly;
+ fields.slots.readOnly = readOnly;
+}
+
+function classPropertiesPanel() {
+ propertiesContent = element(`<p id="no-class-selected">Select a class in Browser.</p>
+  <div id="source-properties" hidden>
+   <label>Class <input id="class-name" readonly></label>
+   <label>Superclass <input id="superclass"></label>
+   <label>Instance variables <input id="slots" placeholder="Comma-separated names"></label>
+  </div>
+  <dl id="builtin-class-properties" hidden>
+   <dt>Class</dt><dd data-class></dd>
+   <dt>Superclass</dt><dd data-superclass></dd>
+  </dl>`);
+ for (const [key,id,value] of [
+  ['className','class-name',sourceDefinition?.class],
+  ['superclass','superclass',sourceDefinition?.superclass],
+  ['slots','slots',sourceDefinition?.slots?.join(',')],
+ ]) {
+  fields[key] = propertiesContent.querySelector('#'+id);
+  fields[key].value = value ?? '';
+  fields[key].oninput = changed;
+ }
+ renderClassProperties();
+ return {element:propertiesContent,init(){},dispose(){propertiesContent=null;delete fields.className;delete fields.superclass;delete fields.slots;}};
+}
+
+function effectiveClassMethods() {
+ const selected = selectedBuiltin ?? sourceDefinition?.class;
+ if (!selected) return [];
+ const byClass = new Map(classes.map(item => [item.Class,item]));
+ const methods = new Map();
+ const visited = new Set();
+ let name = selected;
+ while (name && !visited.has(name)) {
+  visited.add(name);
+  const item = byClass.get(name);
+  const draft = name === selected && !selectedBuiltin;
+  const entries = draft ? (sourceDefinition?.methods ?? []).map(method => ({
+   Selector:method.selector, Protocol:method.protocol, Owner:name,
+  })) : item?.Methods ?? [];
+  for (const method of entries) {
+   const classSide = method.Owner.endsWith(' class');
+   if (!method.Selector || (classSide && method.Owner !== selected + ' class')) continue;
+   const key = JSON.stringify([classSide,method.Selector]);
+   if (!methods.has(key)) methods.set(key,{...method, own:method.Owner === selected || classSide});
+  }
+  name = draft ? sourceDefinition.superclass : item?.Superclass;
+ }
+ return [...methods.values()].sort((a,b) => a.Selector.localeCompare(b.Selector));
+}
+
+function renderAllMethods() {
+ if (!allMethodsContent) return;
+ const selected = selectedBuiltin ?? sourceDefinition?.class;
+ const list = allMethodsContent.querySelector('ul');
+ const entries = effectiveClassMethods();
+ const heading = allMethodsContent.querySelector('h2');
+ heading.textContent = selected ?? '';
+ heading.hidden = !selected;
+ const empty = allMethodsContent.querySelector('p');
+ empty.hidden = entries.length > 0;
+ empty.textContent = selected ? 'No methods.' : 'Select a class in Browser.';
+ list.replaceChildren(...entries.map(method => {
+  const item = document.createElement('li');
+  item.dataset.origin = method.own ? 'own' : 'inherited';
+  const selector = document.createElement('code');
+  selector.textContent = method.Selector;
+  const origin = document.createElement('span');
+  origin.textContent = `${method.own ? 'Own' : 'Inherited'} · ${method.Owner}`;
+  item.append(selector,origin);
+  return item;
+ }));
+}
+
+function allMethodsPanel() {
+ allMethodsContent = element('<h2></h2><p></p><ul class="all-methods" aria-label="All methods"></ul>');
+ renderAllMethods();
+ return {element:allMethodsContent,init(){},dispose(){allMethodsContent=null;}};
+}
+
 function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run staged workspace</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>action(()=>runSource(isModelExample()));const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
-function inspectorPanel(){inspectorContent=element('<h2>Inspector</h2><pre id="object-preview">No result produced.</pre>');return {element:inspectorContent,init(){},dispose(){inspectorContent=null;}};}
+function renderTranscript(text) {
+ transcriptText = text;
+ const output = transcriptContent?.querySelector('pre');
+ if (output && output.textContent !== text) output.textContent = text;
+}
+
+function transcriptPanel() {
+ transcriptContent = element('<h2>Transcript</h2><pre aria-label="Run output"></pre>');
+ renderTranscript(transcriptText);
+ return {element:transcriptContent,init(){},dispose(){transcriptContent=null;}};
+}
+
+function inspectorPanel() {
+ inspectorContent = element('<h2>Inspector</h2><pre id="object-preview">No result produced.</pre><pre id="agent-definition" aria-label="Agent definition" hidden></pre>');
+ renderInspector();
+ return {element:inspectorContent,init(){},dispose(){inspectorContent=null;}};
+}
 function debuggerPanel() {
  const content = element('<p>Stepping and breakpoints are unavailable. See Evaluations for the execution trace.</p>');
  return {element:content,init(){},dispose(){}};
 }
-const components = {project:projectPanel,browser:browserPanel,
- editor:editorPanel,workspace:workspacePanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
-const layoutVersion = 5;
+const components = {project:projectPanel,browser:browserPanel,properties:classPropertiesPanel,methods:allMethodsPanel,
+ editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
+const layoutVersion = 7;
 const permanentTab = 'permanent';
 const workbench = document.querySelector('#workspace');
 
@@ -885,33 +1164,56 @@ function configureProjectGroup() {
  group.api.locked = true;
 }
 
+const classTabs = [['properties','Class Properties'],['methods','All Methods']];
+
+function addClassTabs() {
+ let referencePanel = 'browser';
+ for (const [id,title] of classTabs) {
+  dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel,direction:'within'}});
+  referencePanel = id;
+ }
+}
+
 function defaults() {
  dock.addPanel({id:'project',component:'project',title:'Project',renderer:'always',minimumWidth:150});
  configureProjectGroup();
  dock.addPanel({id:'browser',component:'browser',title:'Browser',minimumWidth:165,position:{referencePanel:'project',direction:'right'}});
+ addClassTabs();
  dock.addPanel({id:'editor',component:'editor',title:'Editor',position:{referencePanel:'browser',direction:'right'}});
  for (const [id,title] of [['workspace','Workspace'],['inspector','Inspector'],['debugger','Debugger'],['activity','Evaluations']]) {
   dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel:'editor',direction:'within'}});
  }
+ addTranscriptTab();
  const width = document.querySelector('#workspace').clientWidth;
  dock.getPanel('project').group.api.setSize({width: Math.max(150,Math.round(width * 0.18))});
  dock.getPanel('browser').group.api.setSize({width: Math.max(165,Math.round(width * 0.2))});
  dock.getPanel('project').api.setActive();
  dock.getPanel('editor').api.setActive();
 }
+function addTranscriptTab() {
+ dock.addPanel({id:'transcript',component:'transcript',title:'Transcript',renderer:'always',inactive:true,
+  position:{referencePanel:'workspace',direction:'within',index:dock.getPanel('workspace').group.panels.findIndex(panel=>panel.id==='workspace')+1}});
+}
+
 function restore() {
  try {
   const raw=storage.get(layoutKey);
   if(!raw){defaults();return;}
   if(raw.length>100000)throw Error();
   const saved=JSON.parse(raw),data=saved.layout;
-	  if(saved.version!==layoutVersion || !data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
+	  const addProperties = saved.version === 5;
+  const migrate = addProperties || saved.version === 6;
+	  if((!migrate && saved.version!==layoutVersion) || !data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
   const entries=Object.entries(data.panels ?? {});
-	  if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>id in components && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
+	  const expected = Object.keys(components).filter(id=>(!migrate || id!=='transcript') && (!addProperties || !classTabs.some(([tab])=>tab===id)));
+	  if(entries.length!==expected.length || !entries.every(([id,p])=>expected.includes(id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
   data.panels.project.title = 'Project';
   dock.fromJSON(data);
   configureProjectGroup();
+  if (addProperties) addClassTabs();
+  if (migrate) addTranscriptTab();
   if(dock.panels.length!==Object.keys(components).length)throw Error();
+  if (migrate) storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
  }catch {dock.clear();defaults();storage.remove(layoutKey);report('Invalid or incompatible layout reset.',true);}
 }
 restore();
@@ -969,27 +1271,58 @@ projectMenu.addEventListener('click',event=>{
    break;
  }
 });
+function renderModelConfiguration() {
+ const providers = projectContent.querySelector('#model-providers');
+ const provider = modelConfiguration?.Provider;
+ providers.replaceChildren(...(provider ? [new Option(provider,provider,true,true)] : []));
+ providers.disabled = !provider;
+ renderProviderModels();
+}
+
+function renderProviderModels() {
+ const provider = projectContent.querySelector('#model-providers').value;
+ const models = projectContent.querySelector('#provider-models');
+ const model = provider === modelConfiguration?.Provider ? modelConfiguration.Model : '';
+ models.replaceChildren(...(model ? [new Option(model,model,true,true)] : []));
+ models.disabled = !model;
+ projectContent.querySelector('#model-configuration').textContent = modelConfiguration === undefined
+  ? 'Checking host configuration…' : model ? '' : 'Model execution is unavailable.';
+}
+
 settingsMenu.addEventListener('click',event=>{
  const view = event.target.dataset.view;
  if (!view) return;
  settingsMenu.open = false;
  selectProjectView(view);
+ if (view === 'model' && modelConfiguration === undefined) {
+  api('model-configuration').then(value=>{
+   modelConfiguration = value;
+   renderModelConfiguration();
+  }).catch(error=>{
+   projectContent.querySelector('#model-configuration').textContent = 'Could not read host configuration.';
+   report(error.message,true);
+  });
+ }
 });
 window.addEventListener('beforeunload',event=>{if(dirty() || workspaceChanged() || state.Dirty){event.preventDefault();event.returnValue='';}});
 const source=new EventSource('/events?token='+encodeURIComponent(token));
 source.addEventListener('workspace',event=>{
  const update = JSON.parse(event.data);
+ const projectChanged = update.state.ID !== state.ID;
  const stateChanged = JSON.stringify(update.state) !== JSON.stringify(state);
- const runChanged = update.run?.ID !== latestRun?.ID || update.run?.State !== latestRun?.State;
- latestRun = update.run;
- if (stateChanged && update.state.ID !== state.ID) {
+ if (projectChanged) {
   observedPreview = undefined;
+  renderTranscript("");
   inspectorContent.querySelector('#object-preview').textContent = 'No result produced.';
  }
  if (stateChanged) renderState(update.state,false);
- else if (runChanged) {renderNavigation();renderRunStatus();}
+ latestRun = update.run;
+ latestOutcome = update.preview;
+ renderTranscript(update.transcript ?? "");
+ renderProjectTree();
+ renderRunStatus();
+ renderEvaluation();
  activityContent.querySelector('#connection').textContent='Notifications connected.';
-	activityContent.querySelector('#run').textContent=update.run ? JSON.stringify(update.run,null,2) : 'No source execution yet.';
  if (update.run && update.preview && observedPreview !== update.run.SubmittedAt) {
   observedPreview = update.run.SubmittedAt;
   inspectorContent.querySelector('#object-preview').textContent = JSON.stringify(update.preview,null,2);
@@ -998,7 +1331,7 @@ source.addEventListener('workspace',event=>{
  if (update.run?.Error && diagnosticRun !== selectedDiagnostic) {
   selectedDiagnostic = diagnosticRun;
   const match = update.run.Error.match(/(?:^|\n)([^\s]+) ([^\s]+@\d+):(\d+):(\d+):/);
-  if (match && !dirty()) {
+  if (match && !dirty() && !(inspectedExecution && dock.getPanel('activity').api.isActive)) {
    const [, documentName, revision, lineNumber, column] = match;
    const current = `${fields.identifier.value}@${fields.version.value}`;
    if (revision === current) {

@@ -4,10 +4,42 @@
 
 ### Added
 
-- OpenAI-backed ReviewNotes example using `Model complete:` with explicit run
-  confirmation and durable provider and model provenance.
+- Navigate and iterate a read-only JSON document by path, select
+  subdocuments, serialize JSON values, and encode Smalltalk collections with
+  `JSON encode:`.
 
-- Collapsible branches in the Project tree and class hierarchy.
+- Use `Transcript show:` to display intermediate run output in the Transcript
+  tab between Workspace and Inspector.
+
+- Browse the read-only Model and JSON entries and their supported messages
+  in the class tree.
+
+- The OpenAI risk-review demo navigates a JSON subdocument, reports progress
+  in Transcript, and returns a structured report with risks, mitigations,
+  and a count.
+
+- The class browser has dedicated Class Properties and All Methods tabs.
+  All Methods shows each effective selector and identifies its defining class.
+
+- Basic Integer arithmetic, ordering and decimal conversion, plus Unicode-aware
+  String operations for processing query results. Both protocols appear in the
+  Class Browser.
+
+- Write Web UI logs directly to a file with `--log-file`. Run logs include
+  submission and final status with the agent and query revisions.
+
+- Browse staged queries and read-only agent definitions by identifier in the
+  Project View. Switching staged queries keeps their editing drafts.
+- Open the latest run and saved accepted results in Evaluations to see their
+  outcomes and exact agent and query revisions.
+- Provider and Model in Settings lists supported providers above the selected
+  provider's configured models.
+
+- OpenAI-backed ReviewNotes example using `Model complete:` with explicit run
+  confirmation and durable provider and model provenance. The demo includes
+  risk-review and follow-up queries that inherit the shared completion method.
+
+- Collapsible branches in the Class Browser.
 - Smalltalk lexical block closures with up to two arguments and lazy Boolean conditionals.
 - Ordered collection and Set iteration with `do:` and Dictionary iteration with `keysAndValuesDo:`.
 - A runnable getting-started example that copies an ordered collection and iterates over a Dictionary.
@@ -19,31 +51,41 @@
 
 ### Changed
 
-- The tab-free Project panel opens on the project tree. A Settings menu switches
-  the panel to Demo or Run Status.
-- Project and Browser trees show two levels initially and reveal one level per
-  expansion. Larger disclosure controls show the current expansion state.
+- `JSON decode:` now returns a JSONDocument. Send `asObject` to obtain the
+  whole document as ordinary Smalltalk objects.
+
+- The tab-free Project panel opens on Project View. Settings switches the
+  panel to Demo, Run Status, or Provider and Model.
+- The Class Browser tree shows two levels initially and reveals one level
+  per expansion. Larger disclosure controls show the current expansion state.
 
 - Group Save Project with the other project actions and use full-width
   buttons in Settings.
 
-- Use the GitHub Light Spaced theme throughout the workbench.
+- Use GitHub Light Spaced in the Workbench with more padding inside the tabs.
 
-- Show the project filename in Settings and clarify project actions, the
-  Structure tab, and the saved result name.
+- Show the project filename in Project View and Project Files. Clarify project
+  actions and the saved result name.
 
 - The bundled example now loads ReviewNotes from the getting-started guide.
 
 ### Fixed
 
+- Project View shows the project name above independently scrollable Queries,
+  Agents, and Executions lists styled like the Class Browser. Long class names
+  scroll horizontally in the Class Browser.
+
+- Align Project panel text fields and the local-project list with its buttons.
+
 - OpenAI diagnostics distinguish known API quota and rate-limit errors.
 
-- IDE startup logs identify missing OpenAI environment variables by name.
+- When file logging is enabled, IDE startup logs identify missing OpenAI
+  environment variables by name.
 
 - New method headers start empty. Failed or cancelled source runs return
   ownership so coding can continue.
-- Consistent row height and spacing in the Project tree and Browser lists.
-- Web workbench lifecycle logs always go to process stderr.
+- Consistent row height and spacing in Project View and the Browser lists.
+- Web workbench lifecycle logs are opt-in through `--log-file`.
 - Scrolling past the end of a workbench panel no longer shifts the browser page.
 
 ## J-06 — 2026-12-01 (`71594bc`)

@@ -165,6 +165,10 @@ func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*P
 			return nil
 		}
 		switch payload := o.payload.(type) {
+		case jsonDocument:
+			if err := add("document", nil, payload.root); err != nil {
+				return nil, err
+			}
 		case dictionary:
 			entries := make([]dictionaryEntry, 0, len(payload))
 			for _, entry := range payload {
@@ -323,6 +327,8 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 		case nil:
 		case interval:
 			os.Interval = [3]int64{payload.start, payload.stop, payload.step}
+		case jsonDocument:
+			return Snapshot{}, fmt.Errorf("%w: convert JSONDocument with asObject before saving (object %d)", ErrDefinition, o.id)
 		case blockClosure:
 			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:

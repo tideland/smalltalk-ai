@@ -251,3 +251,129 @@ func TestModelRunFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestModelReviewSuite runs both specialized queries before their base has run
+// and verifies the hierarchy can be rebuilt after reopening the project.
+//
+// Verifies: J-10@2/AC-09, J-10@2/AC-10.
+func TestModelReviewSuite(t *testing.T) {
+	prompts := make(chan string, 4)
+	s := NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
+		prompts <- prompt
+		return "review report", nil
+	})
+	t.Cleanup(func() { _ = s.Shutdown() })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "suite.db")
+	must(s.Open(path, true))
+	_, strategy, err := s.StageModelExample()
+	must(err)
+	agentRef := agent.Reference{Identifier: strategy.Identifier, Version: strategy.Version}
+	runSpecializations := func() {
+		t.Helper()
+		for _, tc := range []struct{ identifier, instruction string }{
+			{riskReviewExample, "operational risks"},
+			{followUpReviewExample, "follow-up checklist"},
+		} {
+			run, err := s.StartSource(agentRef, agent.Reference{Identifier: tc.identifier, Version: 1})
+			must(err)
+			waitModelRun(t, s, run, agent.Succeeded)
+			_, record, preview, trace, _ := s.Observe()
+			if record.Query.Identifier != tc.identifier || preview == nil || preview.Value != "review report" {
+				t.Fatalf("unexpected execution for %s: %+v, outcome %+v", tc.identifier, record, preview)
+			}
+			if !strings.Contains(strings.Join(trace, "\n"), "superclass query review-notes-model@1\n") {
+				t.Fatalf("missing inherited query reference in trace: %v", trace)
+			}
+			select {
+			case prompt := <-prompts:
+				if !strings.Contains(prompt, tc.instruction) {
+					t.Fatalf("%s prompt = %q", tc.identifier, prompt)
+				}
+			default:
+				t.Fatalf("no completion called for %s", tc.identifier)
+			}
+			must(s.Release())
+		}
+	}
+	runSpecializations()
+	must(s.Save())
+	must(s.Close(false))
+	must(s.Open(path, false))
+	runSpecializations()
+}
+
+// TestModelSuiteConflict verifies a later conflicting definition prevents the
+// demo from adding any of its earlier definitions to the project.
+//
+// Verifies: J-10@2/AC-09, J-10@2/AC-10.
+func TestModelSuiteConflict(t *testing.T) {
+	s := NewWithSourceExecution(nil)
+	t.Cleanup(func() { _ = s.Shutdown() })
+	if err := s.Open(filepath.Join(t.TempDir(), "conflict.db"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(project.Revision{Kind: "query", Identifier: followUpReviewExample, Version: 1, Text: "existing definition"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.StageModelExample(); !errors.Is(err, project.ErrConflict) {
+		t.Fatalf("stage suite: %v", err)
+	}
+	catalog, err := s.Navigation()
+	if err != nil || len(catalog.Queries) != 1 || len(catalog.Agents) != 0 {
+		t.Fatalf("partial demo staged: %+v (%v)", catalog, err)
+	}
+}
+
+// TestStructuredRiskDemo verifies the decoded report and its accepted result after reopen.
+//
+// Verifies: J-10@5/AC-17, J-10@8/AC-23.
+func TestStructuredRiskDemo(t *testing.T) {
+	s := NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
+		if !strings.Contains(prompt, "JSON object") {
+			return "", errors.New("expected a structured reply request")
+		}
+		return `{"risks":[{"description":"Restore untested","mitigation":"Run restore test"}]}`, nil
+	})
+	t.Cleanup(func() { _ = s.Shutdown() })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "risks.db")
+	must(s.Open(path, true))
+	_, strategy, err := s.StageModelExample()
+	must(err)
+	run, err := s.StartSource(agent.Reference{Identifier: strategy.Identifier, Version: strategy.Version},
+		agent.Reference{Identifier: riskReviewExample, Version: 3})
+	must(err)
+	record := waitModelRun(t, s, run, agent.Succeeded)
+	_, _, _, _, transcript := s.Observe()
+	if transcript != "Requesting a risk review...\nRisks found: 1\n" {
+		t.Fatalf("unexpected demo transcript: %q", transcript)
+	}
+	must(s.Release())
+	must(s.AcceptResult("riskReport", false, record.ID))
+	must(s.Save())
+	must(s.Close(false))
+	must(s.Open(path, false))
+	saved, err := s.SavedExecution("riskReport")
+	must(err)
+	preview, err := json.Marshal(saved.Outcome)
+	must(err)
+	for _, fragment := range []string{"riskCount", "risks", "mitigations", "Run restore test"} {
+		if !strings.Contains(string(preview), fragment) {
+			t.Errorf("missing %q in saved outcome %s", fragment, preview)
+		}
+	}
+	if saved.Query != riskReviewExample+"@3" || saved.Model != "fake-model" {
+		t.Fatalf("unexpected saved provenance: %+v", saved)
+	}
+}

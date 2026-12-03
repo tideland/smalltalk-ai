@@ -125,3 +125,67 @@ not exposed while J-04 owns a project.
 The executable ArchitectureReview example and its acceptance path are specified
 in [J-06@1](../../development/jobs/J-06@1.md). This subset is intentionally not
 a claim of ANSI Smalltalk compatibility.
+
+## Integer and String protocols
+
+`Integer` supports `+`, `-`, `*`, floor division `//`, and the corresponding
+remainder `\\`. Arithmetic uses signed 64-bit results and reports overflow or
+division by zero. The remainder is zero or has the divisor's sign. Both
+`Integer` and `String` support `=`, `<`, `<=`, `>`, and `>=`. String ordering
+is lexicographic and case-sensitive. `asString` formats an Integer in decimal.
+`asInteger` parses a signed decimal String, with surrounding whitespace
+handled explicitly by `trimBoth`.
+
+| String messages | Behavior |
+| --- | --- |
+| `,` | Concatenates two Strings |
+| `size`, `at:`, `copyFrom:to:` | Count, index, or slice Unicode code points. Positions are one-based and slice endpoints inclusive. `at:` returns a String. |
+| `includesSubstring:`, `findString:` | Search for a literal substring. `findString:` returns its first code-point position or zero. |
+| `copyReplaceAll:with:` | Replaces nonoverlapping occurrences in a copy |
+| `splitOn:` | Returns an OrderedCollection, retaining empty fields. An empty delimiter splits into code points. |
+| `trimBoth`, `asUppercase`, `asLowercase` | Trim Unicode whitespace or change case |
+
+Concatenation and expanding replacement limit new output to 1 MiB.
+
+## JSON documents
+
+`JSON decode: aString` reads one UTF-8 JSON document into a read-only
+`JSONDocument`. Paths use slash-separated String segments. For example,
+`document at: 'foo/7/bar'` looks up key `foo`, then index 7 in an array or key
+`7` in an object, then key `bar`. A leading slash is optional. The empty
+path selects the root, and `/` selects an empty key at the root. Escape
+`~` as `~0` and `/` as `~1` inside a key.
+
+| Message | Result |
+| --- | --- |
+| `at: path` | Detached Smalltalk value, or nil when absent |
+| `includesPath: path` | Whether the path exists, including JSON null |
+| `at: path keysAndValuesDo: aBlock` | Iterates object keys in sorted order or array indexes from 1, supplying detached values |
+| `jsonDocumentAt: path` | Read-only view rooted at the selected value, or nil when absent |
+| `jsonAt: path` | JSON text for the selected value, or nil when absent |
+| `asObject` | Detached Smalltalk value for the entire document |
+| `asJSONString` | JSON text for the entire document |
+
+Paths on a view are relative to its root. A present JSON null can also be
+selected as a view. Its `asJSONString` returns `'null'`.
+
+Objects convert to Dictionaries with String keys, arrays to
+OrderedCollections, and strings, booleans, and null to String, Boolean,
+and nil values. Whole numbers in the signed 64-bit range become Integers,
+including exact decimal and exponent forms such as `1.0` and `1e2`. Fractional
+or out-of-range numbers, duplicate keys, and trailing data produce diagnostics.
+
+Build a payload with ordinary Smalltalk objects and send `JSON encode: payload`
+to get JSON text for a model prompt. Encoding supports Dictionaries with
+String keys, OrderedCollections, Arrays, and the JSON scalar types above.
+It rejects cycles and unsupported objects. Input and output have a 256 KiB
+limit, with nesting and execution subject to additional bounds. Use
+`asObject` or `asJSONString` to persist a decoded document as a project result.
+
+## Transcript output
+
+In Workbench runs, `Transcript show: aString` appends the String followed by
+a newline to the Transcript tab and returns the String. For example, use
+`Transcript show: 'Risks found: ' , (risks size asString).` before returning
+the result for Inspector. Output is bounded per run and cleared on the next
+run or when the project closes.

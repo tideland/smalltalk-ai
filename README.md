@@ -39,12 +39,12 @@ browser is provided. Tabs using the same launch URL share one project workspace.
 See the [getting-started guide](docs/getting-started.md) for a complete query class example.
 
 Use the **Project** menu to create, open, save, or close a project. The left
-panel opens on the **Project** tree. **Settings → Demo** and **Settings → Run
-Status** each replace the tree in the same panel. Use **Project → Project Tree**
-to return. The project and class trees initially show their first two levels.
+panel opens on **Project View**, with stacked Queries, Agents, and Executions
+lists. **Settings → Demo** and **Settings → Run Status** each replace the lists
+in the same panel. Use **Project → Project View** to return.
 The middle **Browser** shows classes by inheritance, with their protocols and
 methods below. The right workbench
-contains **Editor**, **Workspace**, **Inspector**, **Debugger**, and
+contains **Editor**, **Workspace**, **Transcript**, **Inspector**, **Debugger**, and
 **Evaluations**. Evaluations shows execution records and traces.
 
 Create a class and choose its superclass, then add a protocol and method. A
@@ -58,13 +58,16 @@ headers and descriptions. The superclass picker offers
 eligible built-ins and staged project classes. Older revisions and plain text
 definitions remain available via **Definition properties**.
 
-**Class Properties** in the browser displays the superclass and instance
-variables. Set them before the first stage. Class deletion is staged and
+The class browser group has three tabs. **Browser** shows the class tree,
+protocols, and methods. **Class Properties** shows the class name, superclass,
+and source instance variables. Set the superclass and instance variables before
+the first stage. **All Methods** lists effective selectors, labeled and colored
+by whether they are own or inherited, with their defining class. Class deletion is staged and
 requires deleting any subclasses first. Deleting a method or protocol edits the
 class draft. A protocol deletion removes its methods, so stage the class before
-saving. Historical revisions and existing instances are retained. The server
-writes lifecycle and class, protocol, and method logs to stderr as they happen.
-The launch URL is printed to stdout.
+saving. Historical revisions and existing instances are retained. The IDE prints the
+launch URL to stdout and startup errors to stderr. Use `--log-file PATH` to
+record optional Web UI logs in a file.
 Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
 to move keyboard focus out of an editor.
 

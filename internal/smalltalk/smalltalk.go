@@ -404,6 +404,13 @@ func ExecuteDetailed(ctx context.Context, rt *object.Runtime, source string, rev
 //
 // Implements: J-09@1/AC-01, J-09@1/AC-02.
 func ExecuteWithModel(ctx context.Context, rt *object.Runtime, source string, revision string, complete TextCompletion) (*object.Object, []string, error) {
+	return ExecuteWithOutput(ctx, rt, source, revision, complete, nil)
+}
+
+// ExecuteWithOutput evaluates a workspace with optional model and line output capabilities.
+//
+// Implements: J-10@7/AC-19.
+func ExecuteWithOutput(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string)) (*object.Object, []string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -414,8 +421,8 @@ func ExecuteWithModel(ctx context.Context, rt *object.Runtime, source string, re
 	if err != nil {
 		return nil, nil, err
 	}
-	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete}
-	defer func() { budget.complete = nil }()
+	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output}
+	defer func() { budget.complete, budget.output = nil, nil }()
 	ctx = context.WithValue(ctx, budgetKey{}, budget)
 	f := frame{source: source, document: "workspace", revision: revision, rt: rt, ctx: ctx, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, budget: budget}
 	for _, temp := range ast.temps {
@@ -958,6 +965,7 @@ type budgetKey struct{}
 // Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01.
 type executionBudget struct {
 	complete     TextCompletion
+	output       func(string)
 	modelCalled  bool
 	steps, depth int
 	trace        []string
@@ -1071,7 +1079,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -1130,6 +1138,25 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok && name == "Model" && e.text == "complete:" {
 			if _, exists := f.rt.Class(name); !exists {
 				return f.complete(e.args[1], depth)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "decode:" {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.decodeJSON(e.args[1], depth)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "encode:" {
+			if _, exists := f.rt.Class(name); !exists {
+				value, err := f.eval(e.args[1], depth)
+				if err != nil {
+					return nil, err
+				}
+				return f.rt.EncodeJSON(value)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "Transcript" && e.text == "show:" {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.showTranscript(e.args[1], depth)
 			}
 		}
 		if e.text == "new:" && len(e.args) == 2 {

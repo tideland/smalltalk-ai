@@ -4,9 +4,10 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 let child,url,directory;
-test.beforeEach(async()=>{
+test.beforeEach(async({}, testInfo)=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
- const env = {...process.env, OPENAI_API_KEY:'', OPENAI_MODEL:''};
+ const configured = testInfo.tags.includes('@configured-model');
+ const env = {...process.env, OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
  child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--projects',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
@@ -65,9 +66,11 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
   return project.left<browser.left && browser.left<editor.left
    && editor.width>browser.width
    && panel('project').group.panels.length===1
-   && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
+   && panel('editor').group.panels.findIndex(p=>p.id==='transcript')===panel('editor').group.panels.findIndex(p=>p.id==='workspace')+1
+   && panel('editor').group.panels.findIndex(p=>p.id==='inspector')===panel('editor').group.panels.findIndex(p=>p.id==='transcript')+1
+   && ['workspace','transcript','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
- for (const name of ['Browser','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+ for (const name of ['Browser','Class Properties','All Methods','Editor','Workspace','Transcript','Inspector','Debugger','Evaluations']) {
   const tab=page.getByRole('tab',{name,exact:true});
   await expect(tab).toHaveCount(1);
   await expect(tab.getByRole('button',{name:/close/i})).toHaveCount(0);
@@ -93,7 +96,7 @@ test('layout restoration, reset protection, corrupt fallback and draft recovery'
  const groups=await page.evaluate(()=>workspaceUI.dock.groups.length);
  await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  page.once('dialog',dialog=>dialog.accept());await page.reload();await page.evaluate(()=>workspaceUI.dock.getPanel('editor').api.setActive());await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');expect(await page.evaluate(()=>workspaceUI.dock.groups.length)).toBe(groups);
- await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(7);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
+ await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(10);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  await page.addInitScript(()=>localStorage.setItem('smalltalk-ai.layout.v1','{broken'));
  page.once('dialog',dialog=>dialog.accept());await page.reload();await expect(page.locator('#message')).toContainText('Invalid or incompatible layout');await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
 });
@@ -124,6 +127,11 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
   await expect(page.locator('#method-path')).toHaveText(name);
  };
  await newClass('Review','Object');
+ const tab = name => page.getByRole('tab',{name,exact:true});
+ await tab('Class Properties').click();
+ await expect(page.getByLabel('Superclass',{exact:true})).toHaveValue('Object');
+ await page.getByLabel('Instance variables').fill('notes');
+ await tab('Browser').click();
  const dialog=page.locator('#workbench-dialog');
  await page.locator('#new-protocol').click();
  await dialog.getByLabel('Protocol name').fill('evaluation');
@@ -133,9 +141,18 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
  await dialog.getByLabel('Method header').fill('review: input');
  await dialog.getByLabel('Method header').press('Enter');
  await expect(page.locator('#method-path')).toHaveText('Review › evaluation › review:');
+ await tab('All Methods').click();
+ const overview = page.getByRole('list',{name:'All methods'});
+ await expect(overview.locator('[data-origin="own"]')).toContainText('review:Own · Review');
+ await tab('Browser').click();
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('Review revision 1 staged');
  await newClass('DetailedReview','Review');
+ await tab('Class Properties').click();
+ await expect(page.getByLabel('Superclass',{exact:true})).toHaveValue('Review');
+ await tab('All Methods').click();
+ await expect(overview.locator('[data-origin="inherited"]').filter({hasText:'review:'})).toContainText('Inherited · Review');
+ await tab('Browser').click();
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('DetailedReview revision 1 staged');
  await project(page,'Save Project');
@@ -244,12 +261,9 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await create(page);
  const classes = page.locator('#classes');
  await expect(classes.getByRole('button', {name: 'Object', exact: true})).toHaveAttribute('data-builtin', 'true');
- await project(page,'Project Tree');
+ await project(page,'Project View');
  const projectTree = page.locator('#tree');
- await projectTree.getByRole('button', {name: 'Collapse project.db', exact: true}).click();
- await expect(projectTree.getByText('Queries', {exact: true})).toBeHidden();
- await projectTree.getByRole('button', {name: 'Expand project.db', exact: true}).click();
- await expect(projectTree.getByText('Queries', {exact: true})).toBeVisible();
+ await expect(projectTree.getByRole('list',{name:'Queries',exact:true})).toBeVisible();
 
  await expect(classes.getByRole('button', {name: 'Dictionary', exact: true})).toBeHidden();
  await classes.getByRole('button', {name: 'Expand Collection', exact: true}).click();
@@ -320,8 +334,8 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(page.locator('#cancel')).toBeEnabled();
  await settings(page,'Demo');
  await expect(page.locator('#example')).toBeDisabled();
- await project(page,'Project Tree');
- await expect(title).toHaveText('Project');
+ await project(page,'Project View');
+ await expect(title).toHaveText('Project: project.db');
  await expect(tree.getByText('Executions',{exact:true})).toBeVisible();
  await settings(page,'Run Status');
  await expect(page.locator('#run-state')).toHaveText('Run 41 (running)');
@@ -342,18 +356,15 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
  await settings(page,'Demo');
  await page.locator('#example').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes');
- await project(page,'Project Tree');
+ await project(page,'Project View');
 
  const tree = page.locator('#tree');
- const queries = tree.getByRole('button',{name:'Expand Queries',exact:true});
- await expect(queries).toHaveAttribute('aria-expanded','false');
- await expect(tree.getByText('ReviewNotes',{exact:true})).toBeHidden();
- await queries.press('Enter');
- await expect(tree.getByText('ReviewNotes',{exact:true})).toBeVisible();
- await tree.getByRole('button',{name:'Collapse project.db',exact:true}).click();
- await tree.getByRole('button',{name:'Expand project.db',exact:true}).click();
- await expect(queries).toBeVisible();
- await expect(tree.getByText('ReviewNotes',{exact:true})).toBeHidden();
+ const lists = tree.getByRole('list');
+ await expect(lists).toHaveCount(3);
+ await expect(lists.nth(0)).toHaveAccessibleName('Queries');
+ await expect(lists.nth(1)).toHaveAccessibleName('Agents');
+ await expect(lists.nth(2)).toHaveAccessibleName('Executions');
+ await expect(lists.nth(0).getByRole('button',{name:'review-notes',exact:true})).toBeVisible();
 
  const classes = page.locator('#classes');
  const collection = classes.getByRole('button',{name:'Expand Collection',exact:true});
@@ -389,4 +400,116 @@ test('J-09 OpenAI ReviewNotes asks before submitting and reports missing configu
  await confirmation.getByRole('button',{name:'Run with OpenAI',exact:true}).click();
  await expect(page.locator('#message')).toContainText('configure OPENAI_API_KEY and OPENAI_MODEL');
  await expect(page.locator('#run-state')).toHaveText('No run yet.');
+});
+
+test('J-10 Project tree opens staged definitions and distinguishes saved and current executions', async ({page}) => {
+ await ready(page);
+ await create(page);
+ await settings(page,'Demo');
+ await page.locator('#model-example').click();
+ await expect(page.locator('#message')).toContainText('OpenAI ReviewNotes');
+ await page.locator('#example').click();
+ await expect(page.locator('#message')).toContainText('Local ReviewNotes');
+ await project(page,'Project View');
+
+ const tree = page.locator('#tree');
+ const leaf = name => tree.getByRole('button',{name,exact:true});
+ await expect(leaf('review-notes')).toBeVisible();
+ await expect(leaf('review-notes-model')).toBeVisible();
+ await expect(leaf('review-notes-model-risks')).toBeVisible();
+ await expect(leaf('review-notes-model-follow-ups')).toBeVisible();
+ await expect(leaf('local-smalltalk')).toBeVisible();
+ await leaf('openai-smalltalk').press('Enter');
+ await expect(page.locator('#agent-definition')).toHaveText(/openai-smalltalk@1.*smalltalk\/openai-executor\/v1/s);
+ await expect(page.locator('#run')).toHaveText('No source execution yet.');
+
+ await leaf('review-notes').click();
+ await settings(page,'Run Status');
+ await page.locator('#run-source').click();
+ await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await project(page,'Project View');
+ await leaf('Run 1 (succeeded)').press('Enter');
+ await expect(page.getByRole('tab',{name:'Evaluations',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.locator('#run')).toContainText('"Identifier": "review-notes"');
+ await expect(page.locator('#run')).toContainText('"Outcome"');
+ await leaf('review-notes-model').click();
+ await expect(page.locator('#message')).toContainText('A run is holding the project open.');
+ await settings(page,'Provider and Model');
+ await expect(page.locator('#project-title')).toHaveText('Provider and Model');
+ await expect(page.locator('#model-configuration')).toHaveText('Model execution is unavailable.');
+ await expect(page.getByLabel('Providers',{exact:true})).toHaveValue('OpenAI');
+ await expect(page.getByLabel('Models',{exact:true}).locator('option')).toHaveCount(0);
+ await settings(page,'Run Status');
+ await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await page.locator('#release').click();
+ await page.locator('#accept-result').click();
+ await expect(page.locator('#message')).toContainText('Verified result staged');
+ await project(page,'Save Project');
+ await expect(page.locator('#message')).toHaveText('Project saved.');
+
+ await project(page,'Project View');
+ await leaf('review-notes').click();
+ const dialog = page.locator('#workbench-dialog');
+ await page.locator('#new-protocol').click();
+ await dialog.getByLabel('Protocol name').fill('navigation test');
+ await dialog.getByRole('button',{name:'Create Protocol',exact:true}).click();
+ await page.locator('#new-method').click();
+ await dialog.getByLabel('Method header').fill('draftMethod');
+ await dialog.getByRole('button',{name:'Create Method',exact:true}).click();
+ await expect(page.locator('#method-path')).toHaveText('ReviewNotes › navigation test › draftMethod');
+ await leaf('review-notes-model').click();
+ await dialog.getByRole('button',{name:'Switch Class',exact:true}).click();
+ await expect(page.locator('#method-path')).toContainText('ModelReviewNotes');
+ await leaf('review-notes').click();
+ await expect(page.locator('#method-path')).toHaveText('ReviewNotes › navigation test › draftMethod');
+ await page.locator('#stage').click();
+ await expect(page.locator('#message')).toContainText('ReviewNotes revision 2 staged');
+ await leaf('Run 1 (succeeded)').click();
+ await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()).Query.Version).toBe(1);
+ await project(page,'Save Project');
+ await expect(page.locator('#message')).toHaveText('Project saved.');
+ await project(page,'Close Project');
+ await expect(tree).toHaveText('No project open');
+ await expect(page.locator('#run')).toHaveText('No source execution yet.');
+ await project(page,'Open Project…');
+ await page.locator('#files').selectOption('project.db');
+ await page.locator('#open').click();
+ await expect(page.locator('#message')).toHaveText('Opened project.db.');
+ await project(page,'Project View');
+ await leaf('Saved · reviewResult').click();
+ await expect(page.locator('#run')).toContainText('review-notes@1');
+ await expect(page.locator('#run')).toContainText('"Verdict": "passed"');
+ await expect(page.locator('#run')).toContainText('"Outcome"');
+ await leaf('review-notes').click();
+ await expect(page.locator('#version')).toHaveValue('2');
+ await settings(page,'Run Status');
+ await page.locator('#run-source').click();
+ await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await page.locator('#release').click();
+ await expect(page.locator('#message')).toContainText('Run finished.');
+ await project(page,'Project View');
+ await expect(leaf('Saved · reviewResult')).toBeVisible();
+ await leaf('Run 1 (succeeded)').click();
+ await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()).Query.Version).toBe(2);
+ await leaf('Saved · reviewResult').click();
+ await expect(page.locator('#run')).toContainText('review-notes@1');
+ await settings(page,'Run Status');
+ await expect(page.locator('#accept-result')).toBeEnabled();
+});
+
+test('J-10 Provider and Model shows the configured host model and keeps editor drafts', {tag:'@configured-model'}, async ({page}) => {
+ await ready(page);
+ await create(page);
+ await type(page,'draft before configuration inspection');
+ await settings(page,'Provider and Model');
+ await expect(page.locator('#project-title')).toHaveText('Provider and Model');
+ const providers = page.getByLabel('Providers',{exact:true});
+ const models = page.getByLabel('Models',{exact:true});
+ await expect(providers).toHaveValue('OpenAI');
+ await expect(providers.locator('option')).toHaveCount(1);
+ await providers.selectOption('OpenAI');
+ await expect(models).toHaveValue('fixture-model');
+ await expect(models.locator('option')).toHaveCount(1);
+ await expect(page.locator('#editor .cm-content')).toHaveText('draft before configuration inspection');
+ await expect(page.locator('#run')).toHaveText('No source execution yet.');
 });

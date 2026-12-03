@@ -49,6 +49,7 @@ type Server struct {
 	done     chan struct{}
 	once     sync.Once
 	commands sync.Mutex
+	runLogs  sync.WaitGroup
 	logger   *log.Logger
 }
 
@@ -95,8 +96,11 @@ func (s *Server) URL() string { return "http://" + s.host + "/#" + s.token }
 // Implements: J-05@1/AC-01, J-05@1/AC-07.
 func (s *Server) Stop() error {
 	s.once.Do(func() { close(s.done) })
+	s.commands.Lock()
+	defer s.commands.Unlock()
 	path := s.Service.Snapshot().Path
 	err := s.Service.Shutdown()
+	s.runLogs.Wait()
 	if path != "" && err == nil {
 		s.logAction("closed project on shutdown", path)
 	}
@@ -232,15 +236,21 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09.
 func (s *Server) execute(c command) (any, error) {
 	switch c.Action {
-	case "delete-class", "draft-event", "classes", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "run", "accept", "inspect":
+	case "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "run", "accept", "inspect":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
 	}
 	switch c.Action {
+	case "navigation":
+		return s.Service.Navigation()
+	case "saved-execution":
+		return s.Service.SavedExecution(c.Name)
+	case "model-configuration":
+		return s.Service.ModelConfiguration(), nil
 	case "state":
 		return s.Service.Snapshot(), nil
 	case "list":
@@ -292,12 +302,15 @@ func (s *Server) execute(c command) (any, error) {
 		}
 		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
 		return nil, nil
-	case "create-example", "create-model-example":
-		example := workspace.ExampleDefinition
-		if c.Action == "create-model-example" {
-			example = workspace.ModelExampleDefinition
+	case "create-model-example":
+		query, executionAgent, err := s.Service.StageModelExample()
+		if err != nil {
+			return nil, err
 		}
-		query, executionAgent, err := example()
+		s.logAction("staged OpenAI ReviewNotes queries and agent", query.Identifier)
+		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
+	case "create-example":
+		query, executionAgent, err := workspace.ExampleDefinition()
 		if err != nil {
 			return nil, err
 		}
@@ -312,9 +325,18 @@ func (s *Server) execute(c command) (any, error) {
 	case "run":
 		run, err := s.Service.StartSource(c.Agent, c.Query)
 		if err != nil {
+			s.logAction("run submission rejected", fmt.Sprintf("%s@%d", c.Query.Identifier, c.Query.Version))
 			return nil, err
 		}
-		return map[string]any{"ID": run.Snapshot().ID, "State": run.Snapshot().State}, nil
+		record := run.Snapshot()
+		label := fmt.Sprintf("run %d query %s@%d agent %s@%d", record.ID,
+			record.Query.Identifier, record.Query.Version, record.Agent.Identifier, record.Agent.Version)
+		s.logAction("submitted run", label)
+		s.runLogs.Go(func() {
+			finished, _ := run.Wait(context.Background())
+			s.logAction("finished run", fmt.Sprintf("%s state %s", label, finished.State))
+		})
+		return map[string]any{"ID": record.ID, "State": record.State}, nil
 	case "accept":
 		return nil, s.Service.AcceptResult(c.Name, c.Replace, c.RunID)
 	case "inspect":
@@ -361,7 +383,7 @@ func (s *Server) execute(c command) (any, error) {
 // events streams copied state on a bounded polling interval without borrowing projects.
 // Disconnect ends only this observation, never execution. Stop closes all streams.
 //
-// Implements: J-05@1/AC-07, J-05@1/AC-09.
+// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -372,8 +394,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		state, record, preview, trace, transcript := s.Service.Observe()
 		var run any
-		if record := s.Service.RunSnapshot(); record != nil {
+		if record != nil {
 			problem := ""
 			if record.Err != nil {
 				problem = record.Err.Error()
@@ -386,9 +409,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": s.Service.ExecutionTrace()}
+			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace}
 		}
-		value := map[string]any{"state": s.Service.Snapshot(), "run": run, "preview": s.Service.ExecutionPreview()}
+		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript}
 		data, _ := json.Marshal(value)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: workspace\ndata: %s\n\n", data); err != nil {
@@ -408,11 +431,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 }
 
 // Run listens only on IPv4 loopback and serves until context cancellation.
-// It prints the capability URL to output and writes lifecycle and HTTP server logs to process stderr.
+// It prints the capability URL to output and writes lifecycle and HTTP server logs to logOutput.
 // On cancellation it stops streams, joins native work, and closes storage.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05.
-func Run(ctx context.Context, directory string, port int, output io.Writer) error {
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05, J-10@9/AC-26.
+func Run(ctx context.Context, directory string, port int, output, logOutput io.Writer) error {
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
@@ -429,6 +452,7 @@ func Run(ctx context.Context, directory string, port int, output io.Writer) erro
 		return err
 	}
 	defer app.Stop()
+	app.logger.SetOutput(logOutput)
 	var missing []string
 	if key == "" {
 		missing = append(missing, "OPENAI_API_KEY")
