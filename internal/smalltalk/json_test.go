@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tideland/smalltalk-ai/internal/classlib"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -12,7 +13,7 @@ import (
 //
 // Verifies: J-10@5/AC-16.
 func TestJSONDecode(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	result, err := Execute(context.Background(), rt, `| report items |
 report := JSON decode: '{"risks":[{"score":9.223372036854775807e18,"open":true,"note":null,"label":"restore"}]}'.
 items := report at: 'risks'.
@@ -55,7 +56,7 @@ items at: 1`, "json@1")
 //
 // Verifies: J-10@8/AC-21, J-10@8/AC-22.
 func TestJSONDocument(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	for _, tc := range []struct{ source, want string }{
 		{`((JSON decode: '{"risks":[{"description":"first"},{"mitigation":"restore"}]}')
 		  jsonDocumentAt: 'risks/2') at: 'mitigation'`, "restore"},

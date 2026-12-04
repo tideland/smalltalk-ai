@@ -189,3 +189,29 @@ the OpenAI ReviewNotes demo with independent queries that inherit their
 completion method. Later revisions add scalar protocols, Class Browser tabs,
 JSON documents, and Transcript. [J-10@9](jobs/J-10@9.md) records the current
 Project View and opt-in file logging. The [J-10 run record](runs/J-10-01.md) tracks verification.
+
+[J-11](plan/J-11.md) stores named Context text as immutable project revisions.
+A run resolves its explicit selection before transferring ownership to the
+runner. The selected revision is available as source input, and accepted
+results retain its identity. Model requests still use explicitly composed
+text. The job also introduces explicit JSON field maps for typed object
+graphs and a fixed Markdown review workflow. See [J-11-01](runs/J-11-01.md)
+for implementation and verification evidence.
+
+
+The [J-11 filesystem increment](jobs/J-11@3.md) adds DataSource and FileSystem
+as transient host service classes. The workspace persists the selected data
+directory per project and injects file operations for the duration of a source
+run. The run can propose a write for explicit approval after verification.
+
+[J-11@5](jobs/J-11@5.md) separates language execution from library assembly.
+`internal/smalltalk` parses and evaluates source and meters execution.
+`internal/object` owns representations, dispatch, storage-backed primitives,
+and snapshots. `internal/classlib` provides standard protocols using the
+object API and installs them for new projects and before saved native
+bindings are restored. Model and filesystem callbacks remain per-run host
+capabilities.
+
+The [J-12 outline](plan/J-12.md) carries forward UTF-8, streaming, and an
+owner-specified Workbench UI change. The [handover](handover/J-12.md) records
+the existing behavior and scope questions for the next job.

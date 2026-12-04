@@ -20,10 +20,15 @@ const MaxModelTextBytes = 32 << 10
 // Implements: J-09@1/AC-01, J-09@1/AC-02, J-09@1/AC-03.
 type TextCompletion func(context.Context, string) (string, error)
 
+// ContextInput pairs a resolved revision label with its text.
+//
+// Implements: J-11@6/AC-18.
+type ContextInput struct{ Label, Text string }
+
 // complete calls the run's host adapter at most once and creates an owned String.
 //
-// Implements: J-09@1/AC-01, J-09@1/AC-02.
-func (f *frame) complete(argument expr, depth int) (*object.Object, error) {
+// Implements: J-09@1/AC-01, J-09@1/AC-02, J-11@4/AC-16, J-11@6/AC-18.
+func (f *frame) complete(argument expr, depth int, withContext bool) (*object.Object, error) {
 	if f.budget.complete == nil {
 		return nil, errors.New("Model complete: requires a configured model execution agent")
 	}
@@ -37,6 +42,26 @@ func (f *frame) complete(argument expr, depth int) (*object.Object, error) {
 	prompt, ok := value.Text()
 	if !ok || value.Class().Name() != "String" || strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("Model complete: requires a nonblank String prompt")
+	}
+	if withContext {
+		if len(f.budget.contexts) == 0 {
+			return nil, errors.New("Model completeWithContext: select a Context in Run Status")
+		}
+		var composed strings.Builder
+		composed.WriteString(prompt)
+		for _, selected := range f.budget.contexts {
+			header := "\n\nProject Context"
+			if selected.Label != "" {
+				header += " (" + selected.Label + ")"
+			}
+			header += ":\n"
+			if composed.Len()+len(header)+len(selected.Text) > MaxPromptBytes {
+				return nil, errors.New("Model complete: prompt exceeds the byte limit")
+			}
+			composed.WriteString(header)
+			composed.WriteString(selected.Text)
+		}
+		prompt = composed.String()
 	}
 	if len(prompt) > MaxPromptBytes {
 		return nil, errors.New("Model complete: prompt exceeds the byte limit")

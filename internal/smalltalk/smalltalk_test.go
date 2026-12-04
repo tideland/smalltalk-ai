@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tideland/smalltalk-ai/internal/classlib"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -19,7 +20,7 @@ func TestArchitectureReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	rev := Revision{Kind: "query", Identifier: "architecture-review", Version: 1, Text: text}
 	if _, err := Activate(rt, rev); err != nil {
 		t.Fatal(err)
@@ -63,7 +64,7 @@ func TestParserDiagnostics(t *testing.T) {
 //
 // Verifies: J-06@1/AC-01.
 func TestLanguageSemantics(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	value, err := Execute(context.Background(), rt, "-17", "q@1")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +155,7 @@ func TestLanguageSemantics(t *testing.T) {
 //
 // Verifies: J-06@1/AC-02, J-06@1/AC-10.
 func TestSourceSlotsAndInheritance(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	base := Definition{Schema: Schema, Class: "BaseRecord", Superclass: "Object", Slots: []string{"secret"}, Methods: []Method{{Protocol: "accessing", Selector: "store:", Source: "store: value\n secret := value.\n ^ self"}, {Protocol: "accessing", Selector: "secret", Source: "secret\n ^ secret"}}}
 	text, err := Encode(base)
 	if err != nil {
@@ -204,7 +205,7 @@ func TestSourceSlotsAndInheritance(t *testing.T) {
 //
 // Verifies: J-06@1/AC-05, J-06@1/AC-06.
 func TestExecutionBudgets(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	recursive := Definition{Schema: Schema, Class: "RecursiveSource", Superclass: "Object", Methods: []Method{{Protocol: "testing", Selector: "loop", Source: "loop\n ^ self loop"}}}
 	text, err := Encode(recursive)
 	if err != nil {
@@ -254,7 +255,7 @@ func TestSourceBindingFactory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classRt := object.NewRuntime()
+	classRt := classlib.NewRuntime()
 	class, err := classRt.NewClass("Example", mustClass(t, classRt, "Object"))
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +307,7 @@ func mustNew(t *testing.T, rt *object.Runtime, c *object.Class) *object.Object {
 //
 // Verifies: J-10@3/AC-11, J-10@3/AC-12, J-10@3/AC-13.
 func TestScalarProtocols(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	definition := Definition{Schema: Schema, Class: "ScalarExample", Superclass: "Object", Methods: []Method{
 		{Protocol: "evaluating", Selector: "do:", Source: "do: aBlock\n ^ aBlock value"},
 	}}

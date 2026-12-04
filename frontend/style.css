@@ -27,7 +27,7 @@ html,body{height:100%;margin:0;font:14px system-ui,sans-serif;background:#f6f8fa
 }
 .project-lists:not([hidden]):has(section) {
  display: grid;
- grid-template-rows: repeat(3, minmax(0, 1fr));
+ grid-template-rows: repeat(4, minmax(0, 1fr));
 }
 .project-lists ul { list-style: none; margin: 0; }
 .project-lists li .navigation-row {
@@ -140,11 +140,17 @@ html, body {
 .show-builtin-reference > #builtin-reference-panel { display: block; }
 
 .project-settings > button,
-.project-settings label > :is(input, select) {
+.project-settings label > :is(input, select, textarea) {
  display: block;
  box-sizing: border-box;
  width: 100%;
  margin-inline: 0;
+}
+
+#context-text {
+ font-family: inherit;
+ font-size: 15px;
+ line-height: 1.5;
 }
 
 .tree-heading > button.tree-toggle:focus-visible { outline: 2px solid #0969da; }
@@ -152,3 +158,8 @@ html, body {
 
 /* Give Workbench tab labels room without changing the gaps between tabs. */
 #workspace .dv-tab:has(> .workspace-tab) { padding-inline: 12px; }
+
+.run-contexts { border-bottom: 1px solid #d0d7de; }
+.run-contexts .navigation-list { list-style: none; margin: 0; padding: 4px 8px; max-height: 12rem; overflow: auto; }
+.run-contexts .navigation-row { width: 100%; margin: 0; text-align: left; }
+#no-run-contexts { margin: 0; padding: 4px 8px 8px; }

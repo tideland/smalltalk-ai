@@ -1,0 +1,389 @@
+package smalltalk
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/tideland/smalltalk-ai/internal/object"
+)
+
+// Execute evaluates a workspace in the supplied runtime with explicit node, step, and depth budgets.
+//
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06.
+func Execute(ctx context.Context, rt *object.Runtime, source string, revision string) (*object.Object, error) {
+	result, _, err := ExecuteDetailed(ctx, rt, source, revision)
+	return result, err
+}
+
+// ExecuteDetailed evaluates a workspace and returns a bounded source-call trace.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-07@1/AC-02.
+func ExecuteDetailed(ctx context.Context, rt *object.Runtime, source string, revision string) (*object.Object, []string, error) {
+	return ExecuteWithModel(ctx, rt, source, revision, nil)
+}
+
+// ExecuteWithModel evaluates the workspace with a completion capability shared
+// by its source methods and blocks for the duration of this execution.
+//
+// Implements: J-09@1/AC-01, J-09@1/AC-02.
+func ExecuteWithModel(ctx context.Context, rt *object.Runtime, source string, revision string, complete TextCompletion) (*object.Object, []string, error) {
+	return ExecuteWithOutput(ctx, rt, source, revision, complete, nil)
+}
+
+// ExecuteWithOutput evaluates a workspace with optional model and line output capabilities.
+//
+// Implements: J-10@7/AC-19.
+func ExecuteWithOutput(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string)) (*object.Object, []string, error) {
+	return ExecuteWithInputs(ctx, rt, source, revision, complete, output, "", false, nil)
+}
+
+// ExecuteWithInputs evaluates source with an optional immutable Context and document input.
+//
+// Implements: J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-09.
+func ExecuteWithInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasContext bool, document *object.Object) (*object.Object, []string, error) {
+	return ExecuteWithFiles(ctx, rt, source, revision, complete, output, contextText, hasContext, document, TextFiles{})
+}
+
+// ExecuteWithFiles evaluates source with the explicitly configured host file operations.
+//
+// Implements: J-11@3/AC-13, J-11@3/AC-14.
+func ExecuteWithFiles(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasContext bool, document *object.Object, files TextFiles) (*object.Object, []string, error) {
+	var contexts []ContextInput
+	if hasContext {
+		contexts = []ContextInput{{Text: contextText}}
+	}
+	return ExecuteWithContextInputs(ctx, rt, source, revision, complete, output, contexts, document, files)
+}
+
+// ExecuteWithContextInputs evaluates source with ordered Context revisions and a document.
+//
+// Implements: J-11@6/AC-18, J-11@6/AC-20.
+func ExecuteWithContextInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contexts []ContextInput, document *object.Object, files TextFiles) (*object.Object, []string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(source) > MaxSource {
+		return nil, nil, &Diagnostic{Document: "workspace", Revision: revision, Line: 1, Column: 1, Message: "source byte limit exceeded"}
+	}
+	ast, err := parseWorkspace(source, "workspace", revision)
+	if err != nil {
+		return nil, nil, err
+	}
+	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output, files: files}
+	budget.contexts = append([]ContextInput(nil), contexts...)
+	budget.document = document
+	defer func() {
+		budget.complete, budget.output, budget.contexts, budget.document = nil, nil, nil, nil
+		budget.files = TextFiles{}
+	}()
+	ctx = context.WithValue(ctx, budgetKey{}, budget)
+	f := frame{source: source, document: "workspace", revision: revision, rt: rt, ctx: ctx, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, budget: budget}
+	for _, temp := range ast.temps {
+		f.locals[temp] = rt.Nil()
+	}
+	result, err := f.run(ast.body, false)
+	return result, append([]string(nil), budget.trace...), err
+}
+
+// frame evaluates source in one lexical activation over the existing object runtime.
+//
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02.
+type frame struct {
+	source, document, revision string
+	rt                         *object.Runtime
+	activation                 *object.Activation
+	ctx                        context.Context
+	locals, args               map[string]*object.Object
+	slots                      map[string]bool
+	parent                     *frame
+	budget                     *executionBudget
+}
+
+// budgetKey identifies the per-execution budget attached to context propagation.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-06.
+type budgetKey struct{}
+
+// executionBudget shares step, depth, bounded trace, and model allowance across source calls.
+//
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18.
+type executionBudget struct {
+	files        TextFiles
+	contexts     []ContextInput
+	document     *object.Object
+	complete     TextCompletion
+	output       func(string)
+	modelCalled  bool
+	steps, depth int
+	trace        []string
+	stack        []string
+}
+
+// run evaluates statements and returns self for implicit method returns.
+//
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02.
+func (f *frame) run(stmts []statement, method bool) (*object.Object, error) {
+	last := f.rt.Nil()
+	for _, s := range stmts {
+		v, err := f.eval(s.value, 0)
+		if err != nil {
+			return nil, err
+		}
+		if s.hasAssign {
+			if err := f.assign(s.name, v); err != nil {
+				return nil, f.locate(s.assignPos, err)
+			}
+		}
+		if s.ret {
+			return v, nil
+		}
+		last = v
+	}
+	if method {
+		return f.activation.Self(), nil
+	}
+	return last, nil
+}
+
+// lexical finds the nearest frame that declares a name, including nil-valued temporaries.
+//
+// Implements: J-07@1/AC-02.
+func (f *frame) lexical(name string) *frame {
+	for scope := f; scope != nil; scope = scope.parent {
+		if scope.locals[name] != nil || scope.args[name] != nil {
+			return scope
+		}
+	}
+	return nil
+}
+
+// assign updates a captured temporary or defining-class slot and rejects argument writes.
+//
+// Implements: J-06@1/AC-02, J-07@1/AC-02.
+func (f *frame) assign(name string, value *object.Object) error {
+	if scope := f.lexical(name); scope != nil {
+		if scope.args[name] == nil {
+			scope.locals[name] = value
+			return nil
+		}
+	} else if f.activation != nil && f.slots[name] {
+		return f.activation.SetSlot(name, value)
+	}
+	return fmt.Errorf("cannot assign to %s", name)
+}
+
+// locate adds source coordinates and the current call stack to an unlocated error.
+//
+// Implements: J-06@1/AC-01, J-07@1/AC-05.
+func (f *frame) locate(pos int, failure error) error {
+	var located *Diagnostic
+	if failure == nil || errors.As(failure, &located) {
+		return failure
+	}
+	located = diagnostic(f.source, f.document, f.revision, pos, failure.Error())
+	located.cause = failure
+	located.Stack = append([]string(nil), f.budget.stack...)
+	return located
+}
+
+// closure captures the defining frame while each call allocates fresh locals.
+//
+// Implements: J-07@1/AC-02, J-07@1/AC-05.
+func (f *frame) closure(e expr) (*object.Object, error) {
+	return f.rt.NewBlock(len(e.block.args), func(ctx context.Context, args []*object.Object) (*object.Object, error) {
+		budget, _ := ctx.Value(budgetKey{}).(*executionBudget)
+		if budget != f.budget {
+			return nil, errors.New("block can only be invoked within its defining source execution")
+		}
+		if budget.depth >= MaxDepth {
+			return nil, f.locate(e.pos, errors.New("source call depth exceeded"))
+		}
+		budget.steps--
+		if budget.steps < 0 {
+			return nil, f.locate(e.pos, errors.New("source evaluation step budget exhausted"))
+		}
+		budget.depth++
+		budget.stack = append(budget.stack, f.document+" block "+f.revision)
+		defer func() {
+			budget.depth--
+			budget.stack = budget.stack[:len(budget.stack)-1]
+		}()
+		child := frame{
+			source: f.source, document: f.document, revision: f.revision,
+			rt: f.rt, activation: f.activation, slots: f.slots,
+			ctx: ctx, budget: budget, parent: f,
+			locals: map[string]*object.Object{}, args: map[string]*object.Object{},
+		}
+		for i, name := range e.block.args {
+			child.args[name] = args[i]
+		}
+		for _, name := range e.block.temps {
+			child.locals[name] = f.rt.Nil()
+		}
+		return child.run(e.block.body, false)
+	})
+}
+
+// eval evaluates an AST node and checks cancellation, depth, and step bounds first.
+//
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20.
+func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
+	defer func() { failure = f.locate(e.pos, failure) }()
+	if err := f.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if depth+f.budget.depth >= MaxDepth {
+		return nil, errors.New("source call depth exceeded")
+	}
+	f.budget.steps--
+	if f.budget.steps < 0 {
+		return nil, errors.New("source evaluation step budget exhausted")
+	}
+	switch e.kind {
+	case "block":
+		return f.closure(e)
+	case "string":
+		return f.rt.String(e.text), nil
+	case "int":
+		v, err := strconv.ParseInt(e.text, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		return f.rt.Integer(v), nil
+	case "literal":
+		switch e.text {
+		case "true":
+			return f.rt.Boolean(true), nil
+		case "false":
+			return f.rt.Boolean(false), nil
+		case "self":
+			if f.activation == nil {
+				return nil, errors.New("self is unavailable in a workspace")
+			}
+			return f.activation.Self(), nil
+		default:
+			return f.rt.Nil(), nil
+		}
+	case "name":
+		if e.text == "self" && f.activation != nil {
+			return f.activation.Self(), nil
+		}
+		if scope := f.lexical(e.text); scope != nil {
+			if value := scope.locals[e.text]; value != nil {
+				return value, nil
+			}
+			return scope.args[e.text], nil
+		}
+		if f.activation != nil && f.slots[e.text] {
+			return f.activation.Slot(e.text)
+		}
+		if _, exists := f.rt.Class(e.text); exists {
+			return nil, fmt.Errorf("class receiver is only valid for %s new", e.text)
+		}
+		return nil, fmt.Errorf("unknown variable %s", e.text)
+	case "send":
+		if name, ok := f.className(e.args[0]); ok && name == "FileSystem" && (e.text == "readText:" || e.text == "writeText:contents:") {
+			if class, _ := f.rt.Class(name); class.IsDataSourceService() {
+				return f.fileMessage(e, depth)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok {
+			if _, shadowed := f.rt.Class(name); !shadowed {
+				switch {
+				case name == "RunInput" && e.text == "contextText":
+					if len(f.budget.contexts) > 0 {
+						return f.rt.String(f.budget.contexts[0].Text), nil
+					}
+					return f.rt.Nil(), nil
+				case name == "RunInput" && e.text == "document", name == "QueryInput" && e.text == "documentJSON":
+					if f.budget.document != nil {
+						return f.budget.document, nil
+					}
+					return f.rt.Nil(), nil
+				}
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "Model" && (e.text == "complete:" || e.text == "completeWithContext:") {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.complete(e.args[1], depth, e.text == "completeWithContext:")
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "decode:" {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.decodeJSON(e.args[1], depth)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "encode:" {
+			if _, exists := f.rt.Class(name); !exists {
+				value, err := f.eval(e.args[1], depth)
+				if err != nil {
+					return nil, err
+				}
+				return f.rt.EncodeJSON(value)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "Transcript" && e.text == "show:" {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.showTranscript(e.args[1], depth)
+			}
+		}
+		if e.text == "new:" && len(e.args) == 2 {
+			if name, ok := f.className(e.args[0]); ok && name == "Array" {
+				size, err := f.eval(e.args[1], depth)
+				if err != nil {
+					return nil, err
+				}
+				n, ok := size.Integer()
+				if !ok {
+					return nil, errors.New("Array size must be an Integer")
+				}
+				return f.rt.Array(n)
+			}
+		}
+		if e.text == "new" && len(e.args) == 1 {
+			if name, ok := f.className(e.args[0]); ok {
+				switch name {
+				case "Array":
+					return f.rt.Array(0)
+				case "Dictionary":
+					return f.rt.Dictionary(), nil
+				case "Set":
+					return f.rt.Set(), nil
+				case "OrderedCollection":
+					return f.rt.OrderedCollection(), nil
+				default:
+					c, exists := f.rt.Class(name)
+					if !exists {
+						return nil, fmt.Errorf("unknown class %s", name)
+					}
+					return f.rt.New(c)
+				}
+			}
+		}
+		recv, err := f.eval(e.args[0], depth)
+		if err != nil {
+			return nil, err
+		}
+		args := make([]*object.Object, len(e.args)-1)
+		for i := 1; i < len(e.args); i++ {
+			args[i-1], err = f.eval(e.args[i], depth)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return f.rt.SendContext(f.ctx, recv, e.text, args...)
+	}
+	return nil, errors.New("invalid AST node")
+}
+
+// className recognizes the syntactic class receiver form permitted by the subset.
+//
+// Implements: J-06@1/AC-01, J-07@1/AC-02.
+func (f *frame) className(e expr) (string, bool) {
+	if e.kind == "name" && f.lexical(e.text) == nil && !f.slots[e.text] {
+		return e.text, true
+	}
+	return "", false
+}

@@ -347,7 +347,7 @@ func TestLifecycleStderr(t *testing.T) {
 // TestModelExampleCommands checks model example staging, stale project guards,
 // and the run and result lifecycle through the authenticated Workbench API.
 //
-// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06, J-10@2/AC-09.
+// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06, J-10@2/AC-09, J-11@2/AC-11.
 func TestModelExampleCommands(t *testing.T) {
 	s := workspace.NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
 		if !strings.HasPrefix(prompt, "Summarize these release review notes") {
@@ -428,7 +428,7 @@ func TestModelExampleCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		if bytes.Contains(logged, []byte("submitted run")) && bytes.Contains(logged, []byte("finished run")) {
-			for _, fragment := range []string{"query review-notes-model@1", "agent openai-smalltalk@1", "state succeeded"} {
+			for _, fragment := range []string{"query review-notes-model@1", "agent openai-smalltalk@1", "model fake-model", "state succeeded"} {
 				if !strings.Contains(string(logged), fragment) {
 					t.Fatalf("run log omitted %s: %s", fragment, logged)
 				}
@@ -518,7 +518,7 @@ func TestNavigationCommands(t *testing.T) {
 
 // TestClassBrowserCapabilities verifies class metadata for the two special receivers.
 //
-// Verifies: J-10@6/AC-18, J-10@8/AC-23.
+// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@4/AC-16, J-11@6/AC-20.
 func TestClassBrowserCapabilities(t *testing.T) {
 	app := fixture(t)
 	if response := request(t, app, command{Action: "create", Name: "browser.db"}); response.Code != 200 {
@@ -529,14 +529,14 @@ func TestClassBrowserCapabilities(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &classes); response.Code != 200 || err != nil {
 		t.Fatalf("classes: HTTP %d: %s (%v)", response.Code, response.Body, err)
 	}
-	for name, selectors := range map[string][]string{"Model": {"complete:"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+	for name, selectors := range map[string][]string{"Model": {"complete:", "completeWithContext:"}, "RunInput": {"contextText", "document"}, "QueryInput": {"documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
 		count := 0
 		for _, class := range classes {
 			if class.Class != name {
 				continue
 			}
 			count++
-			if !class.Builtin || class.CanSubclass || len(class.Methods) != len(selectors) {
+			if !class.Builtin || class.CanSubclass || class.Superclass != "Object" || len(class.Methods) != len(selectors) {
 				t.Fatalf("invalid class reference: %+v", class)
 			}
 			for i, selector := range selectors {
@@ -548,5 +548,92 @@ func TestClassBrowserCapabilities(t *testing.T) {
 		if count != 1 {
 			t.Fatalf("expected one reference for %s, got %d", name, count)
 		}
+	}
+}
+
+// TestContextRevisionCommands covers immutable Context editing and revision
+// discovery through the authenticated Workbench API.
+//
+// Verifies: J-11@1/AC-01, J-11@1/AC-02.
+func TestContextRevisionCommands(t *testing.T) {
+	app := fixture(t)
+	revisions := []project.Revision{
+		{Kind: "context", Identifier: "EditorialPolicy", Version: 1, Text: "Use blocklist."},
+		{Kind: "context", Identifier: "EditorialPolicy", Version: 2, Text: "Preserve quotations."},
+	}
+	commands := []command{{Action: "create", Name: "policy.db"},
+		{Action: "stage", Revision: revisions[0]}, {Action: "stage", Revision: revisions[1]},
+		{Action: "save"}, {Action: "close"}, {Action: "open", Name: "policy.db"}}
+	for _, c := range commands {
+		if result := request(t, app, c); result.Code != 200 {
+			t.Fatalf("%s: %s", c.Action, result.Body)
+		}
+	}
+	response := request(t, app, command{Action: "navigation"})
+	var catalog workspace.Navigation
+	if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil || len(catalog.Contexts) != 2 {
+		t.Fatalf("revision catalog: %s (%v)", response.Body, err)
+	}
+	for i, revision := range revisions {
+		if reference := catalog.Contexts[i]; reference.Identifier != revision.Identifier || reference.Version != revision.Version {
+			t.Fatal(reference)
+		}
+		response = request(t, app, command{Action: "read", Revision: revision})
+		var loaded project.Revision
+		if err := json.Unmarshal(response.Body.Bytes(), &loaded); err != nil || loaded != revision {
+			t.Fatalf("read: %s (%v)", response.Body, err)
+		}
+	}
+	revisions[0].Text = "Overwrite the first revision."
+	if response = request(t, app, command{Action: "stage", Revision: revisions[0]}); response.Code != 409 {
+		t.Fatalf("immutable revision changed: %d %s", response.Code, response.Body)
+	}
+}
+
+// TestCancelModelRunKeepsProjectOpen checks cancellation during the provider
+// call and verifies that the same project can be used after the run stops.
+//
+// Verifies: J-11@2/AC-11, J-11@2/AC-12.
+func TestCancelModelRunKeepsProjectOpen(t *testing.T) {
+	started := make(chan struct{})
+	service := workspace.NewWithModelExecution(nil, "fake-model", func(ctx context.Context, _ string) (string, error) {
+		close(started)
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	app, err := New(t.TempDir(), "127.0.0.1:12345", service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Stop() })
+	if response := request(t, app, command{Action: "create", Name: "cancel.db"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	if response := request(t, app, command{Action: "create-model-example"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	before := service.Snapshot()
+	response := request(t, app, command{Action: "run", Agent: agent.Reference{Identifier: "openai-smalltalk", Version: 1}, Query: agent.Reference{Identifier: "review-notes-model", Version: 1}})
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"Model":"fake-model"`) || !strings.Contains(response.Body.String(), `"SubmittedAt"`) {
+		t.Fatalf("submission: %s", response.Body)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("model execution did not start")
+	}
+	if response := request(t, app, command{Action: "cancel"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for service.Snapshot().Borrowed && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	after := service.Snapshot()
+	if after.Borrowed || after.ID != before.ID || after.Path != before.Path || service.RunSnapshot().State != agent.Cancelled {
+		t.Fatalf("unexpected state after cancellation: %+v", after)
+	}
+	if response := request(t, app, command{Action: "classes"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
 	}
 }

@@ -202,7 +202,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // command carries one explicit lifecycle or definition operation.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02.
 type command struct {
 	Action    string
 	ProjectID string
@@ -211,6 +211,9 @@ type command struct {
 	Revision  project.Revision
 	Agent     agent.Reference
 	Query     agent.Reference
+	Context   agent.Reference
+	Contexts  []agent.Reference
+	InputRoot string
 	RunID     uint64
 	Replace   bool
 }
@@ -236,10 +239,10 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19.
 func (s *Server) execute(c command) (any, error) {
 	switch c.Action {
-	case "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "run", "accept", "inspect":
+	case "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -251,6 +254,10 @@ func (s *Server) execute(c command) (any, error) {
 		return s.Service.SavedExecution(c.Name)
 	case "model-configuration":
 		return s.Service.ModelConfiguration(), nil
+	case "set-data-directory":
+		return nil, s.Service.SetDataDirectory(c.Name)
+	case "apply-file-write":
+		return nil, s.Service.ApplyFileWrite(c.Name, c.Replace)
 	case "state":
 		return s.Service.Snapshot(), nil
 	case "list":
@@ -302,6 +309,12 @@ func (s *Server) execute(c command) (any, error) {
 		}
 		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
 		return nil, nil
+	case "create-markdown-example":
+		query, err := s.Service.StageMarkdownExample()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"query": query}, nil
 	case "create-model-example":
 		query, executionAgent, err := s.Service.StageModelExample()
 		if err != nil {
@@ -323,7 +336,11 @@ func (s *Server) execute(c command) (any, error) {
 		s.logAction("staged example class and agent", query.Identifier)
 		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
 	case "run":
-		run, err := s.Service.StartSource(c.Agent, c.Query)
+		selections := c.Contexts
+		if len(selections) == 0 && c.Context != (agent.Reference{}) {
+			selections = []agent.Reference{c.Context}
+		}
+		run, err := s.Service.StartSourceWithContexts(c.Agent, c.Query, selections, c.InputRoot)
 		if err != nil {
 			s.logAction("run submission rejected", fmt.Sprintf("%s@%d", c.Query.Identifier, c.Query.Version))
 			return nil, err
@@ -331,12 +348,19 @@ func (s *Server) execute(c command) (any, error) {
 		record := run.Snapshot()
 		label := fmt.Sprintf("run %d query %s@%d agent %s@%d", record.ID,
 			record.Query.Identifier, record.Query.Version, record.Agent.Identifier, record.Agent.Version)
+		model := s.runModel(record)
+		if model != "" {
+			label += " model " + model
+		}
 		s.logAction("submitted run", label)
 		s.runLogs.Go(func() {
 			finished, _ := run.Wait(context.Background())
 			s.logAction("finished run", fmt.Sprintf("%s state %s", label, finished.State))
 		})
-		return map[string]any{"ID": record.ID, "State": record.State}, nil
+		return map[string]any{"ID": record.ID, "State": record.State, "Context": record.Context, "Contexts": record.Contexts, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
+	case "accept-execution":
+		id, err := s.Service.AcceptExecution(c.Name, c.RunID)
+		return id, err
 	case "accept":
 		return nil, s.Service.AcceptResult(c.Name, c.Replace, c.RunID)
 	case "inspect":
@@ -372,7 +396,13 @@ func (s *Server) execute(c command) (any, error) {
 		}
 		return nil, err
 	case "cancel":
-		return nil, s.Service.Cancel()
+		if err := s.Service.Cancel(); err != nil {
+			return nil, err
+		}
+		if record := s.Service.RunSnapshot(); record != nil {
+			s.logAction("requested cancellation", fmt.Sprintf("run %d query %s@%d", record.ID, record.Query.Identifier, record.Query.Version))
+		}
+		return nil, nil
 	case "release":
 		return nil, s.Service.Release()
 	default:
@@ -380,10 +410,20 @@ func (s *Server) execute(c command) (any, error) {
 	}
 }
 
+// runModel reports the configured model for a model-backed source run.
+//
+// Implements: J-11@2/AC-11.
+func (s *Server) runModel(record agent.Record) string {
+	if record.Agent.Identifier == "openai-smalltalk" || record.AgentRevision.Text == "smalltalk/openai-executor/v1" {
+		return s.Service.ModelConfiguration().Model
+	}
+	return ""
+}
+
 // events streams copied state on a bounded polling interval without borrowing projects.
 // Disconnect ends only this observation, never execution. Stop closes all streams.
 //
-// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20.
+// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -409,9 +449,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace}
+			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace}
 		}
-		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript}
+		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript, "fileWrite": s.Service.PendingFileWrite()}
 		data, _ := json.Marshal(value)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: workspace\ndata: %s\n\n", data); err != nil {

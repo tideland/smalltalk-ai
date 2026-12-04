@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tideland/smalltalk-ai/internal/classlib"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -13,7 +14,7 @@ import (
 //
 // Verifies: J-07@1/AC-01, J-07@1/AC-02, J-07@1/AC-03.
 func TestBlockValues(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	for source, want := range map[string]*object.Object{
 		"[] value":             rt.Nil(),
 		"[:x | x] value: true": rt.Boolean(true),
@@ -41,7 +42,7 @@ func TestBlockValues(t *testing.T) {
 //
 // Verifies: J-07@1/AC-01, J-07@1/AC-02, J-07@1/AC-03, J-07@1/AC-05.
 func TestBlockDiagnostics(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	for source, want := range map[string]string{
 		"[:x x]":                 "expected |",
 		"[:x :x | x]":            "invalid block argument",
@@ -120,7 +121,7 @@ result := original keysAndValuesDo: [:key :value |
 ]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			rt := object.NewRuntime()
+			rt := classlib.NewRuntime()
 			got, err := Execute(context.Background(), rt, source, "iteration@1")
 			if err != nil || got != rt.Boolean(true) {
 				t.Fatalf("iteration result=%v, error=%v", got, err)
@@ -133,7 +134,7 @@ result := original keysAndValuesDo: [:key :value |
 //
 // Verifies: J-07@1/AC-05.
 func TestBlockExecutionLimits(t *testing.T) {
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	for source, want := range map[string]string{
 		"| recur | recur := [recur value]. recur value": "source call depth exceeded",
 		"| items | items := OrderedCollection new.\n" + strings.Repeat("items add: nil.\n", 400) +
@@ -152,7 +153,7 @@ func TestBlockExecutionLimits(t *testing.T) {
 func TestBlockIterationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rt := object.NewRuntime()
+	rt := classlib.NewRuntime()
 	root, _ := rt.Class("Object")
 	class, err := rt.NewClass("CancelRun", root)
 	if err != nil {

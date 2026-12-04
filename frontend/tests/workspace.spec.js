@@ -325,20 +325,23 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  // independently of the deterministic query's short execution time.
  await page.evaluate(() => {
   workspaceUI.source.close();
-  const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{ID:41,State:'running'}});
+  const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{
+   ID:41,State:'queued',Query:{Identifier:'review-notes-model',Version:2},Model:'fixture-model'
+  }});
   workspaceUI.source.dispatchEvent(new MessageEvent('workspace',{data}));
  });
  await settings(page,'Run Status');
  await expect(title).toHaveText('Run Status');
- await expect(page.locator('#run-state')).toHaveText('Run 41 (running)');
+ await expect(page.locator('#run-state')).toHaveText('Run 41 (queued) · review-notes-model@2 · fixture-model');
  await expect(page.locator('#cancel')).toBeEnabled();
+ await expect(page.locator('#run-guidance')).toContainText('Waiting for the local worker');
  await settings(page,'Demo');
  await expect(page.locator('#example')).toBeDisabled();
  await project(page,'Project View');
  await expect(title).toHaveText('Project: project.db');
  await expect(tree.getByText('Executions',{exact:true})).toBeVisible();
  await settings(page,'Run Status');
- await expect(page.locator('#run-state')).toHaveText('Run 41 (running)');
+ await expect(page.locator('#run-state')).toHaveText('Run 41 (queued) · review-notes-model@2 · fixture-model');
  expect(await snapshot()).toEqual(saved);
 });
 
@@ -360,10 +363,11 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
 
  const tree = page.locator('#tree');
  const lists = tree.getByRole('list');
- await expect(lists).toHaveCount(3);
+ await expect(lists).toHaveCount(4);
  await expect(lists.nth(0)).toHaveAccessibleName('Queries');
  await expect(lists.nth(1)).toHaveAccessibleName('Agents');
- await expect(lists.nth(2)).toHaveAccessibleName('Executions');
+ await expect(lists.nth(2)).toHaveAccessibleName('Contexts');
+ await expect(lists.nth(3)).toHaveAccessibleName('Executions');
  await expect(lists.nth(0).getByRole('button',{name:'review-notes',exact:true})).toBeVisible();
 
  const classes = page.locator('#classes');
@@ -426,7 +430,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await leaf('review-notes').click();
  await settings(page,'Run Status');
  await page.locator('#run-source').click();
- await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await expect(page.locator('#run-state')).toContainText('Run 1 (succeeded)');
  await project(page,'Project View');
  await leaf('Run 1 (succeeded)').press('Enter');
  await expect(page.getByRole('tab',{name:'Evaluations',exact:true})).toHaveAttribute('aria-selected','true');
@@ -440,10 +444,10 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.getByLabel('Providers',{exact:true})).toHaveValue('OpenAI');
  await expect(page.getByLabel('Models',{exact:true}).locator('option')).toHaveCount(0);
  await settings(page,'Run Status');
- await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await expect(page.locator('#run-state')).toContainText('Run 1 (succeeded)');
  await page.locator('#release').click();
  await page.locator('#accept-result').click();
- await expect(page.locator('#message')).toContainText('Verified result staged');
+ await expect(page.locator('#message')).toContainText('Verified result accepted');
  await project(page,'Save Project');
  await expect(page.locator('#message')).toHaveText('Project saved.');
 
@@ -476,7 +480,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await page.locator('#open').click();
  await expect(page.locator('#message')).toHaveText('Opened project.db.');
  await project(page,'Project View');
- await leaf('Saved · reviewResult').click();
+ await tree.getByRole('button',{name:/^Saved · review-notes · Run 1 · /}).click();
  await expect(page.locator('#run')).toContainText('review-notes@1');
  await expect(page.locator('#run')).toContainText('"Verdict": "passed"');
  await expect(page.locator('#run')).toContainText('"Outcome"');
@@ -484,14 +488,14 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.locator('#version')).toHaveValue('2');
  await settings(page,'Run Status');
  await page.locator('#run-source').click();
- await expect(page.locator('#run-state')).toHaveText('Run 1 (succeeded)');
+ await expect(page.locator('#run-state')).toContainText('Run 1 (succeeded)');
  await page.locator('#release').click();
- await expect(page.locator('#message')).toContainText('Run finished.');
+ await expect(page.locator('#message')).toContainText('Project access restored.');
  await project(page,'Project View');
- await expect(leaf('Saved · reviewResult')).toBeVisible();
+ await expect(tree.getByRole('button',{name:/^Saved · review-notes · Run 1 · /})).toBeVisible();
  await leaf('Run 1 (succeeded)').click();
  await expect.poll(async()=>JSON.parse(await page.locator('#run').textContent()).Query.Version).toBe(2);
- await leaf('Saved · reviewResult').click();
+ await tree.getByRole('button',{name:/^Saved · review-notes · Run 1 · /}).click();
  await expect(page.locator('#run')).toContainText('review-notes@1');
  await settings(page,'Run Status');
  await expect(page.locator('#accept-result')).toBeEnabled();
@@ -512,4 +516,62 @@ test('J-10 Provider and Model shows the configured host model and keeps editor d
  await expect(models.locator('option')).toHaveCount(1);
  await expect(page.locator('#editor .cm-content')).toHaveText('draft before configuration inspection');
  await expect(page.locator('#run')).toHaveText('No source execution yet.');
+});
+
+test('J-11 Context revisions remain editable and independently selectable after reopen', async ({page})=>{
+ await ready(page);
+ await create(page);
+ await project(page,'Project View');
+ await page.getByRole('button',{name:'New Context…',exact:true}).click();
+ await page.locator('#context-name').fill('EditorialPolicy');
+ await page.locator('#context-text').fill('Use blocklist.');
+ await page.locator('#context-stage').click();
+ await expect(page.locator('#context-history')).toHaveValue('1');
+ await page.locator('#context-text').fill('Preserve quoted terminology.');
+ await page.locator('#context-stage').click();
+ await expect(page.locator('#context-history')).toHaveValue('2');
+ await project(page,'Save Project');
+ await expect(page.locator('#project-state')).toContainText('Project saved.');
+ await project(page,'Close Project');
+ await expect(page.locator('#project-state')).toHaveText('No project open.');
+ await project(page,'Open Project…');
+ await page.locator('#files').selectOption('project.db');
+ await page.locator('#open').click();
+ await expect(page.locator('#project-state')).toContainText('Project saved.');
+ await project(page,'Project View');
+ await page.getByRole('button',{name:'EditorialPolicy',exact:true}).click();
+ await expect(page.locator('#context-text')).toHaveValue('Preserve quoted terminology.');
+ await page.locator('#context-history').selectOption('1');
+ await expect(page.locator('#context-text')).toHaveValue('Use blocklist.');
+ await settings(page,'Run Status');
+ await expect(page.locator('#no-run-contexts')).toBeVisible();
+ await expect(page.locator('#delete-run-context')).toBeDisabled();
+ await project(page,'Project View');
+ await page.getByRole('button',{name:'New Context…',exact:true}).click();
+ await page.locator('#context-name').fill('ProjectTerminology');
+ await page.locator('#context-text').fill('Use deployment terminology.');
+ await page.locator('#context-stage').click();
+ await expect(page.locator('#context-history')).toHaveValue('1');
+ await settings(page,'Run Status');
+ const selected = page.getByRole('list',{name:'Selected Contexts'});
+ const dialog = page.locator('#workbench-dialog');
+ const addContext = async label=>{
+  await page.locator('#add-run-context').click();
+  await dialog.getByLabel('Context revision').selectOption({label});
+  await dialog.getByRole('button',{name:'Add',exact:true}).click();
+ };
+ await addContext('EditorialPolicy @ 1');
+ await addContext('ProjectTerminology (latest · revision 1)');
+ await expect(selected.getByRole('listitem')).toHaveText([
+  'EditorialPolicy @ 1','ProjectTerminology (latest · revision 1)'
+ ]);
+ await selected.getByRole('button',{name:'EditorialPolicy @ 1'}).click();
+ await page.locator('#delete-run-context').click();
+ await expect(selected.getByRole('listitem')).toHaveCount(1);
+ await page.locator('#add-run-context').click();
+ await expect(dialog.getByLabel('Context revision').locator('option')).toContainText(['EditorialPolicy @ 1']);
+ await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+ await page.locator('#delete-run-context').click();
+ await expect(selected).toBeHidden();
+ await expect(page.locator('#delete-run-context')).toBeDisabled();
 });

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tideland/smalltalk-ai/internal/classlib"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	bolt "go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -34,10 +35,10 @@ const (
 	storageFormat = "smalltalk-ai/project/bbolt"
 )
 
-// Revision is an immutable query or agent text definition identified by kind, identifier, and version.
+// Revision is an immutable query, agent, or Context text definition identified by kind, identifier, and version.
 // Text is stored exactly, including empty content and arbitrary bytes, without execution.
 //
-// Implements: J-03@1/AC-05.
+// Implements: J-03@1/AC-05, J-11@1/AC-01.
 type Revision struct {
 	Kind       string
 	Identifier string
@@ -85,7 +86,7 @@ func Create(path string, bindings object.Bindings) (*Project, error) {
 // CreateWithBindingBuilder creates a project whose future restores can reconstruct trusted source methods.
 // The original Create API remains native-only and unchanged in behavior.
 //
-// Implements: J-06@1/AC-08.
+// Implements: J-06@1/AC-08, J-11@5/AC-17.
 func CreateWithBindingBuilder(path string, bindings object.Bindings, builder BindingBuilder) (*Project, error) {
 	if path == "" {
 		return nil, fmt.Errorf("create project: empty path")
@@ -115,7 +116,7 @@ func CreateWithBindingBuilder(path string, bindings object.Bindings, builder Bin
 		}
 	}()
 	p.builder = builder
-	p.runtime = object.NewRuntime()
+	p.runtime = classlib.NewRuntime()
 	snapshot, err := p.runtime.Capture(nil)
 	if err != nil {
 		return nil, err
@@ -226,7 +227,7 @@ func OpenWithBindingBuilder(path string, bindings object.Bindings, builder Bindi
 
 // load reads one consistent transaction and validates metadata, graph state, and revisions.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-08.
+// Implements: J-03@1/AC-01, J-03@1/AC-08, J-11@5/AC-17.
 func (p *Project) load() error {
 	return p.db.View(func(tx *bolt.Tx) error {
 		meta, revisions, err := layout(tx)
@@ -267,7 +268,7 @@ func (p *Project) load() error {
 		if err != nil {
 			return fmt.Errorf("%w: source bindings: %w", ErrData, err)
 		}
-		r, roots, err := object.Restore(snapshot, registry)
+		r, roots, err := classlib.Restore(snapshot, registry)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrData, err)
 		}
@@ -339,7 +340,7 @@ func (p *Project) DeleteRoot(name string) error {
 
 // PutRevision stages an immutable revision; an identical repeat is idempotent.
 //
-// Implements: J-03@1/AC-05.
+// Implements: J-03@1/AC-05, J-11@1/AC-01.
 func (p *Project) PutRevision(revision Revision) error {
 	if p.db == nil {
 		return ErrClosed
@@ -386,7 +387,7 @@ func (p *Project) Revisions() []Revision {
 // Save atomically commits the graph, roots, high-water mark, and all revisions.
 // Failures roll back database writes; unsaved in-memory edits remain available.
 //
-// Implements: J-03@1/AC-05, J-03@1/AC-07.
+// Implements: J-03@1/AC-05, J-03@1/AC-07, J-11@5/AC-17.
 func (p *Project) Save() error {
 	if p.db == nil {
 		return ErrClosed
@@ -399,7 +400,7 @@ func (p *Project) Save() error {
 	if err != nil {
 		return fmt.Errorf("validate source bindings: %w", err)
 	}
-	if _, _, err := object.Restore(snapshot, registry); err != nil {
+	if _, _, err := classlib.Restore(snapshot, registry); err != nil {
 		return fmt.Errorf("validate save: %w", err)
 	}
 	data, err := encode(snapshot)
@@ -496,10 +497,10 @@ func (p *Project) Close() error {
 
 // validateRevision checks the supported definition kinds and immutable identity fields.
 //
-// Implements: J-03@1/AC-05.
+// Implements: J-03@1/AC-05, J-11@1/AC-01.
 func validateRevision(revision Revision) error {
-	if (revision.Kind != "query" && revision.Kind != "agent") || revision.Identifier == "" || strings.TrimSpace(revision.Identifier) != revision.Identifier || revision.Version <= 0 {
-		return fmt.Errorf("%w: revision requires query/agent kind, identifier, and positive version", ErrData)
+	if (revision.Kind != "query" && revision.Kind != "agent" && revision.Kind != "context") || revision.Identifier == "" || strings.TrimSpace(revision.Identifier) != revision.Identifier || revision.Version <= 0 {
+		return fmt.Errorf("%w: revision requires query, agent, or context kind, identifier, and positive version", ErrData)
 	}
 	return nil
 }

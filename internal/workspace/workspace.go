@@ -5,12 +5,15 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
@@ -29,20 +32,21 @@ var (
 // State describes service-owned metadata without accessing a borrowed project.
 // Dirty describes staged project state, not browser editing buffers.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-11@3/AC-13.
 type State struct {
-	Path     string
-	ID       string
-	Dirty    bool
-	Borrowed bool
-	Closed   bool
+	DataDirectory string
+	Path          string
+	ID            string
+	Dirty         bool
+	Borrowed      bool
+	Closed        bool
 }
 
 // Service serializes project operations and runner ownership transitions.
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14.
 type Service struct {
 	model           string
 	complete        smalltalk.TextCompletion
@@ -63,6 +67,7 @@ type Service struct {
 	trace           []string
 	transcript      strings.Builder
 	transcriptFull  bool
+	fileWrite       *fileWrite
 }
 
 // New creates a workspace with a copied trusted native binding registry.
@@ -124,7 +129,7 @@ func (s *Service) access() error {
 // Open opens or exclusively creates one project without replacing an existing one.
 // Failure leaves the current workspace state unchanged.
 //
-// Implements: J-05@1/AC-02, J-10@1/AC-04.
+// Implements: J-05@1/AC-02, J-10@1/AC-04, J-11@3/AC-13.
 func (s *Service) Open(path string, create bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -158,6 +163,9 @@ func (s *Service) Open(path string, create bool) error {
 	s.project = p
 	s.run = nil
 	s.state = State{Path: path, ID: p.ID()}
+	if value, ok := p.Root(dataDirectoryRoot); ok {
+		s.state.DataDirectory, _ = value.Text()
+	}
 	s.captureSavedExecutions()
 	return nil
 }
@@ -180,8 +188,11 @@ func (s *Service) Stage(revision project.Revision) error {
 
 // validateStage checks source ownership and layout while the service owns the project.
 //
-// Implements: J-08@1/AC-01, J-10@2/AC-09.
+// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01.
 func (s *Service) validateStage(revision project.Revision) error {
+	if revision.Kind == "context" && (!utf8.ValidString(revision.Identifier) || !utf8.ValidString(revision.Text) || len(revision.Text) > smalltalk.MaxSource) {
+		return errors.New("Context requires UTF-8 text within the source size limit")
+	}
 	if revision.Kind == "query" {
 		if revision.Text == deletedClassRevision {
 			return errors.New("use the class deletion action to delete a class")
@@ -240,7 +251,7 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,18 +273,33 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 		classes = append(classes, entry)
 	}
 	for _, entry := range []ClassRevision{
-		{Class: "Model", Builtin: true, Methods: []object.MethodReference{{
+		{Class: "DataSource", Builtin: true},
+		{Class: "FileSystem", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "reading", Selector: "readText:", Header: "readText: aRelativePath", Owner: "FileSystem class", Description: "Read a UTF-8 file from the project data directory."},
+			{Protocol: "writing", Selector: "writeText:contents:", Header: "writeText: aRelativePath contents: aString", Owner: "FileSystem class", Description: "Propose a UTF-8 write for approval after execution."},
+		}},
+		{Class: "Model", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "completion", Selector: "complete:", Header: "complete: aPrompt", Owner: "Model class",
 			Description: "Return the model reply as a String. Requires a configured model execution agent and allows one completion per run.",
+		}, {
+			Protocol: "completion", Selector: "completeWithContext:", Header: "completeWithContext: aPrompt", Owner: "Model class",
+			Description: "Complete the prompt with the Context revision selected for the run.",
 		}}},
-		{Class: "JSON", Builtin: true, Methods: []object.MethodReference{{
+		{Class: "QueryInput", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "accessing", Selector: "documentJSON", Header: "documentJSON", Owner: "QueryInput class", Description: "Return the selected result as JSON text, or nil."},
+		}},
+		{Class: "RunInput", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "accessing", Selector: "contextText", Header: "contextText", Owner: "RunInput class", Description: "Return the selected Context text, or nil."},
+			{Protocol: "accessing", Selector: "document", Header: "document", Owner: "RunInput class", Description: "Return the selected JSON document text, or nil."},
+		}},
+		{Class: "JSON", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "decoding", Selector: "decode:", Header: "decode: aString", Owner: "JSON class",
 			Description: "Decode a String into a read-only JSONDocument.",
 		}, {
 			Protocol: "encoding", Selector: "encode:", Header: "encode: anObject", Owner: "JSON class",
 			Description: "Serialize JSON-compatible objects to a String.",
 		}}},
-		{Class: "JSONDocument", Builtin: true, Methods: []object.MethodReference{
+		{Class: "JSONDocument", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "navigation", Selector: "at:", Header: "at: aPath", Owner: "JSONDocument", Description: "Return the value at a slash-delimited path as an ordinary Smalltalk object."},
 			{Protocol: "navigation", Selector: "includesPath:", Header: "includesPath: aPath", Owner: "JSONDocument", Description: "Test whether the path exists, including JSON null."},
 			{Protocol: "enumerating", Selector: "at:keysAndValuesDo:", Header: "at: aPath keysAndValuesDo: aBlock", Owner: "JSONDocument", Description: "Iterate object keys or one-based array indexes with their values."},
@@ -287,6 +313,9 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			Description: "Append a line to the current run's Transcript and return the String.",
 		}}},
 	} {
+		if class, exists := s.project.Runtime().Class(entry.Class); exists && class.IsDataSourceService() {
+			entry.Superclass = class.Superclass().Name()
+		}
 		// A project definition with this name takes precedence in source dispatch.
 		if !slices.ContainsFunc(classes, func(class ClassRevision) bool { return class.Class == entry.Class }) {
 			classes = append(classes, entry)
@@ -543,6 +572,24 @@ report`,
 //
 // Implements: J-06@1/AC-04, J-06@1/AC-05, J-06@1/AC-06, J-08@3/AC-06, J-09@1/AC-01, J-09@1/AC-03, J-09@1/AC-04, J-10@1/AC-05, J-10@2/AC-09, J-10@5/AC-17.
 func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, error) {
+	return s.StartSourceWithInputs(agentRef, queryRef, agent.Reference{}, "")
+}
+
+// StartSourceWithInputs resolves an optional Context and named document input while owning the project.
+//
+// Implements: J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-09, J-11@3/AC-13.
+func (s *Service) StartSourceWithInputs(agentRef, queryRef, selection agent.Reference, inputRoot string) (*agent.Run, error) {
+	var selections []agent.Reference
+	if selection != (agent.Reference{}) {
+		selections = []agent.Reference{selection}
+	}
+	return s.StartSourceWithContexts(agentRef, queryRef, selections, inputRoot)
+}
+
+// StartSourceWithContexts resolves ordered Context selections and a document input.
+//
+// Implements: J-11@6/AC-18, J-11@6/AC-20.
+func (s *Service) StartSourceWithContexts(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot string) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
@@ -558,6 +605,31 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 	if !ok || (agentRevision.Text != localStrategy && agentRevision.Text != modelStrategy) {
 		return nil, errors.New("exact execution agent revision is missing or unsupported")
 	}
+	contexts := make([]agent.Reference, 0, len(selections))
+	seen := make(map[string]bool, len(selections))
+	for _, selection := range selections {
+		if selection.Identifier == "" || seen[selection.Identifier] {
+			return nil, errors.New("select each Context at most once")
+		}
+		ref, err := s.resolveContext(selection)
+		if err != nil {
+			return nil, err
+		}
+		contexts = append(contexts, ref)
+		seen[selection.Identifier] = true
+	}
+	var inputs []*object.Object
+	if inputRoot != "" {
+		input, exists := s.project.Root(inputRoot)
+		if !exists || strings.HasPrefix(inputRoot, "__") {
+			return nil, fmt.Errorf("input root %q does not exist", inputRoot)
+		}
+		// Pass durable JSON text into the run so it cannot modify the stored document.
+		if content, ok := input.Text(); !ok || !json.Valid([]byte(content)) {
+			return nil, errors.New("document input root must contain JSON text")
+		}
+		inputs = append(inputs, input)
+	}
 	modelRun := agentRevision.Text == modelStrategy
 	deadline := 5 * time.Second
 	var complete smalltalk.TextCompletion
@@ -570,12 +642,23 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	s.clearSourceObservation()
+	directory, projectPath := s.state.DataDirectory, s.state.Path
 	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
 		def, inheritance, err := activateSource(inv.Project, inv.Query)
 		if err != nil {
 			return nil, err
 		}
-		result, trace, err := smalltalk.ExecuteWithOutput(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete, s.appendTranscript)
+		var input *object.Object
+		if len(inv.Inputs) > 0 {
+			input = inv.Inputs[0]
+		}
+		files, closeFiles := s.runFiles(directory, projectPath)
+		defer closeFiles()
+		selected := make([]smalltalk.ContextInput, 0, len(inv.Contexts))
+		for _, revision := range inv.Contexts {
+			selected = append(selected, smalltalk.ContextInput{Label: fmt.Sprintf("%s@%d", revision.Identifier, revision.Version), Text: revision.Text})
+		}
+		result, trace, err := smalltalk.ExecuteWithContextInputs(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete, s.appendTranscript, selected, input, files)
 		if err != nil {
 			s.observation.Lock()
 			s.trace = append(append(inheritance, trace...), err.Error())
@@ -642,7 +725,7 @@ func (s *Service) StartSource(agentRef, queryRef agent.Reference) (*agent.Run, e
 		cancel()
 		return nil, err
 	}
-	run, err := runner.Submit(ctx, agent.Request{Project: s.project, Agent: agentRef, Query: queryRef, Task: task, Verify: verify})
+	run, err := runner.Submit(ctx, agent.Request{Project: s.project, Agent: agentRef, Query: queryRef, Contexts: contexts, Inputs: inputs, Task: task, Verify: verify})
 	if err != nil {
 		cancel()
 		runner.Shutdown()
@@ -683,10 +766,11 @@ func sourceRevision(revision project.Revision) smalltalk.Revision {
 // clearSourceObservation discards the previous source result and trace before
 // executing a different run or closing the project.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-10, J-09@1/AC-04.
+// Implements: J-06@1/AC-05, J-06@1/AC-10, J-09@1/AC-04, J-11@3/AC-14.
 func (s *Service) clearSourceObservation() {
 	s.observation.Lock()
 	defer s.observation.Unlock()
+	s.fileWrite = nil
 	s.preview = nil
 	s.result = nil
 	s.trace = nil
@@ -750,8 +834,26 @@ func clonePreview(n *object.PreviewNode) *object.PreviewNode {
 // AcceptResult stages a verified run's object and provenance under an explicit named root.
 // It requires runner shutdown to have returned ownership and never implicitly saves.
 //
-// Implements: J-06@1/AC-07, J-09@1/AC-04.
+// Implements: J-06@1/AC-07, J-09@1/AC-04, J-11@1/AC-03.
 func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
+	return s.acceptResult(root, "", false, replace, runID)
+}
+
+// AcceptExecution stages a result under a generated identifier with an optional display label.
+//
+// Implements: J-11@6/AC-19.
+func (s *Service) AcceptExecution(label string, runID uint64) (string, error) {
+	root := "result-" + rand.Text()
+	if err := s.acceptResult(root, strings.TrimSpace(label), true, false, runID); err != nil {
+		return "", err
+	}
+	return root, nil
+}
+
+// acceptResult stages a verified result under the requested storage key.
+//
+// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19.
+func (s *Service) acceptResult(root, label string, generated, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
@@ -763,6 +865,11 @@ func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
 	if s.run == nil || s.run.Snapshot().ID != runID || s.run.Snapshot().State != agent.Succeeded {
 		return errors.New("the selected run is not a successful verified result")
 	}
+	record := s.run.Snapshot()
+	if generated && label == "" {
+		label = fmt.Sprintf("%s · Run %d · %s", record.Query.Identifier, record.ID, record.SubmittedAt.Format("Jan 2 15:04:05"))
+	}
+
 	s.observation.Lock()
 	result := s.result
 	trace := append([]string(nil), s.trace...)
@@ -791,13 +898,31 @@ func (s *Service) AcceptResult(root string, replace bool, runID uint64) error {
 	if err := put("run-id", rt.Integer(int64(runID))); err != nil {
 		return err
 	}
-	record := s.run.Snapshot()
 	for _, pair := range []struct {
 		k string
 		v agent.Reference
 	}{{"agent", record.Agent}, {"query", record.Query}} {
 		value := rt.String(fmt.Sprintf("%s@%d", pair.v.Identifier, pair.v.Version))
 		if err := put(pair.k, value); err != nil {
+			return err
+		}
+	}
+	if label != "" {
+		if err := put("label", rt.String(label)); err != nil {
+			return err
+		}
+	}
+	if len(record.Contexts) > 0 {
+		refs, err := json.Marshal(record.Contexts)
+		if err != nil {
+			return err
+		}
+		if err := put("contexts", rt.String(string(refs))); err != nil {
+			return err
+		}
+	}
+	if record.Context.Version > 0 {
+		if err := put("context", rt.String(fmt.Sprintf("%s@%d", record.Context.Identifier, record.Context.Version))); err != nil {
 			return err
 		}
 	}

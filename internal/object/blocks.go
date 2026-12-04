@@ -44,9 +44,9 @@ func checkBlock(value *Object, arity int) (blockClosure, error) {
 	return block, nil
 }
 
-// installBlocks registers value sends and Boolean conditionals without allocating a persistent class identity.
+// installBlocks registers value sends without allocating a persistent class identity.
 //
-// Implements: J-07@1/AC-02, J-07@1/AC-03, J-07@1/AC-05, J-07@1/AC-06.
+// Implements: J-07@1/AC-02, J-07@1/AC-05, J-07@1/AC-06.
 func (r *Runtime) installBlocks(root *Class) {
 	r.blockClass = &Class{runtime: r, name: "BlockClosure", superclass: root, methods: make(map[string]nativeMethod), sealed: true}
 	for arity, selector := range blockSelectors {
@@ -61,32 +61,15 @@ func (r *Runtime) installBlocks(root *Class) {
 			return block.body(a.Context(), a.args)
 		})
 	}
-	boolean := r.classes["Boolean"]
-	r.addNative(boolean, "ifTrue:", 1, func(a *Activation) (*Object, error) {
-		return r.conditional(a, a.receiver.payload.(bool))
-	})
-	r.addNative(boolean, "ifFalse:", 1, func(a *Activation) (*Object, error) {
-		return r.conditional(a, !a.receiver.payload.(bool))
-	})
-	r.addNative(boolean, "ifTrue:ifFalse:", 2, func(a *Activation) (*Object, error) {
-		return r.conditional(a, a.receiver.payload.(bool))
-	})
 }
 
-// conditional invokes the selected branch after validating zero-argument block operands.
+// ValidateBlock checks the ownership and arity of a native callback operand.
 //
-// Implements: J-07@1/AC-03.
-func (r *Runtime) conditional(a *Activation, first bool) (*Object, error) {
-	for _, branch := range a.args {
-		if _, err := checkBlock(branch, 0); err != nil {
-			return nil, err
-		}
+// Implements: J-07@1/AC-02, J-11@5/AC-17.
+func (r *Runtime) ValidateBlock(value *Object, arity int) error {
+	if err := r.checkObject(value); err != nil {
+		return err
 	}
-	if first {
-		return r.SendContext(a.Context(), a.args[0], "value")
-	}
-	if len(a.args) == 2 {
-		return r.SendContext(a.Context(), a.args[1], "value")
-	}
-	return r.Nil(), nil
+	_, err := checkBlock(value, arity)
+	return err
 }

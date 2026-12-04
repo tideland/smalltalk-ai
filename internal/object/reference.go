@@ -14,6 +14,8 @@ type MethodReference struct {
 
 // builtinReference supplies headers and concise contracts for registered runtime selectors.
 var builtinReference = map[string]MethodReference{
+	"fromJSON:":      {Protocol: "converting", Header: "fromJSON: aDocument", Description: "Populate mapped slots from a JSONDocument and return the receiver."},
+	"toJSON":         {Protocol: "converting", Header: "toJSON", Description: "Convert the mapped receiver to a JSONDocument."},
 	"yourself":       {Protocol: "accessing", Header: "yourself", Description: "Return the receiver."},
 	"=":              {Protocol: "comparing", Header: "= anObject", Description: "Compare primitive values by value and other objects by identity."},
 	"size":           {Protocol: "accessing", Header: "size", Description: "Return the number of elements or entries."},
@@ -64,7 +66,7 @@ var builtinReference = map[string]MethodReference{
 
 // BuiltinMethods returns detached descriptions for effective kernel methods and constructors.
 //
-// Implements: J-08@2/AC-05.
+// Implements: J-08@2/AC-05, J-11@1/AC-06.
 func (c *Class) BuiltinMethods() []MethodReference {
 	var refs []MethodReference
 	seen := map[string]bool{}

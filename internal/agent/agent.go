@@ -55,10 +55,12 @@ type Reference struct {
 // Definitions are provenance only. Project operations are allowed inside the
 // callback's exclusive ownership interval, including explicit saves if desired.
 //
-// Implements: J-04@1/AC-04, J-04@1/AC-05, J-04@1/AC-06.
+// Implements: J-04@1/AC-04, J-04@1/AC-05, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18.
 type Invocation struct {
 	Project      *project.Project
 	Agent, Query project.Revision
+	Context      project.Revision
+	Contexts     []project.Revision
 	Inputs       []*object.Object
 }
 
@@ -85,10 +87,12 @@ type Verifier func(context.Context, Invocation, *object.Object) (Verdict, error)
 // Submit copies its slices and references; callers must not mutate them during
 // Submit. Missing definitions and foreign objects fail before either adapter runs.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-06.
+// Implements: J-04@1/AC-01, J-04@1/AC-06, J-11@1/AC-02, J-11@6/AC-18.
 type Request struct {
 	Project      *project.Project
 	Agent, Query Reference
+	Context      Reference
+	Contexts     []Reference
 	Inputs       []*object.Object
 	Task         Task
 	Verify       Verifier
@@ -115,11 +119,12 @@ const (
 // VerificationCompleted means a verifier returned a verdict, including rejection;
 // only Succeeded means that verification passed without error or cancellation.
 //
-// Implements: J-04@1/AC-06, J-04@1/AC-07.
+// Implements: J-04@1/AC-06, J-04@1/AC-07, J-11@1/AC-03, J-11@6/AC-18.
 type Record struct {
 	ID                                 uint64
 	Scope                              string
-	Agent, Query                       Reference
+	Agent, Query, Context              Reference
+	Contexts                           []Reference
 	AgentRevision, QueryRevision       project.Revision
 	Inputs                             []object.ID
 	Result                             object.ID
@@ -236,7 +241,7 @@ func validReference(ref Reference) bool {
 // validation happens in a worker under exclusive ownership; missing revisions
 // and foreign/nil inputs produce failed records without invoking callbacks.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-02, J-04@1/AC-03, J-04@1/AC-06.
+// Implements: J-04@1/AC-01, J-04@1/AC-02, J-04@1/AC-03, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18.
 func (r *Runner) Submit(ctx context.Context, request Request) (*Run, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -261,9 +266,16 @@ func (r *Runner) Submit(ctx context.Context, request Request) (*Run, error) {
 	}
 	r.next++
 	request.Inputs = append([]*object.Object(nil), request.Inputs...)
+	request.Contexts = append([]Reference(nil), request.Contexts...)
+	if len(request.Contexts) == 0 && request.Context != (Reference{}) {
+		request.Contexts = []Reference{request.Context}
+	}
+	if len(request.Contexts) > 0 {
+		request.Context = request.Contexts[0]
+	}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	run := &Run{runner: r, domain: d, request: request, ctx: runCtx, cancel: cancel, done: make(chan struct{}),
-		record: Record{ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, State: Queued, SubmittedAt: time.Now()}}
+		record: Record{ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, Context: request.Context, Contexts: request.Contexts, State: Queued, SubmittedAt: time.Now()}}
 	r.queue = append(r.queue, run)
 	run.stop = context.AfterFunc(runCtx, func() { run.Cancel(context.Cause(runCtx)) })
 	r.changed.Broadcast()
@@ -309,11 +321,12 @@ func (run *Run) Cancel(cause error) {
 
 // Snapshot returns detached slices and value metadata safe for concurrent readers.
 //
-// Implements: J-04@1/AC-06.
+// Implements: J-04@1/AC-06, J-11@6/AC-18.
 func (run *Run) Snapshot() Record {
 	run.runner.mu.Lock()
 	defer run.runner.mu.Unlock()
 	record := run.record
+	record.Contexts = append([]Reference(nil), record.Contexts...)
 	record.Inputs = append([]object.ID(nil), record.Inputs...)
 	record.Verdict.Findings = append([]string(nil), record.Verdict.Findings...)
 	return record
@@ -377,7 +390,7 @@ func (r *Runner) work() {
 // execute validates borrowed state and invokes adapters, converting callback panics
 // to failures. Trusted callbacks must not call Goexit or Shutdown on their runner.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-03, J-04@1/AC-04, J-04@1/AC-06.
+// Implements: J-04@1/AC-01, J-04@1/AC-03, J-04@1/AC-04, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18.
 func (run *Run) execute() (err error) {
 	stage := ErrAgent
 	defer func() {
@@ -404,6 +417,18 @@ func (run *Run) execute() (err error) {
 	run.runner.mu.Lock()
 	run.record.QueryRevision = query
 	run.runner.mu.Unlock()
+	var selected project.Revision
+	contexts := make([]project.Revision, 0, len(run.request.Contexts))
+	for _, ref := range run.request.Contexts {
+		revision, ok := p.Revision("context", ref.Identifier, ref.Version)
+		if !ok {
+			return fmt.Errorf("%w: Context %s@%d", ErrRevision, ref.Identifier, ref.Version)
+		}
+		contexts = append(contexts, revision)
+	}
+	if len(contexts) > 0 {
+		selected = contexts[0]
+	}
 	ids := make([]object.ID, len(run.request.Inputs))
 	var inputErr error
 	for i, input := range run.request.Inputs {
@@ -422,7 +447,7 @@ func (run *Run) execute() (err error) {
 	if err := cancellation(run.ctx); err != nil {
 		return err
 	}
-	invocation := Invocation{Project: p, Agent: agent, Query: query, Inputs: append([]*object.Object(nil), run.request.Inputs...)}
+	invocation := Invocation{Project: p, Agent: agent, Query: query, Context: selected, Contexts: append([]project.Revision(nil), contexts...), Inputs: append([]*object.Object(nil), run.request.Inputs...)}
 	result, taskErr := run.request.Task(run.ctx, invocation)
 	if rt.Owns(result) {
 		run.runner.mu.Lock()
@@ -442,6 +467,7 @@ func (run *Run) execute() (err error) {
 	run.record.State = Verifying
 	run.runner.mu.Unlock()
 	stage = ErrVerifier
+	invocation.Contexts = append([]project.Revision(nil), contexts...)
 	invocation.Inputs = append([]*object.Object(nil), run.request.Inputs...)
 	verdict, verifyErr := run.request.Verify(run.ctx, invocation, result)
 	run.runner.mu.Lock()

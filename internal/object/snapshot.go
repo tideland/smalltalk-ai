@@ -368,7 +368,14 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08.
 func Restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error) {
-	r, roots, err := restore(s, registry)
+	return RestoreWithLibrary(s, registry, nil)
+}
+
+// RestoreWithLibrary installs trusted protocols before restoring native bindings.
+//
+// Implements: J-03@1/AC-04, J-11@5/AC-17.
+func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
+	r, roots, err := restore(s, registry, install)
 	if err != nil {
 		if !errors.Is(err, ErrDefinition) {
 			err = fmt.Errorf("%w: %w", ErrDefinition, err)
@@ -381,7 +388,7 @@ func Restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
 // Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04.
-func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error) {
+func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
 	if s.Version != 1 && s.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported snapshot version %d; supported versions are 1 and 2", s.Version)
 	}
@@ -389,6 +396,9 @@ func restore(s Snapshot, registry Bindings) (*Runtime, map[string]*Object, error
 		return nil, nil, fmt.Errorf("invalid project identity scope %q", s.Scope)
 	}
 	r := NewRuntime()
+	if install != nil {
+		install(r)
+	}
 	kernel := r.BuiltinClasses()
 	classes := make(map[ID]*Class)
 	used := make(map[ID]bool)

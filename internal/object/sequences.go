@@ -1,7 +1,6 @@
 package object
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -109,28 +108,10 @@ func (r *Runtime) Interval(start, stop, step int64) (*Object, error) {
 	return r.newObject(r.classes["Interval"], value), nil
 }
 
-// installSequenceProtocols installs common transformations and lazy interval operations.
+// installSequenceProtocols installs storage-backed lazy interval operations.
 //
 // Implements: J-08@1/AC-02.
 func (r *Runtime) installSequenceProtocols() {
-	collection := r.classes["Collection"]
-	r.addNative(collection, "collect:", 1, func(a *Activation) (*Object, error) {
-		return r.transformCollection(a, false)
-	})
-	r.addNative(collection, "select:", 1, func(a *Activation) (*Object, error) {
-		return r.transformCollection(a, true)
-	})
-	integer := r.classes["Integer"]
-	r.addNative(integer, "to:", 1, func(a *Activation) (*Object, error) {
-		return r.intervalFrom(a, 1)
-	})
-	r.addNative(integer, "to:by:", 2, func(a *Activation) (*Object, error) {
-		step, ok := a.args[1].Integer()
-		if !ok {
-			return nil, fmt.Errorf("%w: Interval step must be an Integer", ErrType)
-		}
-		return r.intervalFrom(a, step)
-	})
 	in := r.classes["Interval"]
 	r.addNative(in, "size", 0, func(a *Activation) (*Object, error) {
 		return r.Integer(a.receiver.payload.(interval).size), nil
@@ -147,18 +128,6 @@ func (r *Runtime) installSequenceProtocols() {
 		return r.Integer(value.start + (index-1)*value.step), nil
 	})
 	r.addNative(in, "do:", 1, r.intervalDo)
-}
-
-// intervalFrom constructs an interval from an Integer receiver and an Integer endpoint.
-//
-// Implements: J-08@1/AC-02.
-func (r *Runtime) intervalFrom(a *Activation, step int64) (*Object, error) {
-	start, _ := a.receiver.Integer()
-	stop, ok := a.args[0].Integer()
-	if !ok {
-		return nil, fmt.Errorf("%w: Interval endpoint must be an Integer", ErrType)
-	}
-	return r.Interval(start, stop, step)
 }
 
 // intervalDo generates each element and invokes the block with the caller's context.
@@ -180,41 +149,4 @@ func (r *Runtime) intervalDo(a *Activation) (*Object, error) {
 		}
 	}
 	return a.receiver, ctx.Err()
-}
-
-// transformCollection builds a sequence by mapping or filtering through the receiver's do: protocol.
-//
-// Implements: J-08@1/AC-02.
-func (r *Runtime) transformCollection(a *Activation, filter bool) (*Object, error) {
-	block := a.args[0]
-	if _, err := checkBlock(block, 1); err != nil {
-		return nil, err
-	}
-	result := r.OrderedCollection()
-	values := result.payload.(*orderedCollection)
-	visitor, err := r.NewBlock(1, func(ctx context.Context, args []*Object) (*Object, error) {
-		value, err := r.SendContext(ctx, block, "value:", args[0])
-		if err != nil {
-			return nil, err
-		}
-		if filter {
-			keep, ok := value.Boolean()
-			if !ok {
-				return nil, fmt.Errorf("%w: select: requires a Boolean block result", ErrType)
-			}
-			if !keep {
-				return r.Nil(), nil
-			}
-			value = args[0]
-		}
-		values.elements = append(values.elements, value)
-		return r.Nil(), nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := r.SendContext(a.Context(), a.receiver, "do:", visitor); err != nil {
-		return nil, err
-	}
-	return result, nil
 }

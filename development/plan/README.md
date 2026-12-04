@@ -15,7 +15,9 @@ evidence. Original input versions remain in their established directories.
 | [J-07](J-07.md) | Add Smalltalk block closures and collection iteration | Implemented and committed at `72de55b`; Go verification passed; browser check blocked |
 | [J-08](J-08.md) | Browse and extend the collection hierarchy | Implemented and committed at `72de55b`; Go verification passed; browser check blocked |
 | [J-09](J-09.md) | Run a model-backed ReviewNotes query and simplify Workbench navigation | Implemented and committed at `529f928`; credential-free checks passed; owner verified live OpenAI and 13 Chrome scenarios |
-| [J-10](J-10.md) | Navigate agents, queries, and executions in Project View | Implemented in the worktree; Go and asset checks passed; complete browser verification pending |
+| [J-10](J-10.md) | Navigate agents, queries, and executions in Project View | Committed at `8e30bb5`; Go and asset checks passed; complete browser verification pending |
+| [J-11](J-11.md) | Use project contexts and structured documents in model workflows | Implemented; Go and asset checks passed; browser verification pending |
+| [J-12](J-12.md) | UTF-8, streaming, and Workbench UI | Outline prepared; scope details pending |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 
 The six titles are recovered from the original roadmap summary retained in the

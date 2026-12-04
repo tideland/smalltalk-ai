@@ -76,33 +76,3 @@ func TestLegacyCollectionSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-// TestBuiltinMethodReference verifies that every advertised runtime method has usable reference text.
-//
-// Verifies: J-08@2/AC-05.
-func TestBuiltinMethodReference(t *testing.T) {
-	rt := NewRuntime()
-	for _, class := range rt.BuiltinClasses() {
-		methods := class.BuiltinMethods()
-		seen := map[string]bool{}
-		for _, method := range methods {
-			if method.Protocol == "" || method.Header == "" || method.Description == "" || method.Owner == "" || seen[method.Selector] {
-				t.Fatalf("invalid reference on %s: %+v", class.Name(), method)
-			}
-			seen[method.Selector] = true
-		}
-		if !seen["yourself"] {
-			t.Fatalf("missing Object protocol on %s", class.Name())
-		}
-		switch class.Name() {
-		case "Dictionary":
-			if !seen["keysAndValuesDo:"] || !seen["collect:"] {
-				t.Fatal("missing Dictionary protocol")
-			}
-		case "Array":
-			if !seen["new:"] || !seen["at:put:"] || seen["add:"] {
-				t.Fatal("incorrect Array protocol")
-			}
-		}
-	}
-}

@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -11,19 +13,22 @@ import (
 
 // Navigation lists the latest staged definitions and durable execution names.
 //
-// Implements: J-10@1/AC-01, J-10@1/AC-04.
+// Implements: J-10@1/AC-01, J-10@1/AC-04, J-11@1/AC-01, J-11@6/AC-19.
 type Navigation struct {
-	Agents, Queries []agent.Reference
-	Saved           []string
+	Agents, Queries, Contexts []agent.Reference
+	Saved, Documents          []string
+	Labels                    map[string]string
 }
 
 // SavedExecution describes an accepted result and its durable provenance.
 //
-// Implements: J-10@1/AC-04.
+// Implements: J-10@1/AC-04, J-11@1/AC-03, J-11@6/AC-18.
 type SavedExecution struct {
-	Name, Agent, Query, Provider, Model, Verdict string
-	RunID                                        int64
-	Outcome                                      *object.PreviewNode
+	Name, Agent, Query, Context, Provider, Model, Verdict string
+	Label                                                 string            `json:",omitempty"`
+	Contexts                                              []agent.Reference `json:",omitempty"`
+	RunID                                                 int64
+	Outcome                                               *object.PreviewNode
 }
 
 // ModelConfiguration identifies the supported provider and its configured model, if any.
@@ -46,14 +51,14 @@ func (s *Service) ModelConfiguration() ModelConfiguration {
 
 // Navigation returns detached metadata, using the catalog captured before a run while borrowed.
 //
-// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05.
+// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-01, J-11@6/AC-19.
 func (s *Service) Navigation() (Navigation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runner != nil {
 		return Navigation{
 			Agents: slices.Clone(s.borrowedCatalog.Agents), Queries: slices.Clone(s.borrowedCatalog.Queries),
-			Saved: slices.Clone(s.borrowedCatalog.Saved),
+			Labels: maps.Clone(s.borrowedCatalog.Labels), Saved: slices.Clone(s.borrowedCatalog.Saved), Documents: slices.Clone(s.borrowedCatalog.Documents), Contexts: slices.Clone(s.borrowedCatalog.Contexts),
 		}, nil
 	}
 	if err := s.access(); err != nil {
@@ -64,23 +69,44 @@ func (s *Service) Navigation() (Navigation, error) {
 
 // navigation reads the project catalog while the service lock and ownership are held.
 //
-// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05.
+// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-01, J-11@6/AC-19.
 func (s *Service) navigation() Navigation {
 	var catalog Navigation
 	revisions := s.project.Revisions()
 	for i, revision := range revisions {
-		if i+1 < len(revisions) && revisions[i+1].Kind == revision.Kind &&
+		if revision.Kind != "context" && i+1 < len(revisions) && revisions[i+1].Kind == revision.Kind &&
 			revisions[i+1].Identifier == revision.Identifier {
 			continue // Revisions are sorted by kind, identifier, and increasing version.
 		}
 		ref := agent.Reference{Identifier: revision.Identifier, Version: revision.Version}
 		switch revision.Kind {
+		case "context":
+			catalog.Contexts = append(catalog.Contexts, ref)
 		case "agent":
 			catalog.Agents = append(catalog.Agents, ref)
 		case "query":
 			if revision.Text != deletedClassRevision {
 				catalog.Queries = append(catalog.Queries, ref)
 			}
+		}
+	}
+	for _, root := range s.project.RootNames() {
+		if strings.HasPrefix(root, "__") {
+			continue
+		}
+		if provenance, ok := s.project.Root(executionRootPrefix + root); ok {
+			if label := s.project.Runtime().DictionaryStringEntry(provenance, "label"); label != nil {
+				if text, ok := label.Text(); ok && text != "" {
+					if catalog.Labels == nil {
+						catalog.Labels = make(map[string]string)
+					}
+					catalog.Labels[root] = text
+				}
+			}
+		}
+		value, _ := s.project.Root(root)
+		if content, ok := value.Text(); ok && json.Valid([]byte(content)) {
+			catalog.Documents = append(catalog.Documents, root)
 		}
 	}
 	for _, saved := range s.savedExecutions {
@@ -101,6 +127,7 @@ func (s *Service) SavedExecution(name string) (SavedExecution, error) {
 	for _, saved := range s.savedExecutions {
 		if saved.Name == name {
 			saved.Outcome = clonePreview(saved.Outcome)
+			saved.Contexts = slices.Clone(saved.Contexts)
 			return saved, nil
 		}
 	}
@@ -113,7 +140,7 @@ const acceptedResultSchema = "smalltalk-ai/accepted-result/v1"
 // captureSavedExecutions copies accepted outcomes at open or after a successful save.
 // The service lock and project ownership are required.
 //
-// Implements: J-10@1/AC-04, J-10@1/AC-05.
+// Implements: J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-03, J-11@6/AC-18.
 func (s *Service) captureSavedExecutions() {
 	s.savedExecutions = nil
 	rt := s.project.Runtime()
@@ -149,9 +176,13 @@ func (s *Service) captureSavedExecutions() {
 			continue
 		}
 		outcome, _ := rt.Preview(result, 200, 8, 4096)
+		var contexts []agent.Reference
+		if data := readText("contexts"); data != "" {
+			_ = json.Unmarshal([]byte(data), &contexts)
+		}
 		s.savedExecutions = append(s.savedExecutions, SavedExecution{
-			Name: name, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
-			Provider: readText("provider"), Model: readText("model"), Outcome: outcome,
+			Name: name, Label: readText("label"), Contexts: contexts, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
+			Context: readText("context"), Provider: readText("provider"), Model: readText("model"), Outcome: outcome,
 		})
 	}
 }

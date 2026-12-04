@@ -197,16 +197,75 @@ Choose **Settings → Run Status → Run with OpenAI…** or **Run staged worksp
 and confirm that the explicit prompt will go to OpenAI. Stage any edits first.
 The run uses the exact staged query and agent revisions. **Cancel run** stops an
 active run. On success, check the text in **Inspector** and the verdict in
-**Evaluations**. In **Run Status**, click **Finish run**, enter a **Saved result
-name**, and click **Accept verified result**. Use **Project → Save Project** to
+**Evaluations**. In **Run Status**, click **Finish run**, click **Accept verified result**. You can enter an optional **Result label** first. Use **Project → Save Project** to
 make the accepted result and provenance durable.
 
 After reopening, select the saved result in the Project view’s **Executions** list to see its outcome, exact agent and query references, provider,
-and requested model in **Evaluations**. You can also enter its name in
-**Run Status** and choose **Inspect accepted result** or **Inspect result
-provenance**.
+and requested model in **Evaluations**. For a result you just accepted, **Run Status** also offers **Inspect accepted result** and **Inspect result provenance**.
 
 The model execution has a 45-second deadline and allows one nonstreaming
 request per run. It accepts a nonblank String prompt up to 16 KiB, requests up
 to 1,024 output tokens with provider response storage disabled, and bounds the
 response body to 256 KiB and returned text to 32 KiB.
+
+## Review a Markdown document with a versioned Context
+
+In **Settings → Demo**, choose **Create Markdown review example**. In an
+existing demo project, this stages the updated reviewer and document queries.
+Model runs use the configured provider.
+
+1. With `markdown-preprocessor` loaded, open **Settings → Run Status**.
+   Under **Run Contexts**, click **Add** and choose **MarkdownStructure (latest)**. Run with
+   OpenAI. Finish the run and accept the result. The IDE generates a label
+   from the query and run information when you leave the label blank.
+2. Load `markdown-reviewer` in **Project View**. Select the preprocessing
+   result under **Document for this run**. Under **Run Contexts**, click **Add**
+   and choose **EditorialPolicy (latest)**.
+   To include another Context, such as a terminology guide you staged in
+   **Project View → Contexts**, click **Add** and select its revision. To remove an entry from the run,
+   select it in the list and click **Delete**.
+   `Model completeWithContext:` includes the selected revisions in row order.
+3. Run the reviewer, finish the run, and accept the result. Edit and stage a
+   new editorial policy revision, then review the same document with that
+   revision and the same terminology guide. Evaluations shows the ordered
+   revision references. **Save Project** keeps accepted results and provenance.
+
+The reviewer reads the selected JSON via `QueryInput documentJSON`. To verify
+the JSON locally, load `markdown-document`, select the same document under
+**Document for this run**, and run staged source to regenerate the table of
+contents.
+
+### Follow or cancel a run
+
+**Settings → Run Status** shows the submitted query revision, model, and phase.
+Queued means the local worker has yet to start the query. **Cancel run** stops
+the current execution and restores access to the open project when the run
+ends. For a successful run, use **Finish run**, then **Accept verified result**
+and **Save Project** to keep the result.
+
+To write activity logs, start the IDE with `--log-file PATH`. Use a second
+terminal to follow the file while the IDE is running.
+
+```sh
+go run ./cmd/ide --web --projects /path/to/projects --log-file /tmp/smalltalk-ai.log
+tail -f /tmp/smalltalk-ai.log
+```
+
+## Use files in a project
+
+Open **Settings → Data Sources**, enter the absolute path of an existing
+directory, and choose **Stage data directory**. Use **Save Project** to
+remember the setting. The directory can be a dedicated subdirectory beside
+the project's database file. Clearing the setting disables the file service.
+
+Source uses paths relative to that directory.
+
+```smalltalk
+FileSystem readText: 'notes.md'.
+FileSystem writeText: 'review.md' contents: 'Review complete.'
+```
+
+A successful run can propose one write. Choose **Finish run**, then **Apply
+proposed file write…** in Run Status. The confirmation shows the destination
+and whether the action creates or replaces the file. Starting another run or
+closing the project discards a pending proposal.

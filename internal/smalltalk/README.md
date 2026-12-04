@@ -189,3 +189,53 @@ a newline to the Transcript tab and returns the String. For example, use
 `Transcript show: 'Risks found: ' , (risks size asString).` before returning
 the result for Inspector. Output is bounded per run and cleared on the next
 run or when the project closes.
+
+## Run inputs and JSON object mapping
+
+`QueryInput documentJSON` returns the JSON text selected as the document for
+this run, or nil. `Model completeWithContext: aPrompt` adds a labeled section
+for each selected Context revision in selection order. The combined prompt
+uses the existing byte limit. `Model complete:` sends the supplied prompt
+as-is. Existing source can still use `RunInput document` and
+`RunInput contextText`, which returns the first selected Context's text or nil.
+
+A class can declare an instance method named `jsonFieldMap` that returns a
+Dictionary. Keys are JSON field names. Each value is a String containing
+four space-separated parts in this order.
+
+| Part | Example |
+| --- | --- |
+| Slot declared by the mapping class | `sections` |
+| Expected type | `String`, `Integer`, `Boolean`, a mapped class name, or `[]` followed by an element type |
+| Presence rule | `required` or `optional` |
+| Null rule | `nullable` or `nonNull` |
+
+For example, the Markdown document uses `'sections []MarkdownSection required nonNull'`.
+Declare maps independently of instance state. Each class contributes its own
+fields, and a subclass declaration with the same JSON key overrides the
+inherited entry. From Smalltalk source, use
+`MarkdownDocument new fromJSON: (JSON decode: jsonText)` to hydrate an object
+and `document toJSON asJSONString` to serialize it.
+
+A missing optional key leaves its slot as it was. A nullable key accepts JSON
+null as nil. Type and presence errors identify the JSON path before hydration
+commits. Serialization emits shared references by value and rejects cycles.
+Source definitions can name other staged classes in their optional `imports`
+array. Runs load those definitions before evaluating source and identify
+the loaded revisions in the execution trace.
+
+## FileSystem
+
+`FileSystem` is a host service under the abstract `DataSource` class. Its
+class-side messages are available to source runs with a configured project
+data directory.
+
+- `FileSystem readText: aRelativePath` reads a regular UTF-8 file and answers
+  its text. Paths use forward slashes and are relative to the data directory.
+- `FileSystem writeText: aRelativePath contents: aString` proposes a write and
+  answers the String. The verified run must finish before the user can apply
+  the proposal. Each run can propose one write.
+
+Both operations have a 256 KiB UTF-8 text limit. A write requires an existing
+parent directory. The file service rejects paths outside the data root and
+final symbolic links.

@@ -4,6 +4,24 @@
 
 ### Added
 
+- Select multiple Contexts in run order and pin each revision individually.
+- Reuse accepted JSON results through `QueryInput documentJSON`. Result labels
+  are optional and accepted executions receive generated identifiers.
+
+- Use `Model completeWithContext:` to include the selected Context in a model
+  request. The Class Browser lists the available `RunInput` messages.
+
+- Configure a project data directory and use the FileSystem source service
+  to read UTF-8 files or propose writes for approval. FileSystem appears under
+  DataSource in the Class Browser.
+
+- Edit, stage, save, and pin Context revisions in the Workbench. Runs record
+  the selected revision and Smalltalk source explicitly chooses what to include
+  in model prompts.
+- Map nested JSON documents to Smalltalk objects with `fromJSON:` and
+  `toJSON`. The Markdown demo uses a fixed document and supports successive
+  reviews with revised editorial policies.
+
 - Navigate and iterate a read-only JSON document by path, select
   subdocuments, serialize JSON values, and encode Smalltalk collections with
   `JSON encode:`.
@@ -51,6 +69,9 @@
 
 ### Changed
 
+- Show the read-only Model and JSON service entries under Object in the Class
+  Browser.
+
 - `JSON decode:` now returns a JSONDocument. Send `asObject` to obtain the
   whole document as ordinary Smalltalk objects.
 
@@ -70,6 +91,13 @@
 - The bundled example now loads ReviewNotes from the getting-started guide.
 
 ### Fixed
+
+- Show selected run Contexts in an ordered list and allow removal of any entry.
+
+- Increase the Context editor text size and line spacing.
+
+- Show the active query revision, model, and execution phase in Run Status.
+  Clarify cancellation and return to the open project without reopening it.
 
 - Project View shows the project name above independently scrollable Queries,
   Agents, and Executions lists styled like the Class Browser. Long class names

@@ -10,6 +10,9 @@ const token = location.hash.slice(1);
 const message = document.querySelector('#message');
 const layoutKey = 'smalltalk-ai.layout.v1';
 let state = {}, editor, workspaceEditor, projectContent, activityContent, inspectorContent, protocolContent, methodsContent, suppress = false, latestRun;
+let selectedContexts = [];
+let activeRunContext;
+let contextDraft, cancellingRun, pendingFileWrite, lastAcceptedResult;
 let catalog = {}, modelConfiguration, inspectedExecution, inspectedAgent, latestOutcome;
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, observedPreview;
 let transcriptContent, transcriptText = "";
@@ -54,11 +57,11 @@ function ask({title, text = '', inputs = [], confirmLabel}) {
   const field = document.createElement('label');
   const input = document.createElement(options ? 'select' : 'input');
   if (options) {
-   for (const {Class, CanSubclass} of options) {
+   for (const choice of options) {
     const option = document.createElement('option');
-    option.value = Class;
-    option.textContent = CanSubclass ? Class : Class + ' (sealed)';
-    option.disabled = !CanSubclass;
+    option.value = choice.value ?? choice.Class;
+    option.textContent = choice.label ?? (choice.CanSubclass ? choice.Class : choice.Class + ' (sealed)');
+    option.disabled = choice.disabled ?? (choice.CanSubclass === false);
     input.append(option);
    }
   }
@@ -482,12 +485,16 @@ function renderProjectTree() {
  const agents = (catalog.Agents ?? []).map(ref => projectLeaf(['agent',ref.Identifier], ref.Identifier,
   inspectedAgent?.Identifier === ref.Identifier && inspectedAgent?.Version === ref.Version,
   () => inspectAgent(ref)));
- const executions = (catalog.Saved ?? []).map(name => projectLeaf(['saved',name], `Saved · ${name}`,
+ const latestContexts = new Map((catalog.Contexts ?? []).map(ref=>[ref.Identifier,ref]));
+ const contexts = [...latestContexts.values()].map(ref=>projectLeaf(['context',ref.Identifier],ref.Identifier,
+  contextDraft?.Identifier === ref.Identifier,()=>openContext(ref)));
+ contexts.push(projectLeaf(['context-new'],'New Context…',false,()=>openContext()));
+ const executions = (catalog.Saved ?? []).map(name => projectLeaf(['saved',name], `Saved · ${Object.hasOwn(catalog.Labels ?? {},name) ? catalog.Labels[name] : name}`,
   inspectedExecution?.Name === name, () => inspectSavedExecution(name)));
  if (latestRun) executions.unshift(projectLeaf(['current'], `Run ${latestRun.ID} (${latestRun.State})`, inspectedExecution?.current,
   () => showExecution({current:true})));
  if (state.ID) {
-  tree.replaceChildren(projectList('Queries',queries),projectList('Agents',agents),projectList('Executions',executions));
+  tree.replaceChildren(projectList('Queries',queries),projectList('Agents',agents),projectList('Contexts',contexts),projectList('Executions',executions));
  } else {
   tree.textContent = 'No project open';
  }
@@ -510,6 +517,28 @@ async function inspectSavedExecution(Name) {
  if (ProjectID === state.ID) showExecution(saved);
 }
 
+function contextChanged() {
+ return Boolean(contextDraft && (contextDraft.Text !== projectContent.querySelector('#context-text').value ||
+  contextDraft.Identifier !== projectContent.querySelector('#context-name').value.trim()));
+}
+
+async function openContext(ref) {
+ if (state.Borrowed) throw Error('Finish the current run before editing Contexts.');
+ if (contextChanged() &&
+     !await ask({title:'Discard the Context draft?',confirmLabel:'Discard Draft'})) return;
+ contextDraft = ref ? await api('read',{Revision:{Kind:'context',...ref}})
+  : {Kind:'context',Identifier:'',Version:0,Text:''};
+ projectContent.querySelector('#context-name').value = contextDraft.Identifier;
+ projectContent.querySelector('#context-name').readOnly = Boolean(ref);
+ projectContent.querySelector('#context-text').value = contextDraft.Text;
+ const history = projectContent.querySelector('#context-history');
+ history.replaceChildren(...(catalog.Contexts ?? []).filter(item=>item.Identifier === contextDraft.Identifier)
+  .map(item=>new Option('Revision '+item.Version,item.Version)));
+ history.value = String(contextDraft.Version);
+ history.hidden = !ref;
+ showProjectView('context');
+}
+
 function showExecution(execution) {
  inspectedExecution = execution;
  renderEvaluation();
@@ -524,7 +553,7 @@ function renderEvaluation() {
   : latestRun && (latestOutcome ? {...latestRun, Outcome:latestOutcome} : latestRun);
  const heading = activityContent.querySelector('h2');
  const output = activityContent.querySelector('#run');
- const title = saved ? `Saved execution · ${saved}` : 'Current execution';
+ const title = saved ? `Saved execution · ${inspectedExecution.Label || saved}` : 'Current execution';
  const text = details ? JSON.stringify(details,null,2) : 'No source execution yet.';
  if (heading.textContent !== title) heading.textContent = title;
  if (output.textContent !== text) output.textContent = text;
@@ -641,6 +670,7 @@ async function refresh() {
    if (state.ID === next.ID) {
     catalog = nextCatalog;
     renderProjectTree();
+    renderRunStatus();
    }
    if (!next.Borrowed) {
     const nextClasses = await api('classes',identity);
@@ -665,10 +695,18 @@ function renderState(next, recover = true) {
   branchExpansion.clear();
   classes = [];
   catalog = {};
+  contextDraft = cancellingRun = pendingFileWrite = lastAcceptedResult = undefined;
+  selectedContexts = [];
+  activeRunContext = undefined;
+  projectContent.querySelector("#run-document").value = "";
+  if (projectView === "context") showProjectView("tree");
   renderTranscript("");
   latestRun = latestOutcome = inspectedExecution = inspectedAgent = selectedBuiltin = undefined;
   renderEvaluation();
   renderInspector();
+ }
+ if (state.DataDirectory !== next.DataDirectory || state.ID !== next.ID) {
+  projectContent.querySelector('#data-directory').value = next.DataDirectory ?? '';
  }
  state = next;
  renderProjectTitle();
@@ -728,6 +766,7 @@ async function closeProject(destination) {
  if (current.ID !== state.ID || (documentProject && documentProject !== current.ID)) {
   throw Error('The active project changed in another tab. Refresh and try again.');
  }
+ if (contextChanged() && !await ask({title:'Discard the unstaged Context draft?',confirmLabel:'Discard Draft'})) return false;
  const hasDraft = dirty() || workspaceChanged();
  const choice = current.Borrowed || current.Dirty || hasDraft
   ? await confirmProjectExit(destination,current,hasDraft) : 'continue';
@@ -754,7 +793,7 @@ async function closeProject(destination) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', files:'Project Files', demo:'Demo', run:'Run Status', model:'Provider and Model'};
+const projectViewTitles = {tree:'Project', files:'Project Files', demo:'Demo', run:'Run Status', model:'Provider and Model', context:'Context Editor', data:'Data Sources'};
 let projectView = 'tree';
 
 function renderProjectTitle() {
@@ -774,33 +813,120 @@ function showProjectView(view) {
 }
 
 function isModelExample() {
- return ['review-notes-model','review-notes-model-risks','review-notes-model-follow-ups'].includes(fields.identifier?.value);
+ return ['review-notes-model','review-notes-model-risks','review-notes-model-follow-ups','markdown-preprocessor','markdown-reviewer'].includes(fields.identifier?.value);
 }
 
 function renderRunStatus() {
  if (!projectContent) return;
- const active = ['queued','running','verifying'].includes(latestRun?.State);
- const run = latestRun ? `Run ${latestRun.ID} (${latestRun.State})` : 'No run yet.';
- const execution = latestRun?.Agent?.Identifier === 'openai-smalltalk' ? ' · OpenAI' : '';
- projectContent.querySelector('#run-state').textContent = run + execution;
+ const current = latestRun;
+ const active = ['queued','running','verifying'].includes(current?.State);
+ const stopping = active && Boolean(cancellingRun) && cancellingRun === current.SubmittedAt;
+ const reference = ref => ref?.Identifier ? `${ref.Identifier}@${ref.Version}` : '';
+ const run = current ? `Run ${current.ID} (${stopping ? 'cancelling' : current.State})` : 'No run yet.';
+ const execution = current?.Model || (current?.Agent?.Identifier === 'openai-smalltalk' ? 'OpenAI' : current?.Agent ? 'Local' : '');
+ projectContent.querySelector('#run-state').textContent = current
+  ? [run, reference(current.Query), execution].filter(Boolean).join(' · ')
+  : run;
+ const stillOpen = state.ID ? 'The project is open.' : 'Open or create a project to run a query.';
+ const guidance = {
+  queued:'Waiting for the local worker to start the query. No model request has been sent.',
+  running:'The query is executing. A model query can wait for its provider response.',
+  verifying:'Checking the result.',
+  succeeded:state.Borrowed ? 'Finish the run to unlock the project, then accept the verified result.'
+   : 'Accept the verified result, then save the project to keep it.',
+  cancelled:state.Borrowed ? 'Cancellation is complete. Returning access to the project…' : `Run cancelled. ${stillOpen}`,
+  failed:state.Borrowed ? 'Run failed. Returning access to the project…' : `Run failed. ${stillOpen} See Evaluations for details.`
+ };
+ projectContent.querySelector('#run-guidance').textContent = stopping
+  ? 'Waiting for the current operation to stop. The project stays open.'
+  : guidance[current?.State] ?? stillOpen;
+ const selected = projectContent.querySelector('#run-query');
+ selected.textContent = documentProject === state.ID && fields.identifier?.value
+  ? `Selected query: ${fields.identifier.value}@${fields.version.value}`
+  : 'Select a staged query in Project View.';
  const available = !!state.ID && !state.Borrowed;
- for (const id of ['example','model-example','run-source','run-model','inspect-result','inspect-provenance']) {
+ projectContent.querySelector('#context-stage').disabled = !available;
+ projectContent.querySelector('#set-data-directory').disabled = !available;
+ const writeButton = projectContent.querySelector('#apply-file-write');
+ writeButton.hidden = !available || !pendingFileWrite || current?.State !== 'succeeded';
+ projectContent.querySelector('#file-write-path').textContent = writeButton.hidden ? '' : pendingFileWrite.Path;
+
+ const contexts = catalog.Contexts ?? [];
+ const selectedNames = new Set(selectedContexts.map(value=>JSON.parse(value)[0]));
+ const list = projectContent.querySelector('#selected-run-contexts');
+ const rows = selectedContexts.map(value=>{
+  const [name,pinned] = JSON.parse(value);
+  const versions = contexts.filter(ref=>ref.Identifier===name);
+  if (pinned && versions.some(ref=>ref.Version===pinned)) return `${name} @ ${pinned}`;
+  if (!pinned && versions.length) return `${name} (latest · revision ${versions.at(-1).Version})`;
+  return `${name} (unavailable)`;
+ });
+ const listSignature = JSON.stringify([selectedContexts,rows,activeRunContext,available]);
+ if (list.dataset.rows !== listSignature) {
+  list.dataset.rows = listSignature;
+  list.replaceChildren(...rows.map((label,index)=>{
+   const value = selectedContexts[index];
+   const row = document.createElement('li');
+   const button = navigationButton(label,value === activeRunContext,()=>{
+    activeRunContext = value;
+    renderRunStatus();
+    list.querySelector('[aria-pressed="true"]')?.focus();
+   });
+   button.disabled = !available;
+   row.append(button);
+   return row;
+  }));
+ }
+ list.hidden = rows.length === 0;
+ projectContent.querySelector('#no-run-contexts').hidden = rows.length !== 0;
+ const picker = projectContent.querySelector('#run-document');
+ const options = [new Option('None',''),...(catalog.Documents ?? []).map(name=>new Option(Object.hasOwn(catalog.Labels ?? {},name) ? catalog.Labels[name] : name,name))];
+ const signature = JSON.stringify(options.map(option=>[option.value,option.textContent]));
+ if (picker.dataset.options !== signature) {
+  const selected = picker.value;
+  picker.dataset.options = signature;
+  picker.replaceChildren(...options);
+  if (selected && !options.some(option=>option.value===selected)) picker.append(new Option('Unavailable selection',selected));
+  picker.value = selected;
+ }
+ picker.disabled = !available;
+ projectContent.querySelector('#add-run-context').disabled = !available || !contexts.some(ref=>!selectedNames.has(ref.Identifier));
+ projectContent.querySelector('#delete-run-context').disabled = !available || !activeRunContext;
+ for (const id of ['example','model-example','markdown-example','run-source','run-model','inspect-result','inspect-provenance']) {
   projectContent.querySelector('#'+id).disabled = !available;
  }
  projectContent.querySelector('#run-source').hidden = isModelExample();
- projectContent.querySelector('#cancel').disabled = !state.Borrowed || !active;
+ projectContent.querySelector('#cancel').disabled = !active || stopping;
  projectContent.querySelector('#release').disabled = !state.Borrowed || active;
  projectContent.querySelector('#accept-result').disabled = !available || latestRun?.State !== 'succeeded';
 }
 
 async function runSource(useModel) {
- if (!state.ID || documentProject !== state.ID || state.Borrowed) throw Error('Open an available project first.');
+ if (!state.ID) throw Error('Open or create a project first.');
+ if (state.Borrowed || ['queued','running','verifying'].includes(latestRun?.State)) {
+  selectProjectView('run');
+  throw Error('A run holds the open project. Cancel an active run or finish a completed run in Run Status.');
+ }
+ if (documentProject !== state.ID) {
+  selectProjectView('tree');
+  throw Error('The project is open. Select a staged query in Project View first.');
+ }
  if (dirty() || workspaceChanged()) throw Error('Stage class changes and the workspace expression before Run.');
  const ProjectID = state.ID;
  const Query = {Identifier:fields.identifier.value,Version:Number(fields.version.value)};
+ const InputRoot = projectContent.querySelector('#run-document').value;
+ const Contexts = [];
+ for (const selection of selectedContexts) {
+  const [Identifier,pinned] = JSON.parse(selection);
+  const versions = (catalog.Contexts ?? []).filter(ref=>ref.Identifier===Identifier);
+  const Version = pinned || versions.at(-1)?.Version;
+  if (!versions.some(ref=>ref.Version===Version)) throw Error('A selected Context revision is unavailable.');
+  if (Contexts.some(ref=>ref.Identifier===Identifier)) throw Error('Select each Context only once.');
+  Contexts.push({Identifier,Version});
+ }
  if (useModel && !await ask({
   title:'Run with OpenAI?',
-  text:'The prompt passed to Model complete: will be sent to OpenAI.',
+  text:`The prompt from ${Query.Identifier}@${Query.Version} will be sent to OpenAI if the query calls Model.` + (Contexts.length ? ` Contexts: ${Contexts.map(ref=>`${ref.Identifier}@${ref.Version}`).join(', ')}.` : ''),
   confirmLabel:'Run with OpenAI'
  })) return;
  const agent = useModel
@@ -808,10 +934,13 @@ async function runSource(useModel) {
   : {Identifier:'local-smalltalk',Version:1,Text:'smalltalk/local-executor/v1'};
  selectProjectView('run');
  await api('stage',{ProjectID,Revision:{Kind:'agent',...agent}});
- const value = await api('run',{ProjectID,Agent:{Identifier:agent.Identifier,Version:agent.Version},Query});
- latestRun = {...value, Agent:agent, Query};
- latestOutcome = undefined;
- renderEvaluation();
+ const value = await api('run',{ProjectID,Agent:{Identifier:agent.Identifier,Version:agent.Version},Query,Contexts,InputRoot});
+ if (latestRun?.SubmittedAt !== value.SubmittedAt) {
+  latestRun = {...value, Agent:agent, Query};
+  latestOutcome = undefined;
+ }
+ renderRunStatus();
+ showExecution({current:true});
  report(`Run ${value.ID} submitted using exact staged revisions.`);
 }
 
@@ -826,22 +955,44 @@ function projectPanel() {
   <button id="refresh">Refresh files</button>
   <button id="open">Open Project</button>
  </section>
+ <section class="project-settings" data-project-view="context" hidden>
+  <label>Name <input id="context-name"></label>
+  <label>Revisions <select id="context-history"></select></label>
+  <label>Context text <textarea id="context-text" rows="12"></textarea></label>
+  <button id="context-stage">Stage Context revision</button>
+  <button id="context-back">Back to Project</button>
+ </section>
  <section class="project-settings" data-project-view="demo" hidden>
   <button id="example">Create ReviewNotes example</button>
   <button id="model-example">Create OpenAI ReviewNotes example</button>
+  <button id="markdown-example">Create Markdown review example</button>
  </section>
  <section class="project-settings" data-project-view="model" hidden>
   <label>Providers <select id="model-providers" size="4"></select></label>
   <label>Models <select id="provider-models" size="4"></select></label>
   <p id="model-configuration" role="status"></p>
  </section>
+ <section class="project-settings" data-project-view="data" hidden>
+  <label>FileSystem directory <input id="data-directory" placeholder="/path/to/data"></label>
+  <button id="set-data-directory">Stage data directory</button>
+ </section>
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
+  <p id="run-guidance"></p>
+  <p id="run-query"></p>
+  <p id="file-write-path"></p>
+  <button id="apply-file-write" hidden>Apply proposed file write…</button>
+  <section class="run-contexts">
+   <div class="list-heading"><h2>Run Contexts</h2><button id="add-run-context">Add</button><button id="delete-run-context" aria-label="Delete selected Context from run">Delete</button></div>
+   <ul id="selected-run-contexts" class="navigation-list" aria-label="Selected Contexts" hidden></ul>
+   <p id="no-run-contexts">No Contexts selected.</p>
+  </section>
+  <label>Document for this run <select id="run-document"></select></label>
   <button id="run-source">Run staged source</button>
   <button id="run-model">Run with OpenAI…</button>
   <button id="cancel">Cancel run</button>
   <button id="release">Finish run</button>
-  <label>Saved result name <input id="result-root" value="reviewResult"></label>
+  <label>Result label (optional) <input id="result-root"></label>
   <button id="accept-result">Accept verified result</button>
   <button id="inspect-result">Inspect accepted result</button>
   <button id="inspect-provenance">Inspect result provenance</button>
@@ -861,7 +1012,8 @@ function projectPanel() {
   if (command==='create' && names.includes(Name)) throw Error(`${Name} already exists. Select it and choose Open.`);
   if (command==='open' && !names.includes(Name)) throw Error(`${Name} is no longer available. Refresh files and try again.`);
   if (command==='open' && state.Path?.split(/[\\/]/).pop()===Name) {
-   report(`${Name} is already open.`);
+   selectProjectView(state.Borrowed ? 'run' : 'tree');
+   report(`${Name} is open. ${state.Borrowed ? 'Check Run Status for the current execution.' : 'Select a staged query in Project View.'}`);
    return;
   }
   const switching = Boolean(state.ID);
@@ -876,8 +1028,32 @@ function projectPanel() {
    throw error;
   }
  });
- on('cancel',async()=>{await api('cancel');report('Stop requested. Editing becomes available when the run stops.');});
- on('release',async()=>{await api('release');report('Run finished. You can now work with the project.');});
+ on('set-data-directory',async()=>{
+  const Name = projectContent.querySelector('#data-directory').value.trim();
+  await api('set-data-directory',{Name});
+  report(Name ? 'Data directory staged. Save Project to keep it.' : 'FileSystem access disabled. Save Project to keep the change.');
+ });
+ on('apply-file-write',async()=>{
+  const write = pendingFileWrite;
+  if (!write) throw Error('There is no verified file write to apply.');
+  if (!await ask({
+   title:write.Replace ? `Replace ${write.Path}?` : `Create ${write.Path}?`,
+   text:'The destination is relative to the project’s FileSystem directory.',
+   confirmLabel:write.Replace ? 'Replace File' : 'Create File'
+  })) return;
+  await api('apply-file-write',{Name:write.ID,Replace:write.Replace});
+  pendingFileWrite = undefined;
+  renderRunStatus();
+  report(`Wrote ${write.Path}.`);
+ });
+ on('cancel',async()=>{
+  const current = latestRun;
+  await api('cancel');
+  cancellingRun = current?.SubmittedAt;
+  renderRunStatus();
+  report('Cancellation requested. The project stays open.');
+ });
+ on('release',async()=>{await api('release');report('Project access restored. You can accept the verified result or run another query.');});
  for (const [id,command] of [['example','create-example'],['model-example','create-model-example']]) {
   on(id,async()=>{
    if (!await protect('Create example?')) return;
@@ -889,12 +1065,80 @@ function projectPanel() {
     : 'Local ReviewNotes and its agent were staged. Save explicitly for durability.');
   });
  }
+ projectContent.querySelector('#context-history').onchange = event=>action(async()=>{
+  const history = event.target;
+  await openContext({Identifier:contextDraft.Identifier,Version:Number(history.value)});
+  history.value = String(contextDraft.Version);
+ });
+ on('context-back',()=>showProjectView('tree'));
+ on('context-stage',async()=>{
+  if (!contextDraft) throw Error('Open a Context first.');
+  const Identifier = projectContent.querySelector('#context-name').value.trim();
+  if (!Identifier) throw Error('Enter a Context name.');
+  const Text = projectContent.querySelector('#context-text').value;
+  const versions = (catalog.Contexts ?? []).filter(ref=>ref.Identifier===Identifier);
+  if (!contextDraft.Identifier && versions.length) throw Error('A Context with this name already exists.');
+  const Version = (versions.at(-1)?.Version ?? 0)+1;
+  const Revision = {Kind:'context',Identifier,Version,Text};
+  await api('stage',{Revision});
+  contextDraft = Revision;
+  projectContent.querySelector('#context-name').readOnly = true;
+  const history = projectContent.querySelector('#context-history');
+  history.append(new Option('Revision '+Version,Version));
+  history.value = String(Version);
+  history.hidden = false;
+  report(`Staged ${Identifier}@${Version}. Save the project to keep this revision.`);
+ });
+ on('markdown-example',async()=>{
+  if (!await protect('Create Markdown example?')) return;
+  const value = await api('create-markdown-example');
+  setBuffer(value.query);
+  documentProject = state.ID;
+  report('Staged Markdown queries and Contexts. Select MarkdownStructure before preprocessing.');
+ });
+ on('add-run-context',async()=>{
+  const selectedNames = new Set(selectedContexts.map(value=>JSON.parse(value)[0]));
+  const available = (catalog.Contexts ?? []).filter(ref=>!selectedNames.has(ref.Identifier));
+  const options = [];
+  for (const [name,latest] of new Map(available.map(ref=>[ref.Identifier,ref.Version]))) {
+   options.push({value:JSON.stringify([name,0]),label:`${name} (latest · revision ${latest})`});
+   for (const ref of available.filter(ref=>ref.Identifier===name)) {
+    options.push({value:JSON.stringify([name,ref.Version]),label:`${name} @ ${ref.Version}`});
+   }
+  }
+  if (!options.length || state.Borrowed) return;
+  const projectID = state.ID;
+  const choice = await ask({title:'Add Context',confirmLabel:'Add',inputs:[
+   {name:'context',label:'Context revision',value:options[0].value,options}
+  ]});
+  if (!choice || state.ID !== projectID || state.Borrowed) return;
+  selectedContexts.push(choice.context);
+  activeRunContext = choice.context;
+  renderRunStatus();
+ });
+ on('delete-run-context',()=>{
+  const index = selectedContexts.indexOf(activeRunContext);
+  if (index < 0 || state.Borrowed) return;
+  selectedContexts.splice(index,1);
+  activeRunContext = selectedContexts[index] ?? selectedContexts.at(-1);
+  renderRunStatus();
+ });
  on('run-source',()=>runSource(false));
  on('run-model',()=>runSource(true));
-	on('accept-result',async()=>{if(!latestRun)throw Error('No run is available to accept.');const Name=projectContent.querySelector('#result-root').value;try{await api('accept',{Name,RunID:latestRun.ID,Replace:false});}catch(error){if(!error.message.includes('exists'))throw error;if(!await ask({title:`Replace the saved result named ${Name}?`,confirmLabel:'Replace Result'}))return;await api('accept',{Name,RunID:latestRun.ID,Replace:true});}report('Verified result staged under the named root. Save the project to make it durable.');});
+ on('accept-result',async()=>{
+  if (!latestRun) throw Error('There is no run to accept.');
+  const label = projectContent.querySelector('#result-root').value.trim();
+  const id = await api('accept-execution',{Name:label,RunID:latestRun.ID});
+  lastAcceptedResult = {id,label};
+  report('Verified result accepted. Save Project to keep it in Executions.');
+ });
  for (const [id,prefix] of [['inspect-result',''],['inspect-provenance','__executions/']]) {
   on(id,async()=>{
-   const Name = prefix + projectContent.querySelector('#result-root').value;
+   const label = projectContent.querySelector('#result-root').value.trim();
+   const selected = projectContent.querySelector('#run-document').value;
+   const root = lastAcceptedResult?.label === label ? lastAcceptedResult.id : label || selected;
+   if (!root) throw Error('Accept a result or select a document to inspect.');
+   const Name = prefix + root;
    const value = await api('inspect',{Name});
    inspectedAgent = undefined;
    renderInspector();
@@ -908,7 +1152,15 @@ function projectPanel() {
  return {element:projectContent,init(){},dispose(){projectContent=null;}};
 }
 async function stageDefinition(workspaceOnly) {
- if (!state.ID || documentProject !== state.ID || state.Borrowed) throw Error('Open an available project first.');
+ if (!state.ID) throw Error('Open or create a project first.');
+ if (state.Borrowed || ['queued','running','verifying'].includes(latestRun?.State)) {
+  selectProjectView('run');
+  throw Error('A run holds the open project. Cancel an active run or finish a completed run in Run Status.');
+ }
+ if (documentProject !== state.ID) {
+  selectProjectView('tree');
+  throw Error('The project is open. Select a staged query in Project View first.');
+ }
  if (workspaceOnly && (!sourceDefinition || dirty())) throw Error('Stage class changes before staging a workspace expression.');
  if (sourceDefinition && !(workspaceOnly ? workspaceChanged() : dirty())) return;
  const revision = buffer(workspaceOnly);
@@ -1317,6 +1569,7 @@ source.addEventListener('workspace',event=>{
  }
  if (stateChanged) renderState(update.state,false);
  latestRun = update.run;
+ pendingFileWrite = update.fileWrite;
  latestOutcome = update.preview;
  renderTranscript(update.transcript ?? "");
  renderProjectTree();
@@ -1358,6 +1611,6 @@ source.addEventListener('workspace',event=>{
 source.onerror=()=>{if(activityContent)activityContent.querySelector('#connection').textContent='Disconnected; native runs are not cancelled. Reconnecting…';};
 source.addEventListener('stopped',()=>{source.close();report('Server stopped. Browser buffers remain local; staged project changes were not automatically saved.',true);});
 window.addEventListener('pagehide',()=>{source.close();for(const subscription of subscriptions)subscription.dispose();dock.dispose();});
-refresh().then(()=>{if(message.dataset.error!=='true')report('Ready. Create or open a local project.');}).catch(error=>report(error.message,true));
+refresh().then(()=>{if(message.dataset.error!=='true')report(state.ID ? 'Project is open. Select a staged query in Project View.' : 'Ready. Create or open a local project.');}).catch(error=>report(error.message,true));
 // Expose layout/editor handles for reproducible interaction tests and local diagnostics.
 window.workspaceUI={get dock(){return dock;},get editor(){return editor;},get workspaceEditor(){return workspaceEditor;},get state(){return state;},source,dirty};

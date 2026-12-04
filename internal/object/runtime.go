@@ -1,7 +1,6 @@
 package object
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -204,19 +203,20 @@ func (a *Activation) SetSlot(name string, value *Object) error {
 //
 // Implements: J-02@1, J-03@1, J-07@1/AC-02.
 type Runtime struct {
-	scope       string
-	next        ID
-	classes     map[string]*Class
-	nilObject   *Object
-	trueObject  *Object
-	falseObject *Object
-	blockClass  *Class
-	jsonClass   *Class
+	scope                            string
+	next                             ID
+	classes                          map[string]*Class
+	nilObject                        *Object
+	trueObject                       *Object
+	falseObject                      *Object
+	blockClass                       *Class
+	jsonClass                        *Class
+	dataSourceClass, fileSystemClass *Class
 }
 
-// NewRuntime creates the core class hierarchy, singleton values, and methods.
+// NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@3/AC-11, J-10@3/AC-12, J-10@8/AC-21.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -233,18 +233,11 @@ func NewRuntime() *Runtime {
 	r.installCollectionClasses(root)
 	r.installBlocks(root)
 	r.installJSONDocument(root)
+	r.installDataSources(root)
+	r.installJSONMapping(root)
 	r.installCollections()
 	r.installSequenceProtocols()
-	r.installIntegerProtocol()
-	r.installStringProtocol()
-	r.installScalarOrdering("Integer", func(left, right *Object) (int, bool) {
-		value, ok := right.Integer()
-		return cmp.Compare(left.payload.(int64), value), ok
-	})
-	r.installScalarOrdering("String", func(left, right *Object) (int, bool) {
-		value, ok := right.Text()
-		return strings.Compare(left.payload.(string), value), ok
-	})
+
 	return r
 }
 
@@ -271,10 +264,19 @@ func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
 
 // Class finds a registered class by its exact name.
 //
-// Implements: J-02@1/AC-06.
+// Implements: J-02@1/AC-06, J-11@3/AC-13.
 func (r *Runtime) Class(name string) (*Class, bool) {
-	c, ok := r.classes[name]
-	return c, ok
+	if c := r.classes[name]; c != nil {
+		return c, true
+	}
+	switch name {
+	case "DataSource":
+		return r.dataSourceClass, true
+	case "FileSystem":
+		return r.fileSystemClass, true
+	default:
+		return nil, false
+	}
 }
 
 // NewClass defines a class under an existing unsealed superclass.
