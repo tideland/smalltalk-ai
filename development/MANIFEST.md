@@ -213,5 +213,6 @@ bindings are restored. Model and filesystem callbacks remain per-run host
 capabilities.
 
 The [J-12 outline](plan/J-12.md) carries forward UTF-8, streaming, and an
-owner-specified Workbench UI change. The [handover](handover/J-12.md) records
-the existing behavior and scope questions for the next job.
+a single tabbed Workbench group in place of the two left panels. The
+[handover](handover/J-12.md) records the proposed tabs, existing behavior,
+and open scope decisions.
