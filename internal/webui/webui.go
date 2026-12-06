@@ -4,6 +4,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -173,7 +174,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var command command
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil || !utf8.Valid(raw) {
+		http.Error(w, "expected UTF-8 command within the byte limit", http.StatusBadRequest)
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&command); err != nil {
 		http.Error(w, "invalid or oversized command", 400)
@@ -183,9 +189,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "one command required", 400)
 		return
 	}
-	s.commands.Lock()
-	defer s.commands.Unlock()
-	result, err := s.execute(command)
+	if command.Action != "refresh-models" {
+		s.commands.Lock()
+		defer s.commands.Unlock()
+	}
+	result, err := s.execute(r.Context(), command)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, workspace.ErrBusy) || errors.Is(err, workspace.ErrDirty) || errors.Is(err, workspace.ErrOpen) || errors.Is(err, project.ErrConflict) {
@@ -204,18 +212,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //
 // Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02.
 type command struct {
-	Action    string
-	ProjectID string
-	Name      string
-	Discard   bool
-	Revision  project.Revision
-	Agent     agent.Reference
-	Query     agent.Reference
-	Context   agent.Reference
-	Contexts  []agent.Reference
-	InputRoot string
-	RunID     uint64
-	Replace   bool
+	Action     string
+	ProjectID  string
+	Name       string
+	Credential string
+	Discard    bool
+	Enabled    bool
+	Revision   project.Revision
+	Agent      agent.Reference
+	Query      agent.Reference
+	Context    agent.Reference
+	Contexts   []agent.Reference
+	InputRoot  string
+	RunID      uint64
+	Replace    bool
 }
 
 // path accepts only regular project files directly inside the configured directory.
@@ -239,10 +249,10 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19.
-func (s *Server) execute(c command) (any, error) {
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07.
+func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
-	case "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "context-learning", "set-context-learn", "cancel-context-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -254,6 +264,21 @@ func (s *Server) execute(c command) (any, error) {
 		return s.Service.SavedExecution(c.Name)
 	case "model-configuration":
 		return s.Service.ModelConfiguration(), nil
+	case "context-learning":
+		return s.Service.ContextLearning(c.Context)
+	case "set-context-learn":
+		return nil, s.Service.SetContextLearn(c.Name, c.Enabled)
+	case "cancel-context-learning":
+		s.Service.CancelContextLearning(c.Name)
+		return nil, nil
+	case "providers":
+		return s.Service.Providers(), nil
+	case "register-provider":
+		return nil, s.Service.RegisterProvider(c.Name, c.Credential)
+	case "refresh-models":
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return s.Service.DiscoverModels(ctx, c.Name)
 	case "set-data-directory":
 		return nil, s.Service.SetDataDirectory(c.Name)
 	case "apply-file-write":
@@ -333,14 +358,27 @@ func (s *Server) execute(c command) (any, error) {
 		if err = s.Service.Stage(executionAgent); err != nil {
 			return nil, err
 		}
+		entry, err := workspace.WithDemoEntry(query)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Service.Stage(entry); err != nil {
+			return nil, err
+		}
 		s.logAction("staged example class and agent", query.Identifier)
 		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
-	case "run":
+	case "run-entry", "run":
 		selections := c.Contexts
 		if len(selections) == 0 && c.Context != (agent.Reference{}) {
 			selections = []agent.Reference{c.Context}
 		}
-		run, err := s.Service.StartSourceWithContexts(c.Agent, c.Query, selections, c.InputRoot)
+		var run *agent.Run
+		var err error
+		if c.Action == "run-entry" {
+			run, err = s.Service.StartEntry(c.Query)
+		} else {
+			run, err = s.Service.StartSourceWithContexts(c.Agent, c.Query, selections, c.InputRoot)
+		}
 		if err != nil {
 			s.logAction("run submission rejected", fmt.Sprintf("%s@%d", c.Query.Identifier, c.Query.Version))
 			return nil, err
@@ -357,7 +395,7 @@ func (s *Server) execute(c command) (any, error) {
 			finished, _ := run.Wait(context.Background())
 			s.logAction("finished run", fmt.Sprintf("%s state %s", label, finished.State))
 		})
-		return map[string]any{"ID": record.ID, "State": record.State, "Context": record.Context, "Contexts": record.Contexts, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
+		return map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
 	case "accept-execution":
 		id, err := s.Service.AcceptExecution(c.Name, c.RunID)
 		return id, err
@@ -423,7 +461,7 @@ func (s *Server) runModel(record agent.Record) string {
 // events streams copied state on a bounded polling interval without borrowing projects.
 // Disconnect ends only this observation, never execution. Stop closes all streams.
 //
-// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18.
+// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18, J-12@1/AC-05, J-12@1/AC-09.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -434,7 +472,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		state, record, preview, trace, transcript := s.Service.Observe()
+		state, record, preview, trace, transcript, modelOutput, completions := s.Service.Observe()
 		var run any
 		if record != nil {
 			problem := ""
@@ -449,9 +487,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace}
+			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace, "Completions": completions}
 		}
-		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript, "fileWrite": s.Service.PendingFileWrite()}
+		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript, "modelOutput": modelOutput, "fileWrite": s.Service.PendingFileWrite()}
 		data, _ := json.Marshal(value)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: workspace\ndata: %s\n\n", data); err != nil {
@@ -485,13 +523,16 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 	key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
 	model := strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
 	if key != "" && model != "" {
-		service = workspace.NewWithModelExecution(nil, model, openai.NewCompletion(key, model))
+		service = workspace.NewWithStreamingModelExecution(nil, model, openai.NewStreamingCompletion(key, model))
 	}
 	app, err := New(directory, listener.Addr().String(), service)
 	if err != nil {
 		return err
 	}
 	defer app.Stop()
+	if err := service.ConfigureProviders(app.root, key); err != nil {
+		return err
+	}
 	app.logger.SetOutput(logOutput)
 	var missing []string
 	if key == "" {

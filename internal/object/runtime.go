@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // The error values identify failures without requiring callers to parse messages.
@@ -210,13 +211,14 @@ type Runtime struct {
 	trueObject                       *Object
 	falseObject                      *Object
 	blockClass                       *Class
+	promptClass, modelHandleClass    *Class
 	jsonClass                        *Class
 	dataSourceClass, fileSystemClass *Class
 }
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -232,6 +234,8 @@ func NewRuntime() *Runtime {
 	})
 	r.installCollectionClasses(root)
 	r.installBlocks(root)
+	r.installPrompt(root)
+	r.modelHandleClass = &Class{runtime: r, name: "Model", superclass: root, sealed: true}
 	r.installJSONDocument(root)
 	r.installDataSources(root)
 	r.installJSONMapping(root)
@@ -431,10 +435,20 @@ func (r *Runtime) Send(receiver *Object, selector string, args ...*Object) (*Obj
 	return r.SendContext(context.Background(), receiver, selector, args...)
 }
 
+// checkTextOperand rejects malformed bytes when a String is used as text.
+//
+// Implements: J-12@1/AC-08.
+func checkTextOperand(value *Object) error {
+	if text, ok := value.Text(); ok && !utf8.ValidString(text) {
+		return fmt.Errorf("%w: String contains invalid UTF-8", ErrType)
+	}
+	return nil
+}
+
 // SendContext dispatches a message while making the supplied context available to methods.
 // It otherwise preserves Send ownership, arity, inheritance, and result checks.
 //
-// Implements: J-06@1/AC-02, J-06@1/AC-05, J-06@1/AC-06.
+// Implements: J-06@1/AC-02, J-06@1/AC-05, J-06@1/AC-06, J-12@1/AC-08.
 func (r *Runtime) SendContext(ctx context.Context, receiver *Object, selector string, args ...*Object) (*Object, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrDefinition)
@@ -445,6 +459,18 @@ func (r *Runtime) SendContext(ctx context.Context, receiver *Object, selector st
 	for _, arg := range args {
 		if err := r.checkObject(arg); err != nil {
 			return nil, err
+		}
+	}
+	// Native objects can carry legacy byte strings. Validate on String sends,
+	// while allowing storage and transport of existing values unchanged.
+	if _, textReceiver := receiver.Text(); textReceiver {
+		if err := checkTextOperand(receiver); err != nil {
+			return nil, err
+		}
+		for _, arg := range args {
+			if err := checkTextOperand(arg); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for c := receiver.class; c != nil; c = c.superclass {

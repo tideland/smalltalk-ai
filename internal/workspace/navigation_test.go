@@ -75,7 +75,7 @@ func TestExecutionNavigation(t *testing.T) {
 	if !reflect.DeepEqual(catalog, want) {
 		t.Fatalf("staged catalog = %+v, want %+v", catalog, want)
 	}
-	_, observed, outcome, _, _ := s.Observe()
+	_, observed, outcome, _, _, _, _ := s.Observe()
 	if observed.Agent != ref(modelAgent) || observed.Query != ref(modelQuery) ||
 		outcome == nil || outcome.Value != "Accepted report" {
 		t.Fatalf("current execution = %+v, outcome = %+v", observed, outcome)

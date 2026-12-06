@@ -20,13 +20,22 @@ type Navigation struct {
 	Labels                    map[string]string
 }
 
+// CompletionReference identifies the model and exact Context revisions sent in one call.
+//
+// Implements: J-12@1/AC-05.
+type CompletionReference struct {
+	Connection, Model string
+	Contexts          []agent.Reference
+}
+
 // SavedExecution describes an accepted result and its durable provenance.
 //
-// Implements: J-10@1/AC-04, J-11@1/AC-03, J-11@6/AC-18.
+// Implements: J-10@1/AC-04, J-11@1/AC-03, J-11@6/AC-18, J-12@1/AC-05.
 type SavedExecution struct {
 	Name, Agent, Query, Context, Provider, Model, Verdict string
-	Label                                                 string            `json:",omitempty"`
-	Contexts                                              []agent.Reference `json:",omitempty"`
+	Label                                                 string                `json:",omitempty"`
+	Contexts                                              []agent.Reference     `json:",omitempty"`
+	Completions                                           []CompletionReference `json:",omitempty"`
 	RunID                                                 int64
 	Outcome                                               *object.PreviewNode
 }
@@ -117,7 +126,7 @@ func (s *Service) navigation() Navigation {
 
 // SavedExecution returns a copy of the named durable result under the ownership guard.
 //
-// Implements: J-10@1/AC-04, J-10@1/AC-05.
+// Implements: J-10@1/AC-04, J-10@1/AC-05, J-12@1/AC-05.
 func (s *Service) SavedExecution(name string) (SavedExecution, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,6 +137,10 @@ func (s *Service) SavedExecution(name string) (SavedExecution, error) {
 		if saved.Name == name {
 			saved.Outcome = clonePreview(saved.Outcome)
 			saved.Contexts = slices.Clone(saved.Contexts)
+			saved.Completions = slices.Clone(saved.Completions)
+			for i := range saved.Completions {
+				saved.Completions[i].Contexts = slices.Clone(saved.Completions[i].Contexts)
+			}
 			return saved, nil
 		}
 	}
@@ -140,7 +153,7 @@ const acceptedResultSchema = "smalltalk-ai/accepted-result/v1"
 // captureSavedExecutions copies accepted outcomes at open or after a successful save.
 // The service lock and project ownership are required.
 //
-// Implements: J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-03, J-11@6/AC-18.
+// Implements: J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-03, J-11@6/AC-18, J-12@1/AC-05.
 func (s *Service) captureSavedExecutions() {
 	s.savedExecutions = nil
 	rt := s.project.Runtime()
@@ -180,8 +193,12 @@ func (s *Service) captureSavedExecutions() {
 		if data := readText("contexts"); data != "" {
 			_ = json.Unmarshal([]byte(data), &contexts)
 		}
+		var completions []CompletionReference
+		if data := readText("completions"); data != "" {
+			_ = json.Unmarshal([]byte(data), &completions)
+		}
 		s.savedExecutions = append(s.savedExecutions, SavedExecution{
-			Name: name, Label: readText("label"), Contexts: contexts, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
+			Name: name, Label: readText("label"), Contexts: contexts, Completions: completions, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
 			Context: readText("context"), Provider: readText("provider"), Model: readText("model"), Outcome: outcome,
 		})
 	}
@@ -189,15 +206,19 @@ func (s *Service) captureSavedExecutions() {
 
 // Observe returns workspace metadata and the latest run's detached outcome together.
 //
-// Implements: J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20.
-func (s *Service) Observe() (State, *agent.Record, *object.PreviewNode, []string, string) {
+// Implements: J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-12@1/AC-09.
+func (s *Service) Observe() (State, *agent.Record, *object.PreviewNode, []string, string, string, []CompletionReference) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.run == nil {
-		return s.state, nil, nil, nil, ""
+		return s.state, nil, nil, nil, "", "", nil
 	}
 	s.observation.Lock()
 	defer s.observation.Unlock()
 	record := s.run.Snapshot()
-	return s.state, &record, clonePreview(s.preview), append([]string(nil), s.trace...), s.transcript.String()
+	completions := slices.Clone(s.completions)
+	for i := range completions {
+		completions[i].Contexts = slices.Clone(completions[i].Contexts)
+	}
+	return s.state, &record, clonePreview(s.preview), append([]string(nil), s.trace...), s.transcript.String(), s.modelOutput.String(), completions
 }

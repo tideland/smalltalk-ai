@@ -1,26 +1,57 @@
 package smalltalk
 
 import (
-	"errors"
+	"fmt"
+	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
-// showTranscript appends one line through the execution's output capability.
+// TranscriptOutput provides the append and clear operations for a run's output.
 //
-// Implements: J-10@7/AC-19.
-func (f *frame) showTranscript(argument expr, depth int) (*object.Object, error) {
-	value, err := f.eval(argument, depth)
-	if err != nil {
-		return nil, err
+// Implements: J-12@1/AC-11.
+type TranscriptOutput struct {
+	Append func(string)
+	Clear  func()
+}
+
+// transcriptMessage handles supported class-side Transcript output messages.
+//
+// Implements: J-10@7/AC-19, J-12@1/AC-11.
+func (f *frame) transcriptMessage(message expr, depth int) (*object.Object, bool, error) {
+	output := f.budget.output
+	var text string
+	result := f.rt.Nil()
+	switch message.text {
+	case "show:":
+		value, err := f.eval(message.args[1], depth)
+		if err != nil {
+			return nil, true, err
+		}
+		var ok bool
+		text, ok = value.Text()
+		if !ok || !utf8.ValidString(text) {
+			return nil, true, fmt.Errorf("Transcript show: requires a UTF-8 String")
+		}
+		result = value
+	case "cr":
+		text = "\n"
+	case "tab":
+		text = "\t"
+	case "space":
+		text = " "
+	case "clear":
+		if output.Clear == nil {
+			return nil, true, fmt.Errorf("Transcript clear is unavailable in this execution")
+		}
+		output.Clear()
+		return result, true, nil
+	default:
+		return nil, false, nil
 	}
-	text, ok := value.Text()
-	if !ok {
-		return nil, errors.New("Transcript show: requires a String")
+	if output.Append == nil {
+		return nil, true, fmt.Errorf("Transcript %s requires an execution with a Transcript", message.text)
 	}
-	if f.budget.output == nil {
-		return nil, errors.New("Transcript show: requires an execution with a Transcript")
-	}
-	f.budget.output(text)
-	return value, nil
+	output.Append(text)
+	return result, true, nil
 }

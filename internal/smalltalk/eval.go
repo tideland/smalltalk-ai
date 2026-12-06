@@ -61,6 +61,13 @@ func ExecuteWithFiles(ctx context.Context, rt *object.Runtime, source, revision 
 //
 // Implements: J-11@6/AC-18, J-11@6/AC-20.
 func ExecuteWithContextInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contexts []ContextInput, document *object.Object, files TextFiles) (*object.Object, []string, error) {
+	return ExecuteWithPromptContexts(ctx, rt, source, revision, complete, TranscriptOutput{Append: output}, contexts, document, files, PromptContextAccess{})
+}
+
+// ExecuteWithPromptContexts evaluates source with a resolver for per-completion Context references.
+//
+// Implements: J-12@1/AC-05, J-12@1/AC-06.
+func ExecuteWithPromptContexts(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output TranscriptOutput, contexts []ContextInput, document *object.Object, files TextFiles, contextAccess PromptContextAccess) (*object.Object, []string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -71,12 +78,14 @@ func ExecuteWithContextInputs(ctx context.Context, rt *object.Runtime, source, r
 	if err != nil {
 		return nil, nil, err
 	}
-	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output, files: files}
+	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output, files: files, contextAccess: contextAccess}
 	budget.contexts = append([]ContextInput(nil), contexts...)
 	budget.document = document
 	defer func() {
-		budget.complete, budget.output, budget.contexts, budget.document = nil, nil, nil, nil
+		budget.complete, budget.contexts, budget.document = nil, nil, nil
+		budget.output = TranscriptOutput{}
 		budget.files = TextFiles{}
+		budget.contextAccess = PromptContextAccess{}
 	}()
 	ctx = context.WithValue(ctx, budgetKey{}, budget)
 	f := frame{source: source, document: "workspace", revision: revision, rt: rt, ctx: ctx, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, budget: budget}
@@ -110,15 +119,16 @@ type budgetKey struct{}
 //
 // Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18.
 type executionBudget struct {
-	files        TextFiles
-	contexts     []ContextInput
-	document     *object.Object
-	complete     TextCompletion
-	output       func(string)
-	modelCalled  bool
-	steps, depth int
-	trace        []string
-	stack        []string
+	files         TextFiles
+	contexts      []ContextInput
+	document      *object.Object
+	complete      TextCompletion
+	output        TranscriptOutput
+	modelCalls    int
+	contextAccess PromptContextAccess
+	steps, depth  int
+	trace         []string
+	stack         []string
 }
 
 // run evaluates statements and returns self for implicit method returns.
@@ -292,12 +302,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok {
 			if _, shadowed := f.rt.Class(name); !shadowed {
 				switch {
-				case name == "RunInput" && e.text == "contextText":
-					if len(f.budget.contexts) > 0 {
-						return f.rt.String(f.budget.contexts[0].Text), nil
-					}
-					return f.rt.Nil(), nil
-				case name == "RunInput" && e.text == "document", name == "QueryInput" && e.text == "documentJSON":
+				case name == "Contexts" && (e.text == "add:contents:" || e.text == "update:content:"):
+					return f.editContext(e, depth)
+				case name == "Prompt" && e.text == "documentJSON":
 					if f.budget.document != nil {
 						return f.budget.document, nil
 					}
@@ -305,9 +312,23 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 				}
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "Model" && (e.text == "complete:" || e.text == "completeWithContext:") {
+		if name, ok := f.className(e.args[0]); ok && name == "Model" && e.text == "complete:" {
 			if _, exists := f.rt.Class(name); !exists {
-				return f.complete(e.args[1], depth, e.text == "completeWithContext:")
+				return f.complete(e.args[1], depth, object.ModelHandle{})
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "Models" && e.text == "choose:model:" {
+			if _, exists := f.rt.Class(name); !exists {
+				return f.chooseModel(e, depth)
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "Prompt" && e.text == "new:" {
+			if _, exists := f.rt.Class(name); !exists {
+				text, err := f.eval(e.args[1], depth)
+				if err != nil {
+					return nil, err
+				}
+				return f.rt.NewPrompt(text, MaxPromptBytes)
 			}
 		}
 		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "decode:" {
@@ -324,9 +345,11 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 				return f.rt.EncodeJSON(value)
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "Transcript" && e.text == "show:" {
+		if name, ok := f.className(e.args[0]); ok && name == "Transcript" {
 			if _, exists := f.rt.Class(name); !exists {
-				return f.showTranscript(e.args[1], depth)
+				if value, handled, err := f.transcriptMessage(e, depth); handled {
+					return value, err
+				}
 			}
 		}
 		if e.text == "new:" && len(e.args) == 2 {
@@ -365,6 +388,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		recv, err := f.eval(e.args[0], depth)
 		if err != nil {
 			return nil, err
+		}
+		if handle, ok := recv.ModelHandle(); ok && e.text == "complete:" {
+			return f.complete(e.args[1], depth, handle)
 		}
 		args := make([]*object.Object, len(e.args)-1)
 		for i := 1; i < len(e.args); i++ {

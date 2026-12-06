@@ -1,4 +1,4 @@
-import {createDockview, themeGithubLightSpaced} from 'dockview';
+import {createDockview, themeNordSpaced} from 'dockview';
 import 'dockview/dist/styles/dockview.css';
 import {EditorState} from '@codemirror/state';
 import {indentUnit} from '@codemirror/language';
@@ -10,12 +10,10 @@ const token = location.hash.slice(1);
 const message = document.querySelector('#message');
 const layoutKey = 'smalltalk-ai.layout.v1';
 let state = {}, editor, workspaceEditor, projectContent, activityContent, inspectorContent, protocolContent, methodsContent, suppress = false, latestRun;
-let selectedContexts = [];
-let activeRunContext;
-let contextDraft, cancellingRun, pendingFileWrite, lastAcceptedResult;
+let contextDraft, cancellingRun, pendingFileWrite;
 let catalog = {}, modelConfiguration, inspectedExecution, inspectedAgent, latestOutcome;
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, observedPreview;
-let transcriptContent, transcriptText = "";
+let transcriptText = "", modelOutputText = "";
 let propertiesContent, allMethodsContent;
 let classes = [], selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, methodPath, extraProtocols = [];
 const schema = "smalltalk-ai/source-query/v1";
@@ -194,8 +192,15 @@ function contentVisibility(){
  const methods = document.querySelector('#method-properties');
  if (methods) methods.hidden = !sourceDefinition;
 }
-function makeState(doc) {
- return EditorState.create({doc,extensions:[EditorState.tabSize.of(4),indentUnit.of('    '),lineNumbers(),drawSelection(),history(),keymap.of([indentWithTab,...defaultKeymap,...historyKeymap]),EditorView.lineWrapping,EditorView.updateListener.of(update=>{if(update.docChanged)changed();})]});
+function makeState(doc, readOnly = false) {
+ const extensions = [EditorState.tabSize.of(4),indentUnit.of('    '),lineNumbers(),drawSelection(),EditorView.lineWrapping];
+ if (readOnly) {
+  extensions.push(EditorState.readOnly.of(true),EditorView.editable.of(false),EditorView.contentAttributes.of({'aria-label':'Built-in method reference',tabindex:'0'}));
+ } else {
+  extensions.push(history(),keymap.of([indentWithTab,...defaultKeymap,...historyKeymap]),
+   EditorView.updateListener.of(update=>{if(update.docChanged)changed();}));
+ }
+ return EditorState.create({doc,extensions});
 }
 function selectMethod(index, force = false) {
  dock.getPanel('editor').api.setActive();
@@ -373,13 +378,20 @@ function replaceMethods(methods) {
  changed();
  report('Draft updated. Stage class changes, then Save Project to keep them.');
 }
+const browserReferences = new Map([
+ ['reference:Query',{Class:'Query',Description:'Queries are staged source definitions in the project.'}],
+ ['reference:Context',{Class:'Context',Description:'Contexts are versioned project data. Use the Contexts service to create or update them.'}],
+]);
+function selectedClassReference() {
+ return browserReferences.get(selectedBuiltin) ?? classes.find(item=>item.Class===selectedBuiltin && item.Builtin);
+}
 function renderBuiltinReference() {
- const entries = classes.find(item => item.Class === selectedBuiltin && item.Builtin)?.Methods ?? [];
- if (builtinReference) builtinReference.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin);
+ const entries = selectedClassReference()?.Methods ?? [];
+ if (builtinReference) builtinReference.dom.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin);
  if (!selectedBuiltin) return;
- const protocols = [...new Set(entries.map(entry => entry.Protocol))];
+ const protocols = [...new Set(entries.map(entry => entry.Protocol))].sort((a,b)=>a.localeCompare(b));
  if (!protocols.includes(builtinProtocol)) builtinProtocol = protocols[0];
- const methods = entries.filter(entry => entry.Protocol === builtinProtocol);
+ const methods = entries.filter(entry => entry.Protocol === builtinProtocol).sort((a,b)=>a.Selector.localeCompare(b.Selector));
  if (!methods.some(entry => entry.Selector === builtinSelector)) builtinSelector = methods[0]?.Selector;
  protocolContent?.replaceChildren(...protocols.map(protocol => navigationButton(
   protocol, protocol === builtinProtocol, () => {builtinProtocol = protocol; renderBuiltinReference();}
@@ -393,9 +405,11 @@ function renderBuiltinReference() {
  )));
  const method = methods.find(entry => entry.Selector === builtinSelector);
  if (builtinReference) {
-  builtinReference.textContent = method
+  const text = method
    ? `${method.Header}\n    " ${method.Description}\n    Implemented internally by the runtime (${method.Owner}). "`
-   : 'No runtime methods.';
+   : selectedClassReference()?.Description ?? 'No runtime methods.';
+  if (builtinReference.state.doc.toString() !== text) builtinReference.setState(makeState(text,true));
+  builtinReference.requestMeasure();
  }
 }
 const branchExpansion = new Map();
@@ -536,7 +550,50 @@ async function openContext(ref) {
   .map(item=>new Option('Revision '+item.Version,item.Version)));
  history.value = String(contextDraft.Version);
  history.hidden = !ref;
- showProjectView('context');
+ selectProjectView('context');
+ renderContextOptions();
+ await refreshContextLearning();
+}
+
+function renderContextOptions() {
+ const picker = projectContent.querySelector('#context-select');
+ const names = [...new Set((catalog.Contexts ?? []).map(ref=>ref.Identifier))];
+ const signature = JSON.stringify(names);
+ if (picker.dataset.options !== signature) {
+  picker.dataset.options = signature;
+  picker.replaceChildren(new Option('Select a Context',''),...names.map(name=>new Option(name,name)));
+ }
+ picker.value = contextDraft?.Identifier ?? '';
+ picker.disabled = !state.ID || state.Borrowed;
+ projectContent.querySelector('#context-new').disabled = picker.disabled;
+}
+
+async function refreshContextLearning() {
+ const current = contextDraft;
+ const project = state.ID;
+ const control = projectContent.querySelector('#context-learn');
+ const cancel = projectContent.querySelector('#cancel-context-learning');
+ control.disabled = !current?.Identifier || !project || state.Borrowed;
+ if (control.disabled) {
+  control.checked = false;
+  cancel.hidden = true;
+  projectContent.querySelector('#context-origin').textContent = '';
+  projectContent.querySelector('#context-learning-status').textContent = '';
+  projectContent.querySelector('#restore-context').hidden = true;
+  return;
+ }
+ try {
+  const value = await api('context-learning',{Context:{Identifier:current.Identifier,Version:current.Version}});
+  if (current !== contextDraft || project !== state.ID || state.Borrowed) return;
+  control.checked = value.Enabled;
+  cancel.hidden = !value.Active;
+  projectContent.querySelector('#context-origin').textContent = value.Origin ? 'Learned from '+value.Origin : '';
+  projectContent.querySelector('#context-learning-status').textContent = value.State ?? '';
+  const latest = (catalog.Contexts ?? []).findLast(ref=>ref.Identifier===current.Identifier);
+  projectContent.querySelector('#restore-context').hidden = !latest || latest.Version===current.Version;
+ } catch (error) {
+  if (current===contextDraft && project===state.ID) projectContent.querySelector('#context-learning-status').textContent = error.message;
+ }
 }
 
 function showExecution(execution) {
@@ -573,13 +630,18 @@ function renderNavigation() {
  if (methodPath) methodPath.textContent = [definition?.class,definition?.methods[activeMethodIndex]?.protocol,definition?.methods[activeMethodIndex]?.selector].filter(Boolean).join(' › ') || 'Source';
  renderProjectTree();
  const methods = selectedBuiltin ? [] : definition?.methods ?? [];
- const protocols = selectedBuiltin ? [] : [...new Set([...extraProtocols,...methods.map(method => method.protocol)])];
+ const protocols = selectedBuiltin ? [] : [...new Set([...extraProtocols,...methods.map(method => method.protocol)])].sort((a,b)=>a.localeCompare(b));
  if (classList) {
   const available = [...classes];
   if (definition && !available.some(item=>item.Class===definition.class)) {
    available.push({Class:definition.class,Superclass:definition.superclass,Version:0});
   }
-  const parents = new Map(available.map(item=>[item.Class,item.Superclass]));
+  available.sort((a,b)=>a.Class.localeCompare(b.Class));
+  const aiClasses = new Set(['Model','Models','Prompt','Contexts']);
+  const category = item => item.Builtin && aiClasses.has(item.Class) ? 'AI'
+   : item.Builtin && item.Class==='Transcript' ? 'SmalltalkAI' : undefined;
+  const parents = new Set(available.map(item=>item.Class));
+  const grouped = new Set(['SmalltalkAI','AI']);
   const rows = [];
   const visited = new Set();
   function add(item, siblings, depth = 0) {
@@ -603,10 +665,42 @@ function renderNavigation() {
     button.title = item.CanSubclass ? 'Built-in class' : 'Built-in class (sealed)';
    }
    const children = [];
-   available.filter(child=>child.Superclass===item.Class).forEach(child=>add(child,children,depth + 1));
+   available.filter(child=>!category(child) && child.Superclass===item.Class).forEach(child=>add(child,children,depth + 1));
    siblings.push(treeItem(button, item.Class, JSON.stringify(['class', state.ID, item.Class]), children, depth === 0));
   }
-  available.filter(item=>!parents.has(item.Superclass)).forEach(item=>add(item,rows));
+  available.filter(item=>!category(item) && !parents.has(item.Superclass)).forEach(item=>add(item,rows));
+  if (state.ID) {
+   const reference = (label, open) => {
+    const row = navigationButton(label,false,open);
+    row.dataset.builtin = 'true';
+    return treeItem(row,label,'',[],false);
+   };
+   for (const group of grouped) {
+    const children = [];
+    available.filter(item=>category(item)===group).forEach(item=>add(item,children,1));
+    if (group==='SmalltalkAI') {
+     for (const [label,id] of [['Workspace','workspace'],['Inspector','inspector'],['Debugger','debugger'],['Evaluations','activity']]) {
+      children.push(reference(label,()=>dock.getPanel(id).api.setActive()));
+     }
+    } else {
+     for (const [id,item] of browserReferences) {
+      const row = navigationButton(item.Class,selectedBuiltin===id,()=>{
+       selectedBuiltin = id;
+       builtinProtocol = builtinSelector = undefined;
+       renderNavigation();
+      });
+      row.dataset.builtin = 'true';
+      children.push(treeItem(row,item.Class,'',[],false));
+     }
+    }
+    children.sort((a,b)=>a.firstElementChild.lastElementChild.textContent.localeCompare(b.firstElementChild.lastElementChild.textContent));
+    const key = JSON.stringify(['class-group',state.ID,group]);
+    const heading = document.createElement('span');
+    heading.className = 'class-group-label';
+    heading.textContent = group;
+    rows.push(treeItem(heading,group,key,children,true));
+   }
+  }
   available.forEach(item=>add(item,rows));
   classList.replaceChildren(...rows);
   if (!rows.length) classList.textContent = 'No classes';
@@ -631,8 +725,10 @@ function renderNavigation() {
   if (!protocols.length) protocolContent.textContent = 'No protocols';
  }
  if (methodsContent) {
-  const buttons = methods.flatMap((method, index) => method.protocol === activeProtocol
-   ? [navigationButton(method.selector, index === activeMethodIndex, () => selectMethod(index))] : []);
+  const buttons = methods.map((method,index)=>({method,index}))
+   .filter(({method})=>method.protocol===activeProtocol)
+   .sort((a,b)=>a.method.selector.localeCompare(b.method.selector))
+   .map(({method,index})=>navigationButton(method.selector,index===activeMethodIndex,()=>selectMethod(index)));
   methodsContent.replaceChildren(...buttons);
   if (!buttons.length) methodsContent.textContent = 'No methods';
  }
@@ -661,7 +757,6 @@ async function api(Action, extra = {}) {
 }
 async function refresh() {
  const next = await api('state');
- const names = await api('list');
  renderState(next);
  if (next.ID) {
   const identity = {ProjectID:next.ID};
@@ -677,6 +772,7 @@ async function refresh() {
     if (state.ID === next.ID) {
      classes = nextClasses;
      renderNavigation();
+     renderRunStatus();
     }
    }
   } catch (error) {
@@ -684,24 +780,19 @@ async function refresh() {
    if (current.ID === next.ID && !current.Borrowed) throw error;
   }
  }
- const select = projectContent.querySelector('#files');
- const selected = select.value;
- select.replaceChildren(...names.map(name=>{const option=document.createElement('option');option.value=name;option.textContent=name;return option;}));
- if (names.includes(selected)) select.value = selected;
- else if (names.length === 1) select.value = names[0];
+
 }
 function renderState(next, recover = true) {
  if (state.ID !== next.ID) {
   branchExpansion.clear();
   classes = [];
   catalog = {};
-  contextDraft = cancellingRun = pendingFileWrite = lastAcceptedResult = undefined;
-  selectedContexts = [];
-  activeRunContext = undefined;
-  projectContent.querySelector("#run-document").value = "";
-  if (projectView === "context") showProjectView("tree");
+  contextDraft = cancellingRun = pendingFileWrite = undefined;
+  if (projectView === "context") selectProjectView("tree");
   renderTranscript("");
   latestRun = latestOutcome = inspectedExecution = inspectedAgent = selectedBuiltin = undefined;
+  modelOutputText = "";
+  renderRunOutput();
   renderEvaluation();
   renderInspector();
  }
@@ -712,7 +803,6 @@ function renderState(next, recover = true) {
  renderProjectTitle();
  renderNavigation();
  renderRunStatus();
- projectContent.querySelector('#project-state').textContent = next.Path ? `${next.Path.split(/[\\/]/).pop()}\n${next.Borrowed ? 'A run is holding the project open.' : next.Dirty ? 'Unsaved project changes.' : 'Project saved.'}` : 'No project open.';
  if (next.ID && !restoredDraft && recover) {
   restoredDraft = true;
   if(documentProject === undefined)documentProject=next.ID;
@@ -793,7 +883,7 @@ async function closeProject(destination) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', files:'Project Files', demo:'Demo', run:'Run Status', model:'Provider and Model', context:'Context Editor', data:'Data Sources'};
+const projectViewTitles = {tree:'Project', demo:'Demo', run:'Run Status', model:'Models', context:'Contexts', data:'Data Sources'};
 let projectView = 'tree';
 
 function renderProjectTitle() {
@@ -812,10 +902,6 @@ function showProjectView(view) {
  }
 }
 
-function isModelExample() {
- return ['review-notes-model','review-notes-model-risks','review-notes-model-follow-ups','markdown-preprocessor','markdown-reviewer'].includes(fields.identifier?.value);
-}
-
 function renderRunStatus() {
  if (!projectContent) return;
  const current = latestRun;
@@ -823,7 +909,7 @@ function renderRunStatus() {
  const stopping = active && Boolean(cancellingRun) && cancellingRun === current.SubmittedAt;
  const reference = ref => ref?.Identifier ? `${ref.Identifier}@${ref.Version}` : '';
  const run = current ? `Run ${current.ID} (${stopping ? 'cancelling' : current.State})` : 'No run yet.';
- const execution = current?.Model || (current?.Agent?.Identifier === 'openai-smalltalk' ? 'OpenAI' : current?.Agent ? 'Local' : '');
+ const execution = current?.Completions?.at(-1)?.Model || current?.Model || '';
  projectContent.querySelector('#run-state').textContent = current
   ? [run, reference(current.Query), execution].filter(Boolean).join(' · ')
   : run;
@@ -832,18 +918,14 @@ function renderRunStatus() {
   queued:'Waiting for the local worker to start the query. No model request has been sent.',
   running:'The query is executing. A model query can wait for its provider response.',
   verifying:'Checking the result.',
-  succeeded:state.Borrowed ? 'Finish the run to unlock the project, then accept the verified result.'
-   : 'Accept the verified result, then save the project to keep it.',
+  succeeded:state.Borrowed ? 'Finish the run, check output in Run Output, then accept the verified result.'
+   : 'Check output in Run Output, then accept the verified result.',
   cancelled:state.Borrowed ? 'Cancellation is complete. Returning access to the project…' : `Run cancelled. ${stillOpen}`,
   failed:state.Borrowed ? 'Run failed. Returning access to the project…' : `Run failed. ${stillOpen} See Evaluations for details.`
  };
  projectContent.querySelector('#run-guidance').textContent = stopping
   ? 'Waiting for the current operation to stop. The project stays open.'
   : guidance[current?.State] ?? stillOpen;
- const selected = projectContent.querySelector('#run-query');
- selected.textContent = documentProject === state.ID && fields.identifier?.value
-  ? `Selected query: ${fields.identifier.value}@${fields.version.value}`
-  : 'Select a staged query in Project View.';
  const available = !!state.ID && !state.Borrowed;
  projectContent.querySelector('#context-stage').disabled = !available;
  projectContent.querySelector('#set-data-directory').disabled = !available;
@@ -851,116 +933,58 @@ function renderRunStatus() {
  writeButton.hidden = !available || !pendingFileWrite || current?.State !== 'succeeded';
  projectContent.querySelector('#file-write-path').textContent = writeButton.hidden ? '' : pendingFileWrite.Path;
 
- const contexts = catalog.Contexts ?? [];
- const selectedNames = new Set(selectedContexts.map(value=>JSON.parse(value)[0]));
- const list = projectContent.querySelector('#selected-run-contexts');
- const rows = selectedContexts.map(value=>{
-  const [name,pinned] = JSON.parse(value);
-  const versions = contexts.filter(ref=>ref.Identifier===name);
-  if (pinned && versions.some(ref=>ref.Version===pinned)) return `${name} @ ${pinned}`;
-  if (!pinned && versions.length) return `${name} (latest · revision ${versions.at(-1).Version})`;
-  return `${name} (unavailable)`;
- });
- const listSignature = JSON.stringify([selectedContexts,rows,activeRunContext,available]);
- if (list.dataset.rows !== listSignature) {
-  list.dataset.rows = listSignature;
-  list.replaceChildren(...rows.map((label,index)=>{
-   const value = selectedContexts[index];
-   const row = document.createElement('li');
-   const button = navigationButton(label,value === activeRunContext,()=>{
-    activeRunContext = value;
-    renderRunStatus();
-    list.querySelector('[aria-pressed="true"]')?.focus();
-   });
-   button.disabled = !available;
-   row.append(button);
-   return row;
-  }));
- }
- list.hidden = rows.length === 0;
- projectContent.querySelector('#no-run-contexts').hidden = rows.length !== 0;
- const picker = projectContent.querySelector('#run-document');
- const options = [new Option('None',''),...(catalog.Documents ?? []).map(name=>new Option(Object.hasOwn(catalog.Labels ?? {},name) ? catalog.Labels[name] : name,name))];
- const signature = JSON.stringify(options.map(option=>[option.value,option.textContent]));
+ const picker = projectContent.querySelector('#entry-point');
+ const entries = classes.filter(item=>!item.Builtin && item.Methods?.some(method=>method.Selector==='run'));
+ const options = entries.map(item=>[JSON.stringify([item.Identifier,item.Version]),item.Class+' run',item.Identifier]);
+ const signature = JSON.stringify(options);
  if (picker.dataset.options !== signature) {
-  const selected = picker.value;
+  const prior = picker.value ? JSON.parse(picker.value)[0] : '';
   picker.dataset.options = signature;
-  picker.replaceChildren(...options);
-  if (selected && !options.some(option=>option.value===selected)) picker.append(new Option('Unavailable selection',selected));
-  picker.value = selected;
+  picker.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
+  picker.value = (options.find(([, , id])=>id===prior) ?? options[0])?.[0] ?? '';
  }
- picker.disabled = !available;
- projectContent.querySelector('#add-run-context').disabled = !available || !contexts.some(ref=>!selectedNames.has(ref.Identifier));
- projectContent.querySelector('#delete-run-context').disabled = !available || !activeRunContext;
- for (const id of ['example','model-example','markdown-example','run-source','run-model','inspect-result','inspect-provenance']) {
+ picker.disabled = !available || !options.length;
+ projectContent.querySelector('#run-source').disabled = picker.disabled;
+ projectContent.querySelector('#no-entry-point').hidden = options.length>0;
+ for (const id of ['example','model-example','markdown-example']) {
   projectContent.querySelector('#'+id).disabled = !available;
  }
- projectContent.querySelector('#run-source').hidden = isModelExample();
  projectContent.querySelector('#cancel').disabled = !active || stopping;
  projectContent.querySelector('#release').disabled = !state.Borrowed || active;
  projectContent.querySelector('#accept-result').disabled = !available || latestRun?.State !== 'succeeded';
 }
 
-async function runSource(useModel) {
- if (!state.ID) throw Error('Open or create a project first.');
- if (state.Borrowed || ['queued','running','verifying'].includes(latestRun?.State)) {
-  selectProjectView('run');
-  throw Error('A run holds the open project. Cancel an active run or finish a completed run in Run Status.');
- }
- if (documentProject !== state.ID) {
-  selectProjectView('tree');
-  throw Error('The project is open. Select a staged query in Project View first.');
- }
- if (dirty() || workspaceChanged()) throw Error('Stage class changes and the workspace expression before Run.');
- const ProjectID = state.ID;
- const Query = {Identifier:fields.identifier.value,Version:Number(fields.version.value)};
- const InputRoot = projectContent.querySelector('#run-document').value;
- const Contexts = [];
- for (const selection of selectedContexts) {
-  const [Identifier,pinned] = JSON.parse(selection);
-  const versions = (catalog.Contexts ?? []).filter(ref=>ref.Identifier===Identifier);
-  const Version = pinned || versions.at(-1)?.Version;
-  if (!versions.some(ref=>ref.Version===Version)) throw Error('A selected Context revision is unavailable.');
-  if (Contexts.some(ref=>ref.Identifier===Identifier)) throw Error('Select each Context only once.');
-  Contexts.push({Identifier,Version});
- }
- if (useModel && !await ask({
-  title:'Run with OpenAI?',
-  text:`The prompt from ${Query.Identifier}@${Query.Version} will be sent to OpenAI if the query calls Model.` + (Contexts.length ? ` Contexts: ${Contexts.map(ref=>`${ref.Identifier}@${ref.Version}`).join(', ')}.` : ''),
-  confirmLabel:'Run with OpenAI'
- })) return;
- const agent = useModel
-  ? {Identifier:'openai-smalltalk',Version:1,Text:'smalltalk/openai-executor/v1'}
-  : {Identifier:'local-smalltalk',Version:1,Text:'smalltalk/local-executor/v1'};
- selectProjectView('run');
- await api('stage',{ProjectID,Revision:{Kind:'agent',...agent}});
- const value = await api('run',{ProjectID,Agent:{Identifier:agent.Identifier,Version:agent.Version},Query,Contexts,InputRoot});
+async function runEntry() {
+ const selected = projectContent.querySelector('#entry-point').value;
+ if (!selected || !state.ID || state.Borrowed) throw Error('Select a staged entry point.');
+ const [Identifier,Version] = JSON.parse(selected);
+ const value = await api('run-entry',{Query:{Identifier,Version}});
  if (latestRun?.SubmittedAt !== value.SubmittedAt) {
-  latestRun = {...value, Agent:agent, Query};
+  latestRun = value;
   latestOutcome = undefined;
+  modelOutputText = "";
+  renderRunOutput();
  }
  renderRunStatus();
  showExecution({current:true});
- report(`Run ${value.ID} submitted using exact staged revisions.`);
+ report(`Run ${value.ID} submitted.`);
 }
 
 function projectPanel() {
  projectContent = element(`<h2 id="project-title">Project</h2>
  <div id="tree" class="project-lists" data-project-view="tree"></div>
- <section class="project-settings" data-project-view="files" hidden>
-  <p id="project-state"></p>
-  <label>New project filename <input id="filename" value="project.db"></label>
-  <button id="create">Create</button>
-  <label>Local projects <select id="files" size="4"></select></label>
-  <button id="refresh">Refresh files</button>
-  <button id="open">Open Project</button>
- </section>
  <section class="project-settings" data-project-view="context" hidden>
+  <button id="context-new">New Context</button>
+  <label>Open Context <select id="context-select"></select></label>
   <label>Name <input id="context-name"></label>
   <label>Revisions <select id="context-history"></select></label>
   <label>Context text <textarea id="context-text" rows="12"></textarea></label>
   <button id="context-stage">Stage Context revision</button>
-  <button id="context-back">Back to Project</button>
+  <label><input id="context-learn" type="checkbox" disabled> Learn</label>
+  <p id="context-learning-status"></p>
+  <button id="cancel-context-learning" hidden>Cancel learning</button>
+  <p id="context-origin"></p>
+  <button id="restore-context" hidden>Restore this revision</button>
  </section>
  <section class="project-settings" data-project-view="demo" hidden>
   <button id="example">Create ReviewNotes example</button>
@@ -970,6 +994,12 @@ function projectPanel() {
  <section class="project-settings" data-project-view="model" hidden>
   <label>Providers <select id="model-providers" size="4"></select></label>
   <label>Models <select id="provider-models" size="4"></select></label>
+  <button id="refresh-models">Refresh models</button>
+  <form id="provider-registration" autocomplete="off">
+   <label>OpenAI connection ID <input id="connection-id" maxlength="100" required></label>
+   <label>Session API key <input id="connection-key" type="password" maxlength="4096"></label>
+   <button>Register or update connection</button>
+  </form>
   <p id="model-configuration" role="status"></p>
  </section>
  <section class="project-settings" data-project-view="data" hidden>
@@ -979,55 +1009,44 @@ function projectPanel() {
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
   <p id="run-guidance"></p>
-  <p id="run-query"></p>
   <p id="file-write-path"></p>
   <button id="apply-file-write" hidden>Apply proposed file write…</button>
-  <section class="run-contexts">
-   <div class="list-heading"><h2>Run Contexts</h2><button id="add-run-context">Add</button><button id="delete-run-context" aria-label="Delete selected Context from run">Delete</button></div>
-   <ul id="selected-run-contexts" class="navigation-list" aria-label="Selected Contexts" hidden></ul>
-   <p id="no-run-contexts">No Contexts selected.</p>
-  </section>
-  <label>Document for this run <select id="run-document"></select></label>
-  <button id="run-source">Run staged source</button>
-  <button id="run-model">Run with OpenAI…</button>
+  <label>Entry point <select id="entry-point" size="6"></select></label>
+  <p id="no-entry-point">Stage a class with a parameterless run method.</p>
+  <button id="run-source">Run</button>
   <button id="cancel">Cancel run</button>
   <button id="release">Finish run</button>
-  <label>Result label (optional) <input id="result-root"></label>
   <button id="accept-result">Accept verified result</button>
-  <button id="inspect-result">Inspect accepted result</button>
-  <button id="inspect-provenance">Inspect result provenance</button>
  </section>`);
  projectContent.classList.add('project-panel');
  showProjectView(projectView);
  renderModelConfiguration();
  projectContent.querySelector('#model-providers').onchange = renderProviderModels;
+ projectContent.querySelector('#provider-registration').onsubmit = event=>{
+  event.preventDefault();
+  const Name = projectContent.querySelector('#connection-id').value.trim();
+  const credential = projectContent.querySelector('#connection-key');
+  const Credential = credential.value;
+  credential.value = '';
+  action(async()=>{
+   await api('register-provider',{Name,Credential});
+   await readProviders(Name);
+  });
+ };
  const on=(id,handler)=>projectContent.querySelector('#'+id).onclick=()=>action(handler);
- on('refresh',async()=>{await refresh();report('Project list refreshed.');});
- for (const command of ['create','open']) on(command,async()=>{
-  const Name = projectContent.querySelector(command==='create'?'#filename':'#files').value.trim();
-  if (!Name || !Name.endsWith('.db') || /[\\/:]/.test(Name) || Name.startsWith('.')) {
-   throw Error(command==='open' ? 'Select a project to open.' : 'Enter a project filename ending in .db.');
-  }
-  const names = await api('list');
-  if (command==='create' && names.includes(Name)) throw Error(`${Name} already exists. Select it and choose Open.`);
-  if (command==='open' && !names.includes(Name)) throw Error(`${Name} is no longer available. Refresh files and try again.`);
-  if (command==='open' && state.Path?.split(/[\\/]/).pop()===Name) {
-   selectProjectView(state.Borrowed ? 'run' : 'tree');
-   report(`${Name} is open. ${state.Borrowed ? 'Check Run Status for the current execution.' : 'Select a staged query in Project View.'}`);
-   return;
-  }
-  const switching = Boolean(state.ID);
-  if (!(await closeProject(Name))) return;
+ projectContent.querySelector('#refresh-models').onclick = async event=>{
+  const button = event.currentTarget;
+  const Name = projectContent.querySelector('#model-providers').value;
+  button.disabled = true;
   try {
-   const opened = await api(command,{Name});
-   documentProject = opened.ID;
-   renderState(opened);
-   report(command==='create' ? `Created ${Name}.` : `Opened ${Name}.`);
+   await api('refresh-models',{Name});
+   await readProviders(Name);
   } catch (error) {
-   if (switching) throw Error(`The previous project was closed. Could not open ${Name}: ${error.message}`);
-   throw error;
+   projectContent.querySelector('#model-configuration').textContent = error.message;
+  } finally {
+   button.disabled = !providerConnections.find(item=>item.ID===projectContent.querySelector('#model-providers').value)?.Configured;
   }
- });
+ };
  on('set-data-directory',async()=>{
   const Name = projectContent.querySelector('#data-directory').value.trim();
   await api('set-data-directory',{Name});
@@ -1070,8 +1089,33 @@ function projectPanel() {
   await openContext({Identifier:contextDraft.Identifier,Version:Number(history.value)});
   history.value = String(contextDraft.Version);
  });
- on('context-back',()=>showProjectView('tree'));
- on('context-stage',async()=>{
+ on('context-new',()=>openContext());
+ on('cancel-context-learning',async()=>{
+  await api('cancel-context-learning',{Name:contextDraft.Identifier});
+  await refreshContextLearning();
+ });
+ const learn = projectContent.querySelector('#context-learn');
+ learn.onchange = event=>action(async()=>{
+  const Enabled = event.target.checked;
+  try {
+   await api('set-context-learn',{Name:contextDraft.Identifier,Enabled});
+  } finally {
+   await refreshContextLearning();
+  }
+ });
+ projectContent.querySelector('#restore-context').onclick = ()=>action(async()=>{
+  if (!contextDraft?.Version) return;
+  if (contextChanged() && !await ask({title:'Restore this Context revision?',text:'Your current unstaged edits will be discarded.',confirmLabel:'Restore Revision'})) return;
+  projectContent.querySelector('#context-text').value = contextDraft.Text;
+  await stageContext();
+ });
+ projectContent.querySelector('#context-select').onchange = event=>action(async()=>{
+  const selected = event.target.value;
+  const ref = (catalog.Contexts ?? []).findLast(item=>item.Identifier===selected);
+  if (ref) await openContext(ref);
+  renderContextOptions();
+ });
+ async function stageContext() {
   if (!contextDraft) throw Error('Open a Context first.');
   const Identifier = projectContent.querySelector('#context-name').value.trim();
   if (!Identifier) throw Error('Enter a Context name.');
@@ -1088,65 +1132,21 @@ function projectPanel() {
   history.value = String(Version);
   history.hidden = false;
   report(`Staged ${Identifier}@${Version}. Save the project to keep this revision.`);
- });
+ }
+ on('context-stage',stageContext);
  on('markdown-example',async()=>{
   if (!await protect('Create Markdown example?')) return;
   const value = await api('create-markdown-example');
   setBuffer(value.query);
   documentProject = state.ID;
-  report('Staged Markdown queries and Contexts. Select MarkdownStructure before preprocessing.');
+  report('Staged Markdown entry points and Contexts.');
  });
- on('add-run-context',async()=>{
-  const selectedNames = new Set(selectedContexts.map(value=>JSON.parse(value)[0]));
-  const available = (catalog.Contexts ?? []).filter(ref=>!selectedNames.has(ref.Identifier));
-  const options = [];
-  for (const [name,latest] of new Map(available.map(ref=>[ref.Identifier,ref.Version]))) {
-   options.push({value:JSON.stringify([name,0]),label:`${name} (latest · revision ${latest})`});
-   for (const ref of available.filter(ref=>ref.Identifier===name)) {
-    options.push({value:JSON.stringify([name,ref.Version]),label:`${name} @ ${ref.Version}`});
-   }
-  }
-  if (!options.length || state.Borrowed) return;
-  const projectID = state.ID;
-  const choice = await ask({title:'Add Context',confirmLabel:'Add',inputs:[
-   {name:'context',label:'Context revision',value:options[0].value,options}
-  ]});
-  if (!choice || state.ID !== projectID || state.Borrowed) return;
-  selectedContexts.push(choice.context);
-  activeRunContext = choice.context;
-  renderRunStatus();
- });
- on('delete-run-context',()=>{
-  const index = selectedContexts.indexOf(activeRunContext);
-  if (index < 0 || state.Borrowed) return;
-  selectedContexts.splice(index,1);
-  activeRunContext = selectedContexts[index] ?? selectedContexts.at(-1);
-  renderRunStatus();
- });
- on('run-source',()=>runSource(false));
- on('run-model',()=>runSource(true));
+ on('run-source',runEntry);
  on('accept-result',async()=>{
   if (!latestRun) throw Error('There is no run to accept.');
-  const label = projectContent.querySelector('#result-root').value.trim();
-  const id = await api('accept-execution',{Name:label,RunID:latestRun.ID});
-  lastAcceptedResult = {id,label};
+  await api('accept-execution',{RunID:latestRun.ID});
   report('Verified result accepted. Save Project to keep it in Executions.');
  });
- for (const [id,prefix] of [['inspect-result',''],['inspect-provenance','__executions/']]) {
-  on(id,async()=>{
-   const label = projectContent.querySelector('#result-root').value.trim();
-   const selected = projectContent.querySelector('#run-document').value;
-   const root = lastAcceptedResult?.label === label ? lastAcceptedResult.id : label || selected;
-   if (!root) throw Error('Accept a result or select a document to inspect.');
-   const Name = prefix + root;
-   const value = await api('inspect',{Name});
-   inspectedAgent = undefined;
-   renderInspector();
-   if (inspectorContent) inspectorContent.querySelector('#object-preview').textContent = JSON.stringify(value,null,2);
-   dock.getPanel('inspector').api.setActive();
-   report(`Inspecting named root ${Name}.`);
-  });
- }
  renderNavigation();
  renderRunStatus();
  return {element:projectContent,init(){},dispose(){projectContent=null;}};
@@ -1204,10 +1204,10 @@ async function stageDefinition(workspaceOnly) {
 }
 function editorPanel() {
  const content = element(`<div class="editor-toolbar"><strong id="method-path"></strong><button id="stage">Stage class changes</button><span id="buffer-state"></span></div>
- <details><summary>Definition properties</summary><div class="identity"><label>Kind <select id="kind"><option>query</option><option>agent</option></select></label><label>Identifier <input id="identifier" value="example"></label><label>Revision <input id="version" type="number" min="1" value="1"></label></div>
- <button id="load">Load exact revision</button><button id="close-document">Close document</button>
- <div id="method-properties" hidden><div class="identity"><label>Protocol <input id="protocol"></label><label>Selector <input id="selector"></label></div></div></details><div id="editor"></div><div id="builtin-reference-panel"><button id="leave-builtin-reference">Back to editor</button><pre id="builtin-reference" aria-label="Built-in method reference"></pre></div>`);
- builtinReference = content.querySelector('#builtin-reference');
+ <details class="definition-properties"><summary>Definition properties</summary><div class="identity"><label>Kind <select id="kind"><option>query</option><option>agent</option></select></label><label>Identifier <input id="identifier" value="example"></label><label>Revision <input id="version" type="number" min="1" value="1"></label></div>
+ <div class="definition-actions"><button id="load">Load exact revision</button><button id="close-document">Close document</button></div>
+ <div id="method-properties" hidden><div class="identity"><label>Protocol <input id="protocol"></label><label>Selector <input id="selector"></label></div></div></details><div id="editor"></div><div id="builtin-reference-panel"><div class="editor-toolbar"><strong>Built-in reference</strong><button id="leave-builtin-reference">Back to editor</button></div><div id="builtin-reference"></div></div>`);
+ builtinReference = new EditorView({state:makeState('',true),parent:content.querySelector('#builtin-reference')});
  content.querySelector('#leave-builtin-reference').onclick = () => {
   selectedBuiltin = undefined;
   renderNavigation();
@@ -1239,11 +1239,20 @@ function editorPanel() {
   documentProject=state.ID;setBuffer({Kind:'query',Identifier:'example',Version:1,Text:''});report('Document closed. Staged project revisions remain available.');
  });
  changed();
- const resize=new ResizeObserver(()=>editor?.requestMeasure());resize.observe(content);
- return {element:content,init(){},layout(){editor.requestMeasure();},onShow(){editor.requestMeasure();},dispose(){resize.disconnect();editor.destroy();editor=null;builtinReference=null;}};
+ const measure = ()=>{editor?.requestMeasure();builtinReference?.requestMeasure();};
+ const resize = new ResizeObserver(measure);
+ resize.observe(content);
+ return {element:content,init(){},layout:measure,onShow:measure,dispose(){
+  resize.disconnect();
+  editor.destroy();
+  builtinReference.destroy();
+  editor = builtinReference = null;
+ }};
+
 }
 function activityPanel() {
 	activityContent=element('<h2>Current execution</h2><p id="connection">Connecting notifications…</p><pre id="run">No source execution yet.</pre>');
+ activityContent.classList.add('output-panel');
  renderEvaluation();
  return {element:activityContent,init(){},dispose(){activityContent=null;}};
 }
@@ -1264,7 +1273,7 @@ function browserPanel() {
 }
 function renderClassProperties() {
  if (!propertiesContent) return;
- const builtin = classes.find(item => item.Class === selectedBuiltin && item.Builtin);
+ const builtin = selectedClassReference();
  const source = propertiesContent.querySelector('#source-properties');
  const reference = propertiesContent.querySelector('#builtin-class-properties');
  source.hidden = Boolean(selectedBuiltin) || !sourceDefinition;
@@ -1304,7 +1313,8 @@ function classPropertiesPanel() {
 }
 
 function effectiveClassMethods() {
- const selected = selectedBuiltin ?? sourceDefinition?.class;
+ if (browserReferences.has(selectedBuiltin)) return [];
+ const selected = selectedClassReference()?.Class ?? sourceDefinition?.class;
  if (!selected) return [];
  const byClass = new Map(classes.map(item => [item.Class,item]));
  const methods = new Map();
@@ -1330,7 +1340,7 @@ function effectiveClassMethods() {
 
 function renderAllMethods() {
  if (!allMethodsContent) return;
- const selected = selectedBuiltin ?? sourceDefinition?.class;
+ const selected = selectedClassReference()?.Class ?? sourceDefinition?.class;
  const list = allMethodsContent.querySelector('ul');
  const entries = effectiveClassMethods();
  const heading = allMethodsContent.querySelector('h2');
@@ -1357,21 +1367,40 @@ function allMethodsPanel() {
  return {element:allMethodsContent,init(){},dispose(){allMethodsContent=null;}};
 }
 
-function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run staged workspace</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>action(()=>runSource(isModelExample()));const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
+function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
 function renderTranscript(text) {
  transcriptText = text;
- const output = transcriptContent?.querySelector('pre');
- if (output && output.textContent !== text) output.textContent = text;
+ const output = document.querySelector('#transcript-output');
+ if (!output) return;
+ if (output.textContent !== text) output.textContent = text;
 }
 
 function transcriptPanel() {
- transcriptContent = element('<h2>Transcript</h2><pre aria-label="Run output"></pre>');
- renderTranscript(transcriptText);
- return {element:transcriptContent,init(){},dispose(){transcriptContent=null;}};
+ const content = element('<h2>Transcript</h2><pre id="transcript-output" aria-label="Run output" tabindex="0"></pre>');
+ content.classList.add('output-panel');
+ content.querySelector('pre').textContent = transcriptText;
+ return {element:content,init(){},dispose(){}};
+}
+
+function renderRunOutput(panel = document.querySelector('#run-output')) {
+ if (!panel) return;
+ const result = latestOutcome;
+ const output = result?.class === 'String'
+  ? (result.value ?? '') + (result.truncated ? '\n[Preview truncated]' : '')
+  : result ? JSON.stringify(result,null,2) : modelOutputText;
+ if (panel.textContent !== output) panel.textContent = output;
+}
+
+function runOutputPanel() {
+ const content = element('<h2>Run Output</h2><pre id="run-output" aria-label="Run output" tabindex="0"></pre>');
+ content.classList.add('output-panel');
+ renderRunOutput(content.querySelector('pre'));
+ return {element:content,init(){},dispose(){}};
 }
 
 function inspectorPanel() {
  inspectorContent = element('<h2>Inspector</h2><pre id="object-preview">No result produced.</pre><pre id="agent-definition" aria-label="Agent definition" hidden></pre>');
+ inspectorContent.classList.add('output-panel');
  renderInspector();
  return {element:inspectorContent,init(){},dispose(){inspectorContent=null;}};
 }
@@ -1379,9 +1408,46 @@ function debuggerPanel() {
  const content = element('<p>Stepping and breakpoints are unavailable. See Evaluations for the execution trace.</p>');
  return {element:content,init(){},dispose(){}};
 }
-const components = {project:projectPanel,browser:browserPanel,properties:classPropertiesPanel,methods:allMethodsPanel,
- editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
-const layoutVersion = 7;
+const projectTabs = [
+ ['project','Project','tree'],
+ ['contexts','Contexts','context'],
+ ['provider','Models','model'],
+ ['run-status','Run Status','run'],
+];
+const leftTabs = [
+ projectTabs[0],['browser','Classes'],['properties','Details'],
+ projectTabs[2],projectTabs[1],projectTabs[3],
+];
+let providerConnections = [];
+const projectHosts = new Map();
+let modelConfigurationPending = false;
+
+let projectViewHost;
+function projectTab(id) {
+ const host = document.createElement('div');
+ host.className = 'project-tab-host';
+ const panel = id === 'project' ? projectPanel() : null;
+ if (panel) host.append(panel.element);
+ projectHosts.set(id,host);
+ return {element:host,init(){},dispose(){
+  projectHosts.delete(id);
+  if (panel) {
+   panel.dispose();
+   projectViewHost = undefined;
+  }
+ }};
+}
+function classDetailsPanel() {
+ const properties = classPropertiesPanel(), methods = allMethodsPanel();
+ const content = element('');
+ content.classList.add('class-details');
+ content.append(properties.element,methods.element);
+ return {element:content,init(){},dispose(){properties.dispose();methods.dispose();}};
+}
+const components = {...Object.fromEntries(projectTabs.map(([id])=>[id,()=>projectTab(id)])),
+ browser:browserPanel,properties:classDetailsPanel,
+ editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,'run-output':runOutputPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
+const layoutVersion = 13;
 const permanentTab = 'permanent';
 const workbench = document.querySelector('#workspace');
 
@@ -1394,7 +1460,7 @@ workbench.addEventListener('keydown', event => {
 }, {capture:true});
 
 const dock = createDockview(workbench,{
- theme:themeGithubLightSpaced,
+ theme:themeNordSpaced,
  disableFloatingGroups:true,
  defaultTabComponent:permanentTab,
  getTabContextMenuItems:()=>[],
@@ -1411,40 +1477,92 @@ const dock = createDockview(workbench,{
 });
 function configureProjectGroup() {
  const group = dock.getPanel('project').group;
- if (group.panels.length !== 1) throw Error('Project must have its own group');
- group.model.header.hidden = true;
+ if (leftTabs.some(([id])=>dock.getPanel(id)?.group !== group) || group.panels.length !== leftTabs.length) throw Error('Invalid Workbench group');
+ group.model.header.hidden = false;
  group.api.locked = true;
-}
-
-const classTabs = [['properties','Class Properties'],['methods','All Methods']];
-
-function addClassTabs() {
- let referencePanel = 'browser';
- for (const [id,title] of classTabs) {
-  dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel,direction:'within'}});
-  referencePanel = id;
- }
+ const panel = group.activePanel;
+ if (panel) activateProjectTab(panel.id);
 }
 
 function defaults() {
- dock.addPanel({id:'project',component:'project',title:'Project',renderer:'always',minimumWidth:150});
- configureProjectGroup();
- dock.addPanel({id:'browser',component:'browser',title:'Browser',minimumWidth:165,position:{referencePanel:'project',direction:'right'}});
- addClassTabs();
- dock.addPanel({id:'editor',component:'editor',title:'Editor',position:{referencePanel:'browser',direction:'right'}});
- for (const [id,title] of [['workspace','Workspace'],['inspector','Inspector'],['debugger','Debugger'],['activity','Evaluations']]) {
-  dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel:'editor',direction:'within'}});
+ for (const [index,[id,title]] of leftTabs.entries()) {
+  dock.addPanel({id,component:id,title,renderer:'always',minimumWidth:230,
+   position:id==='project' ? undefined : {referencePanel:'project',direction:'within',index}});
  }
- addTranscriptTab();
+ configureProjectGroup();
+ dock.addPanel({id:'editor',component:'editor',title:'Editor',position:{referencePanel:'project',direction:'right'}});
+ for (const [index,[id,title]] of [['workspace','Workspace'],['transcript','Transcript'],['run-output','Run Output'],['inspector','Inspector'],['debugger','Debugger'],['activity','Evaluations']].entries()) {
+  dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel:'editor',direction:'within',index:index+1}});
+ }
  const width = document.querySelector('#workspace').clientWidth;
- dock.getPanel('project').group.api.setSize({width: Math.max(150,Math.round(width * 0.18))});
- dock.getPanel('browser').group.api.setSize({width: Math.max(165,Math.round(width * 0.2))});
+ dock.getPanel('project').group.api.setSize({width: Math.max(230,Math.round(width * 0.37))});
  dock.getPanel('project').api.setActive();
+ activateProjectTab('project');
  dock.getPanel('editor').api.setActive();
 }
-function addTranscriptTab() {
- dock.addPanel({id:'transcript',component:'transcript',title:'Transcript',renderer:'always',inactive:true,
-  position:{referencePanel:'workspace',direction:'within',index:dock.getPanel('workspace').group.panels.findIndex(panel=>panel.id==='workspace')+1}});
+function migrateLayout(saved) {
+ const data = saved.layout;
+ const oldLeft = new Set([...leftTabs.map(([id])=>id),'creation','methods','transcript']);
+ const oldProject = data.panels?.project;
+ if (!oldProject) throw Error('Missing Project layout');
+ let workbenchGroup;
+ function clean(node) {
+  if (node.type==='branch') {
+   const children = node.data.map(clean).filter(Boolean);
+   return children.length ? {...node,data:children} : undefined;
+  }
+  if (node.type!=='leaf') throw Error('Unknown group');
+  const group = node.data;
+  const retained = group.views.filter(id=>!oldLeft.has(id));
+  if (group.views.includes('project')) workbenchGroup = group.id;
+  if (!retained.length) return undefined;
+  const activeView = retained.includes(group.activeView) ? group.activeView : retained[0];
+  return {...node,data:{...group,views:retained,activeView}};
+ }
+ const editorGrid = clean(data.grid.root);
+ if (!workbenchGroup || !editorGrid?.data.length) throw Error('Invalid legacy layout');
+ const panels = Object.fromEntries(Object.entries(data.panels).filter(([id])=>!oldLeft.has(id)));
+ for (const [id,title] of leftTabs) panels[id] = {...oldProject,id,title,contentComponent:id,renderer:'always'};
+ const width=data.grid.width;
+ const size=Math.round(width * 0.37);
+ const groupID='j12-workbench';
+ const workbenchNode={type:'leaf',size,data:{id:groupID,views:leftTabs.map(([id])=>id),activeView:'project'}};
+ const remaining=width-size;
+ const right=data.grid.orientation==='HORIZONTAL'
+  ? editorGrid.data.map(node=>({...node,size:Math.round((node.size ?? width)*remaining/width)}))
+  : [{...editorGrid,size:remaining}];
+ const containsGroup = (node,id) => node.type==='leaf' ? node.data.id===id : node.data.some(child=>containsGroup(child,id));
+ const activeGroup=containsGroup(editorGrid,data.activeGroup) ? data.activeGroup : groupID;
+ return {...data,panels,activeGroup,
+  grid:{...data.grid,orientation:'HORIZONTAL',root:{type:'branch',size:width,data:[workbenchNode,...right]}}};
+}
+
+function updateWorkbenchTabs(layout) {
+ const ids = leftTabs.map(([id])=>id);
+ function reorder(node) {
+  if (node.type==='branch') {
+   node.data.forEach(reorder);
+  } else if (node.data.views.includes('project')) {
+   if (node.data.views.length!==ids.length || !ids.every(id=>node.data.views.includes(id))) throw Error('Invalid Workbench group');
+   node.data.views = ids;
+  }
+ }
+ for (const [id,title] of leftTabs) layout.panels[id].title = title;
+ reorder(layout.grid.root);
+ return layout;
+}
+
+function insertSavedTab(layout, after, id, title) {
+ function insert(node) {
+  if (node.type==='branch') return node.data.some(insert);
+  const index = node.data.views.indexOf(after);
+  if (index<0) return false;
+  node.data.views.splice(index+1,0,id);
+  return true;
+ }
+ if (!insert(layout.grid.root)) throw Error('Missing reference panel');
+ layout.panels[id] = {...layout.panels[after],id,title,contentComponent:id};
+ return layout;
 }
 
 function restore() {
@@ -1452,20 +1570,21 @@ function restore() {
   const raw=storage.get(layoutKey);
   if(!raw){defaults();return;}
   if(raw.length>100000)throw Error();
-  const saved=JSON.parse(raw),data=saved.layout;
-	  const addProperties = saved.version === 5;
-  const migrate = addProperties || saved.version === 6;
-	  if((!migrate && saved.version!==layoutVersion) || !data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
+  const saved=JSON.parse(raw);
+  let data=saved.layout;
+  if(!data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
+  const migrate=[5,6,7,8,9,10,11,12].includes(saved.version);
+  if(saved.version===10) data=updateWorkbenchTabs(data);
+  else if(saved.version<10 && migrate) data=migrateLayout(saved);
+  else if(!migrate && saved.version!==layoutVersion)throw Error();
+  if(migrate && saved.version<12) insertSavedTab(data,'workspace','transcript','Transcript');
+  if(migrate) insertSavedTab(data,'transcript','run-output','Run Output');
   const entries=Object.entries(data.panels ?? {});
-	  const expected = Object.keys(components).filter(id=>(!migrate || id!=='transcript') && (!addProperties || !classTabs.some(([tab])=>tab===id)));
-	  if(entries.length!==expected.length || !entries.every(([id,p])=>expected.includes(id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
-  data.panels.project.title = 'Project';
+  if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>Object.hasOwn(components,id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
   dock.fromJSON(data);
   configureProjectGroup();
-  if (addProperties) addClassTabs();
-  if (migrate) addTranscriptTab();
   if(dock.panels.length!==Object.keys(components).length)throw Error();
-  if (migrate) storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
+  if(migrate) storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
  }catch {dock.clear();defaults();storage.remove(layoutKey);report('Invalid or incompatible layout reset.',true);}
 }
 restore();
@@ -1489,74 +1608,173 @@ async function resetLayout() {
  refresh().catch(error=>report(error.message,true));
 }
 document.querySelector('#reset').onclick=resetLayout;
+function activateProjectTab(id, view) {
+ const entry = projectTabs.find(([tab])=>tab===id);
+ const host = projectHosts.get(id);
+ if (!entry || !host || !projectContent) return;
+ if (projectViewHost !== id || view) {
+  host.append(projectContent);
+  projectViewHost = id;
+  showProjectView(view ?? entry[2]);
+ }
+ if (id==='contexts') { renderContextOptions(); void refreshContextLearning(); }
+ if (id==='provider' && modelConfiguration === undefined) loadModelConfiguration();
+}
 function selectProjectView(view) {
- showProjectView(view);
- dock.getPanel('project').api.setActive();
+ const id = projectTabs.find(([, ,defaultView])=>defaultView===view)?.[0] ?? 'project';
+ activateProjectTab(id,view);
+ dock.getPanel(id).api.setActive();
+}
+subscriptions.push(dock.onDidActivePanelChange(({panel})=>activateProjectTab(panel?.id)));
+
+async function switchProject(command, Name) {
+ if (command==='open' && state.Path?.split(/[\\/]/).pop()===Name) {
+  selectProjectView(state.Borrowed ? 'run' : 'tree');
+  report(`${Name} is open. ${state.Borrowed ? 'Check Run Status for the current execution.' : 'Select a staged query in Project View.'}`);
+  return;
+ }
+ const switching = Boolean(state.ID);
+ if (!(await closeProject(Name))) return;
+ try {
+  const opened = await api(command,{Name});
+  documentProject = opened.ID;
+  renderState(opened);
+  selectProjectView('tree');
+  report(command==='create' ? `Created ${Name}.` : `Opened ${Name}.`);
+ } catch (error) {
+  if (switching) throw Error(`The previous project was closed. Could not open ${Name}: ${error.message}`);
+  throw error;
+ }
 }
 
-const projectMenu = document.querySelector('#project-menu');
-const settingsMenu = document.querySelector('#settings-menu');
-projectMenu.addEventListener('click',event=>{
- const command = event.target.dataset.command;
- if (!command) return;
- projectMenu.open = false;
+async function manageProjects() {
+ const names = await api('list');
+ const dialog = document.querySelector('#project-manager-dialog');
+ const form = dialog.querySelector('form');
+ const existing = form.elements.existing;
+ const filename = form.elements.filename;
+ const error = form.querySelector('[data-error]');
+ const create = form.querySelector('[value="create"]');
+ const current = state.Path?.split(/[\\/]/).pop();
+ const choices = names.map(name=>new Option(name===current ? name+' (open)' : name,name));
+ existing.replaceChildren(...choices);
+ existing.value = names.includes(current) ? current : names[0] ?? '';
+ existing.disabled = names.length===0;
+ form.querySelector('[data-empty]').hidden = names.length>0;
+ form.querySelector('[value="open"]').disabled = existing.disabled;
+ form.querySelector('[value="save"]').disabled = !state.ID || state.Borrowed;
+ form.querySelector('[value="close"]').disabled = !state.ID;
+ filename.value = '';
+ error.hidden = true;
+ create.hidden = form.querySelector('[data-filename]').hidden = true;
+ form.querySelector('[data-new]').onclick = ()=>{
+  create.hidden = form.querySelector('[data-filename]').hidden = false;
+  filename.focus();
+ };
+ form.onsubmit = event=>{
+  const command = event.submitter?.value;
+  if (!command) {
+   event.preventDefault();
+   return;
+  }
+  if (command!=='create') return;
+  const name = filename.value.trim();
+  const invalid = !name.endsWith('.db') || /[\\/:]/.test(name) || name.startsWith('.');
+  error.textContent = invalid ? 'Enter a project filename ending in .db.'
+   : names.includes(name) ? name+' already exists. Select it and choose Open.' : '';
+  error.hidden = !error.textContent;
+  if (!error.hidden) {
+   event.preventDefault();
+   filename.focus();
+  }
+ };
+ filename.onkeydown = event=>{
+  if (event.key!=='Enter' || event.isComposing) return;
+  event.preventDefault();
+  form.requestSubmit(create);
+ };
+ dialog.returnValue = 'cancel';
+ const command = await new Promise(resolve=>{
+  dialog.addEventListener('close',()=>resolve(dialog.returnValue),{once:true});
+  dialog.showModal();
+ });
  switch (command) {
-  case 'tree':
-   selectProjectView('tree');
-   break;
-  case 'create':
-  case 'open':
-   selectProjectView('files');
-   projectContent.querySelector(command === 'create' ? '#filename' : '#files').focus();
-   break;
+  case 'create': await switchProject(command,filename.value.trim()); break;
+  case 'open': if (existing.value) await switchProject(command,existing.value); break;
   case 'save':
-   action(async()=>{
-    await api('save');
-    report(dirty() || workspaceChanged() ? 'Project saved. Editor drafts are still in your browser.' : 'Project saved.');
-   });
+   await api('save');
+   report(dirty() || workspaceChanged() ? 'Project saved. Editor drafts are still in your browser.' : 'Project saved.');
    break;
-  case 'close':
-   action(async()=>{
-    if (!state.ID) {report('No project is open.');return;}
-    if (await closeProject()) report('Project closed.');
-   });
-   break;
+  case 'close': if (await closeProject()) report('Project closed.'); break;
  }
-});
-function renderModelConfiguration() {
+}
+document.querySelector('#project-manager').onclick = ()=>action(manageProjects);
+const settingsMenu = document.querySelector('#settings-menu');
+function renderModelConfiguration(preferred) {
  const providers = projectContent.querySelector('#model-providers');
- const provider = modelConfiguration?.Provider;
- providers.replaceChildren(...(provider ? [new Option(provider,provider,true,true)] : []));
- providers.disabled = !provider;
+ const selection = preferred ?? providers.value;
+ providers.replaceChildren(...providerConnections.map(connection=>new Option(
+  connection.ID==='environment' ? connection.Provider : connection.ID,connection.ID,false,connection.ID===selection)));
+ if (!providers.value && providers.options.length) providers.selectedIndex = 0;
+ providers.disabled = !providers.options.length;
  renderProviderModels();
 }
 
 function renderProviderModels() {
- const provider = projectContent.querySelector('#model-providers').value;
+ const id = projectContent.querySelector('#model-providers').value;
+ const provider = providerConnections.find(item=>item.ID===id);
  const models = projectContent.querySelector('#provider-models');
- const model = provider === modelConfiguration?.Provider ? modelConfiguration.Model : '';
- models.replaceChildren(...(model ? [new Option(model,model,true,true)] : []));
- models.disabled = !model;
+ const available = provider?.Models ?? (id==='environment' && modelConfiguration?.Model ? [modelConfiguration.Model] : []);
+ models.replaceChildren(...available.map(model=>new Option(model,model)));
+ if (models.options.length) models.selectedIndex = 0;
+ models.disabled = !available.length;
+ projectContent.querySelector('#refresh-models').disabled = !provider?.Configured;
  projectContent.querySelector('#model-configuration').textContent = modelConfiguration === undefined
-  ? 'Checking host configuration…' : model ? '' : 'Model execution is unavailable.';
+  ? 'Checking host configuration…' : provider?.Configured ? ''
+   : provider ? 'Enter a session API key to use this connection.' : 'Register a connection or configure OpenAI at launch.';
 }
 
+async function readProviders(preferred) {
+ providerConnections = await api('providers');
+ renderModelConfiguration(preferred);
+}
+
+function loadModelConfiguration() {
+ if (modelConfigurationPending) return;
+ modelConfigurationPending = true;
+ api('model-configuration').then(value=>{
+  modelConfiguration = value;
+  return readProviders();
+ }).catch(error=>{
+  projectContent.querySelector('#model-configuration').textContent = 'Could not read host configuration.';
+  report(error.message,true);
+ }).finally(()=>{modelConfigurationPending = false;});
+}
 settingsMenu.addEventListener('click',event=>{
  const view = event.target.dataset.view;
  if (!view) return;
  settingsMenu.open = false;
  selectProjectView(view);
- if (view === 'model' && modelConfiguration === undefined) {
-  api('model-configuration').then(value=>{
-   modelConfiguration = value;
-   renderModelConfiguration();
-  }).catch(error=>{
-   projectContent.querySelector('#model-configuration').textContent = 'Could not read host configuration.';
-   report(error.message,true);
-  });
- }
 });
 window.addEventListener('beforeunload',event=>{if(dirty() || workspaceChanged() || state.Dirty){event.preventDefault();event.returnValue='';}});
+const learningStatusTimer = setInterval(()=>{
+ if (projectViewHost==='contexts' && !state.Borrowed && contextDraft?.Identifier) {
+  const projectID = state.ID;
+  void api('navigation').then(value=>{
+   if (state.ID !== projectID || state.Borrowed || projectViewHost !== 'contexts') return;
+   catalog = value;
+   renderContextOptions();
+   const history = projectContent.querySelector('#context-history');
+   const versions = catalog.Contexts.filter(item=>item.Identifier===contextDraft?.Identifier);
+   if (history.options.length !== versions.length) {
+    history.replaceChildren(...versions.map(item=>new Option('Revision '+item.Version,item.Version)));
+    history.value = String(contextDraft?.Version);
+   }
+   return refreshContextLearning();
+  }).catch(()=>{});
+ }
+},2000);
+subscriptions.push({dispose(){clearInterval(learningStatusTimer);}});
 const source=new EventSource('/events?token='+encodeURIComponent(token));
 source.addEventListener('workspace',event=>{
  const update = JSON.parse(event.data);
@@ -1572,7 +1790,10 @@ source.addEventListener('workspace',event=>{
  pendingFileWrite = update.fileWrite;
  latestOutcome = update.preview;
  renderTranscript(update.transcript ?? "");
+ modelOutputText = update.modelOutput ?? "";
+ renderRunOutput();
  renderProjectTree();
+ renderContextOptions();
  renderRunStatus();
  renderEvaluation();
  activityContent.querySelector('#connection').textContent='Notifications connected.';

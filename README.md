@@ -38,14 +38,16 @@ browser is provided. Tabs using the same launch URL share one project workspace.
 
 See the [getting-started guide](docs/getting-started.md) for a complete query class example.
 
-Use the **Project** menu to create, open, save, or close a project. The left
-panel opens on **Project View**, with stacked Queries, Agents, and Executions
-lists. **Settings → Demo** and **Settings → Run Status** each replace the lists
-in the same panel. Use **Project → Project View** to return.
-The middle **Browser** shows classes by inheritance, with their protocols and
-methods below. The right workbench
-contains **Editor**, **Workspace**, **Transcript**, **Inspector**, **Debugger**, and
-**Evaluations**. Evaluations shows execution records and traces.
+The left Workbench group has six tabs. Use **Project Manager** to see existing projects, create or open a project,
+save it, or close it. The **Project** tab shows
+Queries, Agents, Contexts, and Executions. **Contexts** manages Context
+revisions and Learn. **Models** registers OpenAI connections and refreshes
+model catalogs. **Run Status** sets up runs, streams model replies, and accepts
+verified results. **Classes** shows the class tree, protocols, and
+methods. **Details** shows the selected class and all its methods.
+The right group has **Editor**, **Workspace**, **Inspector**,
+**Debugger**, and **Evaluations**. **Transcript** and **Run Output** follow **Workspace**.
+The Class Browser groups references under Object, SmalltalkAI, and AI.
 
 Create a class and choose its superclass, then add a protocol and method. A
 protocol is persisted with its first method. **Stage class changes** creates an
@@ -58,11 +60,9 @@ headers and descriptions. The superclass picker offers
 eligible built-ins and staged project classes. Older revisions and plain text
 definitions remain available via **Definition properties**.
 
-The class browser group has three tabs. **Browser** shows the class tree,
-protocols, and methods. **Class Properties** shows the class name, superclass,
-and source instance variables. Set the superclass and instance variables before
-the first stage. **All Methods** lists effective selectors, labeled and colored
-by whether they are own or inherited, with their defining class. Class deletion is staged and
+In **Class Details**, set the superclass and instance variables before the
+first stage. Its method list labels each selector with its defining class
+and whether it is own or inherited. Class deletion is staged and
 requires deleting any subclasses first. Deleting a method or protocol edits the
 class draft. A protocol deletion removes its methods, so stage the class before
 saving. Historical revisions and existing instances are retained. The IDE prints the
@@ -73,13 +73,13 @@ to move keyboard focus out of an editor.
 
 For the deterministic example, open a project, choose
 **Create ReviewNotes example** in **Settings → Demo**, and save the project.
-Choose **Run staged workspace** in **Workspace** or **Run staged source** in
-**Settings → Run Status**. This runs the exact query revision through the bounded Smalltalk
+Select **ReviewNotes run** in **Run Status** and click **Run**. This invokes
+`ReviewNotes new run` from the exact staged definition through the bounded Smalltalk
 interpreter and mandatory owned-result verifier without a model provider or key.
 The copied Inspector preview and Evaluations show the run result. Failed or
 cancelled source runs return project ownership automatically and keep their
 diagnostics in Evaluations. Use **Finish run** in **Run Status** after a successful
-run. **Accept verified result** stages the object and its execution record under the chosen **Saved result name**.
+run. **Accept verified result** stages the object and its execution record with a generated name.
 **Save Project** commits both.
 After reopening, load and run the exact source revision again. Run never saves or
 uses a dirty browser buffer. Replacing a named root requires confirmation.
@@ -88,7 +88,9 @@ The OpenAI ReviewNotes example uses an explicit `Model complete:` send to get a
 summary. Configure `OPENAI_API_KEY` and `OPENAI_MODEL` in the host environment
 before starting the IDE and confirm the request in the Workbench. The
 [OpenAI example in the guide](docs/getting-started.md#5-summarize-review-notes-with-openai)
-covers setup, inspection, and saving the result with its model provenance.
+covers the default-model demo. For an explicit model, register a named
+connection and choose it by connection ID and exact model ID in Smalltalk.
+See [model selection and Prompt composition](internal/smalltalk/README.md#run-inputs-and-json-object-mapping).
 
 The [source dialect](internal/smalltalk/README.md) includes lexical blocks, lazy
 Boolean conditionals, and ordered collection and Dictionary iteration. The
@@ -105,9 +107,10 @@ unsaved shutdown. Browser revisions must contain valid UTF-8 text.
 Activity observes copied run metadata. Disconnecting the browser never cancels a
 run. Cancel run signals cancellation; Release execution joins the runner and
 returns project ownership. While execution owns a project, even after terminal
-completion, save/close/revision access remains busy until release. Execution has
-a service-owned five-second deadline and bounded source, AST, step, depth, preview,
-and trace limits.
+completion, save/close/revision access remains busy until release. Local runs
+have a five-second deadline and model runs share a 45-second deadline across
+up to four foreground completions. Source, AST, step, depth, preview, and
+trace limits also apply.
 
 Browser acceptance tests are supplied but have not passed in the restricted
 implementation environment because loopback listeners are denied. Frontend

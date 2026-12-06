@@ -48,26 +48,35 @@ type State struct {
 //
 // Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14.
 type Service struct {
-	model           string
-	complete        smalltalk.TextCompletion
-	modelRun        bool
-	savedExecutions []SavedExecution
-	borrowedCatalog Navigation
-	mu              sync.Mutex
-	bindings        object.Bindings
-	builder         project.BindingBuilder
-	project         *project.Project
-	runner          *agent.Runner
-	run             *agent.Run
-	runCancel       context.CancelFunc
-	state           State
-	observation     sync.Mutex
-	preview         *object.PreviewNode
-	result          *object.Object
-	trace           []string
-	transcript      strings.Builder
-	transcriptFull  bool
-	fileWrite       *fileWrite
+	model                       string
+	providers                   providerRegistry
+	complete                    smalltalk.TextCompletion
+	stream                      StreamingCompletion
+	modelRun                    bool
+	savedExecutions             []SavedExecution
+	borrowedCatalog             Navigation
+	mu                          sync.Mutex
+	bindings                    object.Bindings
+	builder                     project.BindingBuilder
+	project                     *project.Project
+	runner                      *agent.Runner
+	run                         *agent.Run
+	runCancel                   context.CancelFunc
+	state                       State
+	observation                 sync.Mutex
+	preview                     *object.PreviewNode
+	result                      *object.Object
+	trace                       []string
+	completions                 []CompletionReference
+	modelOutput                 strings.Builder
+	contextEdits                *contextEdits
+	learningInput               *learningInput
+	learningName, learningState string
+	learningCancel              context.CancelFunc
+	pendingLearned              *learnedRevision
+	transcript                  strings.Builder
+	transcriptFull              bool
+	fileWrite                   *fileWrite
 }
 
 // New creates a workspace with a copied trusted native binding registry.
@@ -251,7 +260,7 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -280,17 +289,22 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 		}},
 		{Class: "Model", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "completion", Selector: "complete:", Header: "complete: aPrompt", Owner: "Model class",
-			Description: "Return the model reply as a String. Requires a configured model execution agent and allows one completion per run.",
-		}, {
-			Protocol: "completion", Selector: "completeWithContext:", Header: "completeWithContext: aPrompt", Owner: "Model class",
-			Description: "Complete the prompt with the Context revision selected for the run.",
+			Description: "Return the model reply as a String. Accepts a String or a composed Prompt.",
 		}}},
-		{Class: "QueryInput", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
-			{Protocol: "accessing", Selector: "documentJSON", Header: "documentJSON", Owner: "QueryInput class", Description: "Return the selected result as JSON text, or nil."},
+		{Class: "Models", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
+			Protocol: "selection", Selector: "choose:model:", Header: "choose: connectionID model: modelID", Owner: "Models class",
+		}}},
+		{Class: "Prompt", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "creation", Selector: "new:", Header: "new: instructions", Owner: "Prompt class"},
+			{Protocol: "composition", Selector: "append:", Header: "append: aString", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "addContext:", Header: "addContext: aName", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "addContext:improving:", Header: "addContext: aName improving: anInstruction", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "addContext:revision:", Header: "addContext: aName revision: aVersion", Owner: "Prompt"},
+			{Protocol: "accessing", Selector: "documentJSON", Header: "documentJSON", Owner: "Prompt class"},
 		}},
-		{Class: "RunInput", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
-			{Protocol: "accessing", Selector: "contextText", Header: "contextText", Owner: "RunInput class", Description: "Return the selected Context text, or nil."},
-			{Protocol: "accessing", Selector: "document", Header: "document", Owner: "RunInput class", Description: "Return the selected JSON document text, or nil."},
+		{Class: "Contexts", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "editing", Selector: "add:contents:", Header: "add: aName contents: aString", Owner: "Contexts class"},
+			{Protocol: "editing", Selector: "update:content:", Header: "update: aName content: aBlock", Owner: "Contexts class"},
 		}},
 		{Class: "JSON", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "decoding", Selector: "decode:", Header: "decode: aString", Owner: "JSON class",
@@ -308,10 +322,13 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			{Protocol: "converting", Selector: "asObject", Header: "asObject", Owner: "JSONDocument", Description: "Return a detached Smalltalk value for the entire document."},
 			{Protocol: "converting", Selector: "asJSONString", Header: "asJSONString", Owner: "JSONDocument", Description: "Serialize the entire document to JSON text."},
 		}},
-		{Class: "Transcript", Builtin: true, Methods: []object.MethodReference{{
-			Protocol: "output", Selector: "show:", Header: "show: aString", Owner: "Transcript class",
-			Description: "Append a line to the current run's Transcript and return the String.",
-		}}},
+		{Class: "Transcript", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "output", Selector: "show:", Header: "show: aString", Owner: "Transcript class", Description: "Append a String."},
+			{Protocol: "output", Selector: "cr", Header: "cr", Owner: "Transcript class", Description: "Append a line break."},
+			{Protocol: "output", Selector: "tab", Header: "tab", Owner: "Transcript class", Description: "Append a horizontal tab."},
+			{Protocol: "output", Selector: "space", Header: "space", Owner: "Transcript class", Description: "Append a space."},
+			{Protocol: "output", Selector: "clear", Header: "clear", Owner: "Transcript class", Description: "Clear the current run's output."},
+		}},
 	} {
 		if class, exists := s.project.Runtime().Class(entry.Class); exists && class.IsDataSourceService() {
 			entry.Superclass = class.Superclass().Name()
@@ -475,6 +492,10 @@ func (s *Service) Close(discard bool) error {
 	if s.state.Dirty && !discard {
 		return ErrDirty
 	}
+	if s.learningCancel != nil {
+		s.learningCancel()
+	}
+	s.learningName, s.learningState, s.pendingLearned = "", "", nil
 	err := s.project.Close()
 	s.project = nil
 	s.savedExecutions = nil
@@ -588,10 +609,17 @@ func (s *Service) StartSourceWithInputs(agentRef, queryRef, selection agent.Refe
 
 // StartSourceWithContexts resolves ordered Context selections and a document input.
 //
-// Implements: J-11@6/AC-18, J-11@6/AC-20.
+// Implements: J-11@6/AC-18, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-12@1/AC-09.
 func (s *Service) StartSourceWithContexts(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot string) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.startSource(agentRef, queryRef, selections, inputRoot, "")
+}
+
+// startSource submits a staged workspace expression or entry method under the service lock.
+//
+// Implements: J-12@1/AC-10.
+func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
 	}
@@ -625,16 +653,17 @@ func (s *Service) StartSourceWithContexts(agentRef, queryRef agent.Reference, se
 			return nil, fmt.Errorf("input root %q does not exist", inputRoot)
 		}
 		// Pass durable JSON text into the run so it cannot modify the stored document.
-		if content, ok := input.Text(); !ok || !json.Valid([]byte(content)) {
-			return nil, errors.New("document input root must contain JSON text")
+		if content, ok := input.Text(); !ok || !utf8.ValidString(content) || !json.Valid([]byte(content)) {
+			return nil, errors.New("document input root must contain UTF-8 JSON text")
 		}
 		inputs = append(inputs, input)
 	}
 	modelRun := agentRevision.Text == modelStrategy
+	allowModel := modelRun || entry != ""
 	deadline := 5 * time.Second
 	var complete smalltalk.TextCompletion
-	if modelRun {
-		if s.complete == nil || strings.TrimSpace(s.model) == "" {
+	if allowModel {
+		if entry == "" && (s.complete == nil || strings.TrimSpace(s.model) == "") && !s.hasProviderCredentials() {
 			return nil, errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 		}
 		complete = s.complete
@@ -656,9 +685,52 @@ func (s *Service) StartSourceWithContexts(agentRef, queryRef agent.Reference, se
 		defer closeFiles()
 		selected := make([]smalltalk.ContextInput, 0, len(inv.Contexts))
 		for _, revision := range inv.Contexts {
-			selected = append(selected, smalltalk.ContextInput{Label: fmt.Sprintf("%s@%d", revision.Identifier, revision.Version), Text: revision.Text})
+			selected = append(selected, promptContextInput(revision))
 		}
-		result, trace, err := smalltalk.ExecuteWithContextInputs(runCtx, inv.Project.Runtime(), def.Workspace, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete, s.appendTranscript, selected, input, files)
+		edits := newContextEdits(inv.Project)
+		recordCompletion := func(handle object.ModelHandle, references []object.PromptContext) {
+			if handle.Connection == "" {
+				handle = object.ModelHandle{Connection: "environment", Model: s.model}
+			}
+			contexts := make([]agent.Reference, 0, len(references))
+			for _, ref := range references {
+				contexts = append(contexts, agent.Reference{Identifier: ref.Name, Version: ref.Version})
+			}
+			s.observation.Lock()
+			s.completions = append(s.completions, CompletionReference{Connection: handle.Connection, Model: handle.Model, Contexts: contexts})
+			s.modelOutput.Reset()
+			s.observation.Unlock()
+		}
+		if s.stream != nil && complete != nil {
+			complete = func(ctx context.Context, prompt string) (string, error) {
+				return s.stream(ctx, prompt, s.appendModelOutput)
+			}
+		}
+		var learning *learningInput
+		access := smalltalk.PromptContextAccess{
+			Resolve: edits.resolve, Stage: edits.stage, OnCompletion: recordCompletion,
+			OnReply: func(model object.ModelHandle, refs []object.PromptContext, prompt, reply string) {
+				if learning == nil {
+					learning = learningCandidate(edits, model, refs, prompt, reply)
+				}
+			},
+		}
+		if allowModel {
+			access.SelectModel = func(handle object.ModelHandle) (smalltalk.TextCompletion, error) {
+				stream, err := s.providerCompletion(handle.Connection, handle.Model)
+				if err != nil {
+					return nil, err
+				}
+				return func(ctx context.Context, prompt string) (string, error) {
+					return stream(ctx, prompt, s.appendModelOutput)
+				}, nil
+			}
+		}
+		source := def.Workspace
+		if entry != "" {
+			source = entry + " new run"
+		}
+		result, trace, err := smalltalk.ExecuteWithPromptContexts(runCtx, inv.Project.Runtime(), source, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete, smalltalk.TranscriptOutput{Append: s.appendTranscript, Clear: s.clearTranscript}, selected, input, files, access)
 		if err != nil {
 			s.observation.Lock()
 			s.trace = append(append(inheritance, trace...), err.Error())
@@ -674,6 +746,8 @@ func (s *Service) StartSourceWithContexts(agentRef, queryRef agent.Reference, se
 		}
 		s.observation.Lock()
 		s.result = result
+		s.contextEdits = edits
+		s.learningInput = learning
 		s.preview = preview
 		s.trace = append(append(inheritance, trace...), fmt.Sprintf("result %s#%d", result.Class().Name(), result.ID()))
 		if len(s.trace) > 1000 {
@@ -752,7 +826,7 @@ func (s *Service) releaseUnsuccessfulSource(run *agent.Run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.run == run {
-		s.release()
+		_ = s.release()
 	}
 }
 
@@ -766,7 +840,7 @@ func sourceRevision(revision project.Revision) smalltalk.Revision {
 // clearSourceObservation discards the previous source result and trace before
 // executing a different run or closing the project.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-10, J-09@1/AC-04, J-11@3/AC-14.
+// Implements: J-06@1/AC-05, J-06@1/AC-10, J-09@1/AC-04, J-11@3/AC-14, J-12@1/AC-05.
 func (s *Service) clearSourceObservation() {
 	s.observation.Lock()
 	defer s.observation.Unlock()
@@ -774,27 +848,51 @@ func (s *Service) clearSourceObservation() {
 	s.preview = nil
 	s.result = nil
 	s.trace = nil
+	s.completions = nil
+	s.contextEdits = nil
+	s.learningInput = nil
+	s.modelOutput.Reset()
 	s.transcript.Reset()
 	s.transcriptFull = false
 }
 
-// appendTranscript records complete lines up to the per-run byte limit.
+// appendModelOutput captures bounded, valid text from a foreground model call.
+//
+// Implements: J-12@1/AC-09.
+func (s *Service) appendModelOutput(delta string) {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	if len(delta) <= smalltalk.MaxModelTextBytes-s.modelOutput.Len() && utf8.ValidString(delta) {
+		s.modelOutput.WriteString(delta)
+	}
+}
+
+// appendTranscript records text up to the per-run byte limit.
 //
 // Implements: J-10@7/AC-19.
-func (s *Service) appendTranscript(line string) {
+func (s *Service) appendTranscript(text string) {
 	const limit = 64 << 10
 	s.observation.Lock()
 	defer s.observation.Unlock()
 	if s.transcriptFull {
 		return
 	}
-	if len(line) >= limit-s.transcript.Len() {
+	if len(text) > limit-s.transcript.Len() {
 		s.transcript.WriteString("[Transcript limit reached]\n")
 		s.transcriptFull = true
 		return
 	}
-	s.transcript.WriteString(line)
-	s.transcript.WriteByte('\n')
+	s.transcript.WriteString(text)
+}
+
+// clearTranscript empties the current run output and resets its display limit.
+//
+// Implements: J-12@1/AC-11.
+func (s *Service) clearTranscript() {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	s.transcript.Reset()
+	s.transcriptFull = false
 }
 
 // ExecutionPreview returns a copied bounded object preview without touching a borrowed runtime.
@@ -852,7 +950,7 @@ func (s *Service) AcceptExecution(label string, runID uint64) (string, error) {
 
 // acceptResult stages a verified result under the requested storage key.
 //
-// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19.
+// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05.
 func (s *Service) acceptResult(root, label string, generated, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -873,6 +971,7 @@ func (s *Service) acceptResult(root, label string, generated, replace bool, runI
 	s.observation.Lock()
 	result := s.result
 	trace := append([]string(nil), s.trace...)
+	completions := slices.Clone(s.completions)
 	s.observation.Unlock()
 	if result == nil || !s.project.Runtime().Owns(result) {
 		return errors.New("verified result is no longer available")
@@ -926,11 +1025,24 @@ func (s *Service) acceptResult(root, label string, generated, replace bool, runI
 			return err
 		}
 	}
-	if s.modelRun {
+	if s.modelRun || len(completions) != 0 {
 		if err := put("provider", rt.String("OpenAI")); err != nil {
 			return err
 		}
-		if err := put("model", rt.String(s.model)); err != nil {
+		model := s.model
+		if len(completions) != 0 {
+			model = completions[len(completions)-1].Model
+		}
+		if err := put("model", rt.String(model)); err != nil {
+			return err
+		}
+	}
+	if len(completions) > 0 {
+		data, err := json.Marshal(completions)
+		if err != nil {
+			return err
+		}
+		if err := put("completions", rt.String(string(data))); err != nil {
 			return err
 		}
 	}
@@ -979,10 +1091,10 @@ func (s *Service) InspectRoot(name string) (*object.PreviewNode, error) {
 // release joins native work before restoring project ownership under the lock.
 // It conservatively marks staged state because callbacks may have mutated it.
 //
-// Implements: J-05@1/AC-07, J-10@1/AC-05.
-func (s *Service) release() {
+// Implements: J-05@1/AC-07, J-10@1/AC-05, J-12@1/AC-06.
+func (s *Service) release() error {
 	if s.runner == nil {
-		return
+		return nil
 	}
 	s.runner.Shutdown()
 	if s.runCancel != nil {
@@ -993,20 +1105,38 @@ func (s *Service) release() {
 	s.borrowedCatalog = Navigation{}
 	s.state.Borrowed = false
 	s.state.Dirty = true
+	s.observation.Lock()
+	edits, learning := s.contextEdits, s.learningInput
+	s.contextEdits, s.learningInput = nil, nil
+	s.observation.Unlock()
+	if s.run != nil {
+		record := s.run.Snapshot()
+		if record.State == agent.Succeeded {
+			if err := s.applyContextEdits(edits); err != nil {
+				return err
+			}
+			s.applyLearned(s.pendingLearned)
+			s.pendingLearned = nil
+			s.startLearning(learning, record)
+			return nil
+		}
+	}
+	s.applyLearned(s.pendingLearned)
+	s.pendingLearned = nil
+	return nil
 }
 
 // Release cancels and joins the runner, including terminal runs still borrowing.
 // It does not save or close the project; repeated release is harmless.
 //
-// Implements: J-05@1/AC-07.
+// Implements: J-05@1/AC-07, J-12@1/AC-06.
 func (s *Service) Release() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Closed {
 		return ErrClosed
 	}
-	s.release()
-	return nil
+	return s.release()
 }
 
 // Shutdown joins the runner and closes storage without implicitly saving.
@@ -1019,10 +1149,12 @@ func (s *Service) Shutdown() error {
 	if s.state.Closed {
 		return nil
 	}
-	s.release()
-	var err error
+	err := s.release()
+	if s.learningCancel != nil {
+		s.learningCancel()
+	}
 	if s.project != nil {
-		err = s.project.Close()
+		err = errors.Join(err, s.project.Close())
 		s.project = nil
 	}
 	s.savedExecutions = nil

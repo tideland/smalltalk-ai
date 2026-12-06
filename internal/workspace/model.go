@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
+	"strings"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/project"
@@ -20,6 +22,22 @@ func NewWithModelExecution(bindings object.Bindings, model string, complete smal
 	s := NewWithSourceExecution(bindings)
 	s.model = model
 	s.complete = complete
+	return s
+}
+
+// StreamingCompletion sends one foreground request and reports bounded UTF-8 deltas.
+//
+// Implements: J-12@1/AC-09.
+type StreamingCompletion func(context.Context, string, func(string)) (string, error)
+
+// NewWithStreamingModelExecution configures model execution with foreground output.
+//
+// Implements: J-12@1/AC-09.
+func NewWithStreamingModelExecution(bindings object.Bindings, model string, stream StreamingCompletion) *Service {
+	s := NewWithModelExecution(bindings, model, func(ctx context.Context, prompt string) (string, error) {
+		return stream(ctx, prompt, func(string) {})
+	})
+	s.stream = stream
 	return s
 }
 
@@ -149,6 +167,28 @@ func (s *Service) StageModelExample() (project.Revision, project.Revision, error
 	if err != nil {
 		return project.Revision{}, project.Revision{}, err
 	}
+	entries := make([]project.Revision, 0, 3)
+	for _, revision := range []project.Revision{queries[0], queries[2], queries[len(queries)-1]} {
+		entry, err := WithDemoEntry(revision)
+		if err != nil {
+			return project.Revision{}, project.Revision{}, err
+		}
+		entries = append(entries, entry)
+	}
+	riskEntry := entries[len(entries)-1]
+	riskDefinition, _, err := smalltalk.Decode(riskEntry.Text)
+	if err != nil {
+		return project.Revision{}, project.Revision{}, err
+	}
+	riskDefinition.Methods[0].Source = strings.ReplaceAll(riskDefinition.Methods[0].Source,
+		"Transcript show: 'Requesting a risk review...'.", "Transcript show: 'Requesting a risk review...'.\n    Transcript cr.")
+	riskEntry.Version++
+	riskEntry.Text, err = smalltalk.Encode(riskDefinition)
+	if err != nil {
+		return project.Revision{}, project.Revision{}, err
+	}
+	entries = append(entries, riskEntry)
+	queries = append(queries, entries...)
 	revisions := append(queries, executionAgent)
 	for _, revision := range revisions {
 		if err := s.validateStage(revision); err != nil {

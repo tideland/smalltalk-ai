@@ -43,7 +43,7 @@ func waitModelRun(t *testing.T, s *Service, run *agent.Run, expected agent.State
 //
 // Verifies: J-09@1/AC-01, J-09@1/AC-02, J-09@1/AC-04, J-09@1/AC-06.
 func TestModelReviewNotes(t *testing.T) {
-	calls := make(chan string, 2)
+	calls := make(chan string, 4)
 	s := NewWithModelExecution(nil, "fake-model", func(ctx context.Context, prompt string) (string, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			return "", errors.New("missing run deadline")
@@ -145,10 +145,10 @@ func TestModelReviewNotes(t *testing.T) {
 	}
 }
 
-// TestModelRunFailures verifies the run boundary, single-call allowance across
+// TestModelRunFailures verifies the run boundary, four-call allowance across
 // blocks, result verification, cancellation, and editing after failure.
 //
-// Verifies: J-09@1/AC-01, J-09@1/AC-03, J-09@1/AC-04, J-09@1/AC-06.
+// Verifies: J-09@1/AC-01, J-09@1/AC-03, J-09@1/AC-04, J-09@1/AC-06, J-12@1/AC-04.
 func TestModelRunFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, source, problem string
@@ -157,15 +157,15 @@ func TestModelRunFailures(t *testing.T) {
 	}{
 		{"local", `Model complete: 'notes'`, "requires a configured", 0, agent.Failed},
 		{"unconfigured", `Model complete: 'notes'`, "OPENAI_MODEL", 0, ""},
-		{"type", `Model complete: 42`, "nonblank String", 0, agent.Failed},
-		{"blank", `Model complete: '  '`, "nonblank String", 0, agent.Failed},
-		{"once", `[Model complete: 'first'] value. Model complete: 'second'`, "once per run", 1, agent.Failed},
+		{"type", `Model complete: 42`, "nonblank", 0, agent.Failed},
+		{"blank", `Model complete: '  '`, "nonblank", 0, agent.Failed},
+		{"limit", `[Model complete: 'first'] value. Model complete: 'second'. Model complete: 'third'. Model complete: 'fourth'. Model complete: 'fifth'`, "at most four", 4, agent.Failed},
 		{"provider", `Model complete: 'notes'`, "test provider declined", 1, agent.Failed},
 		{"verify", `Model complete: 'notes'. 42`, "", 1, agent.Failed},
 		{"cancel", `Model complete: 'notes'`, "context canceled", 1, agent.Cancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := make(chan string, 2)
+			calls := make(chan string, 4)
 			completion := func(ctx context.Context, prompt string) (string, error) {
 				calls <- prompt
 				switch tc.name {
@@ -283,11 +283,11 @@ func TestModelReviewSuite(t *testing.T) {
 			run, err := s.StartSource(agentRef, agent.Reference{Identifier: tc.identifier, Version: 1})
 			must(err)
 			waitModelRun(t, s, run, agent.Succeeded)
-			_, record, preview, trace, _ := s.Observe()
+			_, record, preview, trace, _, _, _ := s.Observe()
 			if record.Query.Identifier != tc.identifier || preview == nil || preview.Value != "review report" {
 				t.Fatalf("unexpected execution for %s: %+v, outcome %+v", tc.identifier, record, preview)
 			}
-			if !strings.Contains(strings.Join(trace, "\n"), "superclass query review-notes-model@1\n") {
+			if !strings.Contains(strings.Join(trace, "\n"), "superclass query review-notes-model@2\n") {
 				t.Fatalf("missing inherited query reference in trace: %v", trace)
 			}
 			select {
@@ -355,8 +355,8 @@ func TestStructuredRiskDemo(t *testing.T) {
 		agent.Reference{Identifier: riskReviewExample, Version: 3})
 	must(err)
 	record := waitModelRun(t, s, run, agent.Succeeded)
-	_, _, _, _, transcript := s.Observe()
-	if transcript != "Requesting a risk review...\nRisks found: 1\n" {
+	_, _, _, _, transcript, _, _ := s.Observe()
+	if transcript != "Requesting a risk review...Risks found: 1" {
 		t.Fatalf("unexpected demo transcript: %q", transcript)
 	}
 	must(s.Release())

@@ -110,10 +110,10 @@ Opening reconstructs trusted method closures from detached revision values but
 does not evaluate user source.
 
 A trusted host can make `Model complete:` available for an explicit model run.
-The send takes a nonblank String prompt and returns a String owned by the
-executing runtime. The workspace, source methods, and blocks share one call
-allowance and the run context. The host supplies the completion adapter at run
-time. See the [OpenAI ReviewNotes example](../../docs/getting-started.md#5-summarize-review-notes-with-openai).
+The send takes a nonblank String or Prompt and returns a String owned by the
+executing runtime. The workspace, source methods, and blocks share a limit of
+four foreground calls and the run context. The Workbench streams the current
+foreground reply while Smalltalk waits for the complete String. See the [OpenAI ReviewNotes example](../../docs/getting-started.md#5-summarize-review-notes-with-openai).
 
 Defaults: 256 KiB per source document, 10,000 AST nodes, 100,000 evaluated
 expression/message nodes, 128 source-call depth, 5 seconds per local run or
@@ -184,20 +184,47 @@ limit, with nesting and execution subject to additional bounds. Use
 
 ## Transcript output
 
-In Workbench runs, `Transcript show: aString` appends the String followed by
-a newline to the Transcript tab and returns the String. For example, use
-`Transcript show: 'Risks found: ' , (risks size asString).` before returning
-the result for Inspector. Output is bounded per run and cleared on the next
-run or when the project closes.
+In Workbench runs, `Transcript show: aString` appends text and returns the
+String. Send `Transcript cr` for a newline, `Transcript tab` for a horizontal
+tab, `Transcript space` for a space, or `Transcript clear` to empty the output.
+Output is bounded per run and displayed in **Transcript**.
 
 ## Run inputs and JSON object mapping
 
-`QueryInput documentJSON` returns the JSON text selected as the document for
-this run, or nil. `Model completeWithContext: aPrompt` adds a labeled section
-for each selected Context revision in selection order. The combined prompt
-uses the existing byte limit. `Model complete:` sends the supplied prompt
-as-is. Existing source can still use `RunInput document` and
-`RunInput contextText`, which returns the first selected Context's text or nil.
+`Prompt documentJSON` returns the accepted JSON document selected for the run,
+or nil. Use `Prompt new: instructions` to create a Prompt, `append:` to add
+text, `addContext:` to select the latest named revision, and
+`addContext:revision:` to pin a revision. Each Prompt owns its Context
+references.
+`Model complete:` accepts a String or a Prompt. A Prompt with no attached
+Contexts sends only its text. Append document text explicitly when it should
+be sent to the model.
+
+Select a model by connection ID and model ID when a query needs to choose
+its own model.
+
+```smalltalk
+| model prompt |
+model := Models choose: 'team' model: 'gpt-4.1-mini'.
+prompt := Prompt new: 'Review the deployment notes.'.
+prompt addContext: 'EditorialPolicy'.
+model complete: prompt
+```
+
+Use `Contexts add: 'EditorialPolicy' contents: 'Use plain language.'` to
+create a Context from source. Use `Contexts update: 'EditorialPolicy'
+content: [:text | text , ' Define abbreviations.']` to revise it. Edits are
+visible to subsequent completions in the run and enter project staging when
+you finish a verified run. Save the project to keep them.
+
+Learn defaults to off. Enable it per Context in **Contexts**.
+`Prompt addContext:improving:` supplies an optional learning instruction.
+After a verified run is finished, the IDE can use one buffered improvement
+call for the first eligible Context from a successful completion. The
+improvement uses the Context and bounded UTF-8 excerpts from the prompt,
+reply, and optional instruction. The Context tab shows the learning status
+and the originating run of a learned revision. Open an earlier revision and
+choose **Restore this revision** to stage its text as a new revision.
 
 A class can declare an instance method named `jsonFieldMap` that returns a
 Dictionary. Keys are JSON field names. Each value is a String containing

@@ -9,9 +9,9 @@ import (
 
 const markdownPreprocess = "markdown-preprocessor"
 const markdownReview = "markdown-reviewer"
-const markdownModelRevision = 2
-const markdownReviewRevision = 3
-const markdownDocumentRevision = 2
+const markdownModelRevision = 5
+const markdownReviewRevision = 6
+const markdownDocumentRevision = 3
 
 const markdownFixture = `# Deployment
 Use the blacklist to restrict inbound traffic.
@@ -50,7 +50,7 @@ func (s *Service) StageMarkdownExample() (project.Revision, error) {
 
 // markdownExample defines editable Smalltalk classes backed by a fixed text fixture.
 //
-// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@4/AC-16, J-11@6/AC-20.
+// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05.
 func markdownExample() ([]project.Revision, error) {
 	definitions := []struct {
 		identifier, class string
@@ -62,24 +62,34 @@ func markdownExample() ([]project.Revision, error) {
 			"MarkdownPreprocessor new prepare", []smalltalk.Method{{Protocol: "preprocessing", Selector: "prepare", Source: `prepare
     | source prompt reply tree data document |
     source := MarkdownReader new asString.
-    prompt := 'Return only a JSON object with a sections array. Each section has number and title Strings and a children array of the same shape. Preserve order and use empty children arrays for leaves.'.
-    reply := Model completeWithContext: (prompt , '
+    prompt := Prompt new: 'Return only a JSON object with a sections array. Each section has number and title Strings and a children array of the same shape. Preserve order and use empty children arrays for leaves.'.
+    prompt append: ('
 Markdown:
 ' , source).
+    prompt addContext: 'MarkdownStructure'.
+    reply := Model complete: prompt.
     tree := JSON decode: reply.
     data := Dictionary new.
     data at: 'source' put: source.
     data at: 'sections' put: (tree at: 'sections').
     document := MarkdownDocument new fromJSON: (JSON decode: (JSON encode: data)).
     Transcript show: document tableOfContents.
-    ^ document toJSON asJSONString`}}},
-		{markdownReview, "MarkdownReviewer", nil, []string{"MarkdownDocument"}, "MarkdownReviewer new review",
+    ^ document toJSON asJSONString`},
+				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self prepare"}}},
+		{markdownReview, "MarkdownReviewer", nil, []string{"MarkdownDocument", "MarkdownReader"}, "MarkdownReviewer new review",
 			[]smalltalk.Method{{Protocol: "reviewing", Selector: "review", Source: `review
     | document |
-    document := MarkdownDocument new fromJSON: (JSON decode: QueryInput documentJSON).
-    ^ Model completeWithContext: ('Review the Markdown using the selected editorial policy.
+    document := MarkdownDocument new fromJSON: (JSON decode: Prompt documentJSON).
+    ^ self reviewText: document asString`},
+				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self reviewText: MarkdownReader new asString"},
+				{Protocol: "reviewing", Selector: "reviewText:", Source: `reviewText: text
+    | prompt |
+    prompt := Prompt new: 'Review the Markdown using the selected editorial policy.
 Markdown:
-' , document asString)`}}},
+'.
+    prompt append: text.
+    prompt addContext: 'EditorialPolicy'.
+    ^ Model complete: prompt`}}},
 		{"markdown-reader", "MarkdownReader", nil, nil, "MarkdownReader new asString",
 			[]smalltalk.Method{{Protocol: "reading", Selector: "asString", Source: "asString\n    ^ '" + markdownFixture + "'"}}},
 		{"markdown-section", "MarkdownSection", []string{"number", "title", "children"}, nil, "MarkdownSection new",
@@ -96,7 +106,7 @@ Markdown:
     children do: [:child | child appendContentsTo: lines]`},
 			}},
 		{"markdown-document", "MarkdownDocument", []string{"source", "sections"}, []string{"MarkdownSection"},
-			"(MarkdownDocument new fromJSON: (JSON decode: QueryInput documentJSON)) tableOfContents",
+			"(MarkdownDocument new fromJSON: (JSON decode: Prompt documentJSON)) tableOfContents",
 			[]smalltalk.Method{
 				{Protocol: "mapping", Selector: "jsonFieldMap", Source: `jsonFieldMap
     | fields |

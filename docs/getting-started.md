@@ -14,12 +14,12 @@ go run ./cmd/ide --web --projects . --port 8080
 ```
 
 Open the full URL printed in the terminal, including the part after `#`.
-Choose **Project → New Project…**, enter `review-notes.db`, and click **Create**.
+Choose **Project Manager → New…**, enter `review-notes.db`, and click **Create**.
 The database is created in the directory passed to `--projects`.
 
 ## 2. Create the query class
 
-In **Browser → Classes**, click **New**. Name the class `ReviewNotes` and leave
+In **Class Browser → Classes**, click **New**. Name the class `ReviewNotes` and leave
 its superclass as `Object`. Open **Class Properties** and enter
 `title, findings` under **Instance variables**. Set these before the first
 stage. Each instance has its own slots, and the class's methods access them by
@@ -81,9 +81,10 @@ index 1. The accessor methods expose individual findings and the count.
 
 ## 3. Stage and run the query
 
-Click **Stage class changes** in the Editor. Then open **Workspace** and enter:
+Create a method named `run` in the `execution` protocol and enter:
 
 ```smalltalk
+run
 | review result |
 review := ReviewNotes new initialize.
 review title: 'Release review'.
@@ -93,17 +94,15 @@ result := Dictionary new.
 result at: 'title' put: review title.
 result at: 'firstFinding' put: (review findingAt: 1).
 result at: 'findingCount' put: review findingCount.
-result
+^ result
 ```
 
-Click **Stage workspace expression**, then **Run staged workspace**. The
-Workspace returns the value of its last expression. In **Inspector**, the
+Click **Stage class changes**, select **ReviewNotes run** in **Run Status**, and click **Run**. In **Inspector**, the
 dictionary should contain the title `Release review`, the first finding
 `Check the backup procedure`, and a finding count of `2`.
 
-In **Settings → Run Status**, click **Finish run**, then use **Project → Save Project** to keep the staged source.
-To keep the result too, use **Accept verified result** in **Run Status** with a
-root name such as `releaseReview`, then save again.
+In **Settings → Run Status**, click **Finish run**, then use **Project Manager → Save** to keep the staged source.
+To keep the result too, use **Accept verified result** in **Run Status**, then save again.
 
 ## 4. Iterate over the collection with a closure
 
@@ -123,8 +122,7 @@ copyFindings
 receives each finding as its argument and captures the temporary `copy`.
 The method returns the separate ordered collection.
 
-In **Workspace**, enter the following expression. Click **Stage workspace
-expression**, then **Run staged workspace**.
+Replace the body of `run` with the following expression and return the final value with `^ report`. Stage the class and run **ReviewNotes run** again.
 
 ```smalltalk
 | review byCategory report |
@@ -169,7 +167,7 @@ Check the backup procedure.
 Document the rollback procedure.'
 ```
 
-The demo also stages two subclasses and uses one shared OpenAI agent. Open **Project → Project View** and select a query in the **Queries** list.
+The demo also stages two subclasses and uses one shared OpenAI agent. Open the **Project** tab and select a query in the **Queries** list.
 
 | Query | Class | Result requested |
 | --- | --- | --- |
@@ -184,29 +182,29 @@ source superclass revisions and identifies them in the execution trace.
 The risk-review query's latest revision requests a JSON reply, opens it with
 `JSON decode:`, and selects the risks with `jsonDocumentAt:`. It collects
 mitigations through `at:keysAndValuesDo:` and returns a report Dictionary in
-**Inspector**. **Transcript** shows when the request starts and how many risks
+**Inspector**. The **Transcript** tab shows when the request starts and how many risks
 were found. Use **Create OpenAI ReviewNotes example** again in an existing
 project to stage revision 3.
 
 
-**Settings → Provider and Model** lists OpenAI above the configured host
-model. If model execution is unavailable, the model list is empty. The view
-reads the host configuration locally.
+**Models** shows the environment connection when an API key was
+supplied at launch. Register an OpenAI connection to use another key. The
+connection ID survives restart. Enter the key for each IDE session, then
+choose **Refresh models** to discover available model IDs. In Smalltalk,
+select a registered model explicitly with
+`Models choose: 'connection-id' model: 'model-id'`.
 
-Choose **Settings → Run Status → Run with OpenAI…** or **Run staged workspace**
-and confirm that the explicit prompt will go to OpenAI. Stage any edits first.
-The run uses the exact staged query and agent revisions. **Cancel run** stops an
-active run. On success, check the text in **Inspector** and the verdict in
-**Evaluations**. In **Run Status**, click **Finish run**, click **Accept verified result**. You can enter an optional **Result label** first. Use **Project → Save Project** to
-make the accepted result and provenance durable.
+In **Run Status**, select **ModelReviewNotes run** and click **Run**.
+The entry method calls the model synchronously. Inspect the result in
+**Inspector** and the execution in **Evaluations**. Click **Finish run** to
+return project access. **Accept verified result** stages a generated result
+and **Save Project** keeps it.
 
-After reopening, select the saved result in the Project view’s **Executions** list to see its outcome, exact agent and query references, provider,
-and requested model in **Evaluations**. For a result you just accepted, **Run Status** also offers **Inspect accepted result** and **Inspect result provenance**.
-
-The model execution has a 45-second deadline and allows one nonstreaming
-request per run. It accepts a nonblank String prompt up to 16 KiB, requests up
-to 1,024 output tokens with provider response storage disabled, and bounds the
-response body to 256 KiB and returned text to 32 KiB.
+A model run has a shared 45-second deadline and allows up to four foreground
+completions. Each request streams to **Run Output**. Smalltalk receives the
+complete reply as a String. The combined prompt is limited to 16 KiB, and
+the reply text is limited to 32 KiB. Requests disable provider response
+storage and set a maximum of 1,024 output tokens.
 
 ## Review a Markdown document with a versioned Context
 
@@ -214,26 +212,12 @@ In **Settings → Demo**, choose **Create Markdown review example**. In an
 existing demo project, this stages the updated reviewer and document queries.
 Model runs use the configured provider.
 
-1. With `markdown-preprocessor` loaded, open **Settings → Run Status**.
-   Under **Run Contexts**, click **Add** and choose **MarkdownStructure (latest)**. Run with
-   OpenAI. Finish the run and accept the result. The IDE generates a label
-   from the query and run information when you leave the label blank.
-2. Load `markdown-reviewer` in **Project View**. Select the preprocessing
-   result under **Document for this run**. Under **Run Contexts**, click **Add**
-   and choose **EditorialPolicy (latest)**.
-   To include another Context, such as a terminology guide you staged in
-   **Project View → Contexts**, click **Add** and select its revision. To remove an entry from the run,
-   select it in the list and click **Delete**.
-   `Model completeWithContext:` includes the selected revisions in row order.
-3. Run the reviewer, finish the run, and accept the result. Edit and stage a
-   new editorial policy revision, then review the same document with that
-   revision and the same terminology guide. Evaluations shows the ordered
-   revision references. **Save Project** keeps accepted results and provenance.
-
-The reviewer reads the selected JSON via `QueryInput documentJSON`. To verify
-the JSON locally, load `markdown-document`, select the same document under
-**Document for this run**, and run staged source to regenerate the table of
-contents.
+1. Select **MarkdownPreprocessor run** and click **Run**. The program attaches
+   `MarkdownStructure` to the preprocessing Prompt and prints a table of contents.
+2. Select **MarkdownReviewer run** to run a separate review of the fixed demo
+   document. Its Prompt attaches `EditorialPolicy`.
+3. Stage a new **EditorialPolicy** revision and run the reviewer again.
+   **Evaluations** shows the exact Context revision used by each completion.
 
 ### Follow or cancel a run
 

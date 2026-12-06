@@ -212,7 +212,7 @@ object API and installs them for new projects and before saved native
 bindings are restored. Model and filesystem callbacks remain per-run host
 capabilities.
 
-The [J-12 outline](plan/J-12.md) carries forward UTF-8, streaming, and an
-a single tabbed Workbench group in place of the two left panels. The
-[handover](handover/J-12.md) records the proposed tabs, existing behavior,
-and open scope decisions.
+[J-12@1](jobs/J-12@1.md) adopts a single left Workbench group, explicit
+per-completion model and Context selection, project Context revision and
+learning workflows, UTF-8 semantics, and live foreground model output.
+See the [plan](plan/J-12.md) for implementation status.

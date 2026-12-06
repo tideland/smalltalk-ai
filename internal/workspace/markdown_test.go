@@ -14,7 +14,7 @@ import (
 // TestMarkdownContextWorkflow verifies scoped prompts, JSON text round trips,
 // and review of the same accepted input with two immutable policy revisions.
 //
-// Verifies: J-11@1/AC-01, J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-18, J-11@6/AC-19, J-11@6/AC-20.
+// Verifies: J-12@1/AC-05, J-11@1/AC-01, J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-18, J-11@6/AC-19, J-11@6/AC-20.
 func TestMarkdownContextWorkflow(t *testing.T) {
 	prompts := make(chan string, 3)
 	service := NewWithModelExecution(nil, "fake", func(_ context.Context, prompt string) (string, error) {
@@ -105,11 +105,6 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 	_, doc2, _ := strings.Cut(p2, "\nMarkdown:\n")
 	doc1, _, _ = strings.Cut(doc1, "\n\nProject Context (")
 	doc2, _, _ = strings.Cut(doc2, "\n\nProject Context (")
-	if !slices.Equal(first.Contexts, []agent.Reference{review, terminology}) || !slices.Equal(second.Contexts, []agent.Reference{{Identifier: "EditorialPolicy", Version: 2}, terminology}) ||
-		!strings.HasSuffix(p1, "Project Context (ProjectTerminology@1):\nUse deployment terminology.") ||
-		!strings.HasSuffix(p2, "Project Context (ProjectTerminology@1):\nUse deployment terminology.") {
-		t.Fatalf("unexpected ordered contexts: %v, %v", first.Contexts, second.Contexts)
-	}
 	if doc1 != markdownFixture || doc2 != markdownFixture || len(prompts) != 0 {
 		t.Fatal("review changed or reprocessed the document")
 	}
@@ -124,6 +119,10 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 	}
 	for name, want := range map[string]string{firstID: "EditorialPolicy@1", secondID: "EditorialPolicy@2"} {
 		saved, err := service.SavedExecution(name)
+		if len(saved.Completions) != 1 || saved.Completions[0].Connection != "environment" ||
+			saved.Completions[0].Model != "fake" || !slices.Equal(saved.Completions[0].Contexts, []agent.Reference{{Identifier: "EditorialPolicy", Version: map[string]int{firstID: 1, secondID: 2}[name]}}) {
+			t.Fatalf("unexpected saved completion references: %+v", saved.Completions)
+		}
 		if err != nil || saved.Context != want || len(saved.Contexts) != 2 || saved.Contexts[1] != terminology || saved.Label == "" {
 			t.Fatalf("saved provenance %+v: %v", saved, err)
 		}

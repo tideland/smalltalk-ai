@@ -6,21 +6,30 @@ import (
 	"testing"
 
 	"github.com/tideland/smalltalk-ai/internal/classlib"
+	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
-// TestExplicitContextPrompt verifies that Context selection does not inject
-// prompt text and that a source expression can choose an excerpt.
+// TestExplicitContextPrompt verifies that only explicitly referenced Contexts are sent.
 //
-// Verifies: J-11@1/AC-03, J-11@1/AC-04, J-11@4/AC-16.
+// Verifies: J-11@1/AC-03, J-11@1/AC-04, J-12@1/AC-05.
 func TestExplicitContextPrompt(t *testing.T) {
 	for _, example := range []struct{ source, want string }{
 		{"Model complete: 'plain'", "plain"},
-		{"Model completeWithContext: 'plain'", "plain\n\nProject Context:\nrule private"},
-		{"Model complete: ('Use ' , (RunInput contextText copyFrom: 1 to: 4))", "Use rule"},
+		{"Model complete: (Prompt new: 'plain')", "plain"},
+		{
+			"| p | p := Prompt new: 'A'. p append: 'B'. p addContext: 'Policy'. p addContext: 'Policy' revision: 1. Model complete: p",
+			"AB\n\nProject Context (Policy@latest):\nlatest\n\nProject Context (Policy@1):\npinned",
+		},
 	} {
 		var sent string
 		complete := func(_ context.Context, prompt string) (string, error) { sent = prompt; return "reply", nil }
-		_, _, err := ExecuteWithInputs(context.Background(), classlib.NewRuntime(), example.source, "test", complete, nil, "rule private", true, nil)
+		resolve := func(ref object.PromptContext) (ContextInput, error) {
+			if ref.Version == 1 {
+				return ContextInput{Label: ref.Name + "@1", Text: "pinned"}, nil
+			}
+			return ContextInput{Label: ref.Name + "@latest", Text: "latest"}, nil
+		}
+		_, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), example.source, "test", complete, TranscriptOutput{}, []ContextInput{{Text: "rule private"}}, nil, TextFiles{}, PromptContextAccess{Resolve: resolve})
 		if err != nil || sent != example.want {
 			t.Fatalf("sent %q, want %q: %v", sent, example.want, err)
 		}
@@ -29,23 +38,69 @@ func TestExplicitContextPrompt(t *testing.T) {
 
 // TestContextCompletionRejectsInvalidInput verifies rejection before adapter calls.
 //
-// Verifies: J-11@4/AC-16.
+// Verifies: J-12@1/AC-05, J-12@1/AC-08.
 func TestContextCompletionRejectsInvalidInput(t *testing.T) {
-	for _, example := range []struct {
-		selected   string
-		hasContext bool
-		diagnostic string
-	}{
-		{"", false, "select a Context"},
-		{strings.Repeat("x", MaxPromptBytes), true, "prompt exceeds"},
+	for _, example := range []struct{ text, diagnostic string }{
+		{strings.Repeat("x", MaxPromptBytes), "prompt exceeds"},
+		{"\xff", "valid UTF-8"},
 	} {
 		complete := func(context.Context, string) (string, error) {
 			t.Fatal("invalid contextual prompt reached the model")
 			return "", nil
 		}
-		_, _, err := ExecuteWithInputs(context.Background(), classlib.NewRuntime(), "Model completeWithContext: 'prompt'", "context", complete, nil, example.selected, example.hasContext, nil)
+		resolve := func(object.PromptContext) (ContextInput, error) {
+			return ContextInput{Label: "Example@1", Text: example.text}, nil
+		}
+		source := "| p | p := Prompt new: 'prompt'. p addContext: 'Example'. Model complete: p"
+		_, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), source, "context", complete, TranscriptOutput{}, nil, nil, TextFiles{}, PromptContextAccess{Resolve: resolve})
 		if err == nil || !strings.Contains(err.Error(), example.diagnostic) {
 			t.Fatalf("want %q, got %v", example.diagnostic, err)
 		}
+	}
+}
+
+// TestExplicitModelSelection verifies that different handles select different adapters in one run.
+//
+// Verifies: J-12@1/AC-04, J-12@1/AC-05.
+func TestExplicitModelSelection(t *testing.T) {
+	var models []object.ModelHandle
+	access := PromptContextAccess{
+		SelectModel: func(handle object.ModelHandle) (TextCompletion, error) {
+			return func(context.Context, string) (string, error) { return handle.Connection, nil }, nil
+		},
+		OnCompletion: func(handle object.ModelHandle, refs []object.PromptContext) {
+			if len(refs) != 0 {
+				t.Fatal("completion unexpectedly received Contexts")
+			}
+			models = append(models, handle)
+		},
+	}
+	source := "| west east | west := Models choose: 'west' model: 'shared'. east := Models choose: 'east' model: 'shared'." +
+		" (west complete: 'one') , (east complete: (Prompt new: 'two'))"
+	result, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), source, "models", nil, TranscriptOutput{}, nil, nil, TextFiles{}, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := result.Text()
+	if text != "westeast" || len(models) != 2 || models[0].Connection != "west" || models[1].Connection != "east" {
+		t.Fatalf("result %q, models %+v", text, models)
+	}
+}
+
+// TestLegacyStringUseRejectsInvalidUTF8 verifies that malformed bytes are reported on text operations.
+//
+// Verifies: J-12@1/AC-08.
+func TestLegacyStringUseRejectsInvalidUTF8(t *testing.T) {
+	runtime := classlib.NewRuntime()
+	if _, err := runtime.Send(runtime.String("\xff"), "size"); err == nil || !strings.Contains(err.Error(), "invalid UTF-8") {
+		t.Fatalf("malformed String size error: %v", err)
+	}
+	size, err := runtime.Send(runtime.String("a\u0308🙂"), "size")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, _ := size.Integer()
+	if count != 3 {
+		t.Fatalf("code-point count = %d, want 3", count)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
@@ -25,14 +26,21 @@ const maxOutputTokens = 1024
 //
 // Implements: J-09@1/AC-02.
 func NewCompletion(key, model string) smalltalk.TextCompletion {
-	client := &http.Client{
+	client := completionClient()
+	return func(ctx context.Context, prompt string) (string, error) {
+		return complete(ctx, client, key, model, prompt)
+	}
+}
+
+// completionClient bounds the request duration and prevents credential-bearing redirects.
+//
+// Implements: J-09@1/AC-02, J-12@1/AC-09.
+func completionClient() *http.Client {
+	return &http.Client{
 		Timeout: 45 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}
-	return func(ctx context.Context, prompt string) (string, error) {
-		return complete(ctx, client, key, model, prompt)
 	}
 }
 
@@ -40,10 +48,17 @@ func NewCompletion(key, model string) smalltalk.TextCompletion {
 //
 // Implements: J-09@1/AC-02, J-09@1/AC-03.
 func complete(ctx context.Context, client *http.Client, key, model, prompt string) (string, error) {
+	return requestCompletion(ctx, client, key, model, prompt, nil)
+}
+
+// requestCompletion sends a buffered or streaming request through the same provider boundary.
+//
+// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08, J-12@1/AC-09.
+func requestCompletion(ctx context.Context, client *http.Client, key, model, prompt string, delta func(string)) (string, error) {
 	if strings.TrimSpace(key) == "" || strings.TrimSpace(model) == "" {
 		return "", errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 	}
-	if strings.TrimSpace(prompt) == "" || len(prompt) > smalltalk.MaxPromptBytes {
+	if strings.TrimSpace(prompt) == "" || len(prompt) > smalltalk.MaxPromptBytes || !utf8.ValidString(prompt) {
 		return "", errors.New("OpenAI requires a nonblank prompt within the byte limit")
 	}
 	body, err := json.Marshal(struct {
@@ -52,7 +67,7 @@ func complete(ctx context.Context, client *http.Client, key, model, prompt strin
 		Store           bool   `json:"store"`
 		Stream          bool   `json:"stream"`
 		MaxOutputTokens int    `json:"max_output_tokens"`
-	}{Model: model, Input: prompt, MaxOutputTokens: maxOutputTokens})
+	}{Model: model, Input: prompt, Stream: delta != nil, MaxOutputTokens: maxOutputTokens})
 	if err != nil {
 		return "", errors.New("could not encode the OpenAI request")
 	}
@@ -78,6 +93,9 @@ func complete(ctx context.Context, client *http.Client, key, model, prompt strin
 		default:
 			return "", fmt.Errorf("OpenAI rejected the request (HTTP %d); check model configuration or service availability", resp.StatusCode)
 		}
+	}
+	if delta != nil {
+		return streamOutput(ctx, resp.Body, delta)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
@@ -132,7 +150,7 @@ func requestError(ctx context.Context, err error, message string) error {
 
 // outputText extracts completed assistant text and rejects refusal or partial output.
 //
-// Implements: J-09@1/AC-02, J-09@1/AC-03.
+// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08.
 func outputText(raw []byte) (string, error) {
 	var response struct {
 		Status string `json:"status"`
@@ -146,7 +164,7 @@ func outputText(raw []byte) (string, error) {
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(raw, &response); err != nil {
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil {
 		return "", errors.New("OpenAI returned an invalid response; try again")
 	}
 	if response.Status != "completed" {

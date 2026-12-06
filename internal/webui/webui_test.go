@@ -516,9 +516,9 @@ func TestNavigationCommands(t *testing.T) {
 	}
 }
 
-// TestClassBrowserCapabilities verifies class metadata for the two special receivers.
+// TestClassBrowserCapabilities verifies class metadata for the source service receivers.
 //
-// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@4/AC-16, J-11@6/AC-20.
+// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-07.
 func TestClassBrowserCapabilities(t *testing.T) {
 	app := fixture(t)
 	if response := request(t, app, command{Action: "create", Name: "browser.db"}); response.Code != 200 {
@@ -529,7 +529,7 @@ func TestClassBrowserCapabilities(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &classes); response.Code != 200 || err != nil {
 		t.Fatalf("classes: HTTP %d: %s (%v)", response.Code, response.Body, err)
 	}
-	for name, selectors := range map[string][]string{"Model": {"complete:", "completeWithContext:"}, "RunInput": {"contextText", "document"}, "QueryInput": {"documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new:", "append:", "addContext:", "addContext:improving:", "addContext:revision:", "documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
 		count := 0
 		for _, class := range classes {
 			if class.Class != name {

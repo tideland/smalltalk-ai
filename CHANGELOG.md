@@ -4,12 +4,19 @@
 
 ### Added
 
-- Select multiple Contexts in run order and pin each revision individually.
-- Reuse accepted JSON results through `QueryInput documentJSON`. Result labels
-  are optional and accepted executions receive generated identifiers.
+- Attach ordered Context references to individual Prompts and pin exact revisions.
+- Accepted executions receive generated identifiers.
 
-- Use `Model completeWithContext:` to include the selected Context in a model
-  request. The Class Browser lists the available `RunInput` messages.
+- Compose a `Prompt` with appended text and ordered named or pinned Contexts.
+  `Model complete:` accepts the Prompt or a String. Accepted runs record the
+  model and exact Context revisions for each completion.
+- Register OpenAI connections with session credentials and discover models
+  on demand. A query can choose the connection and model for each completion.
+- Run up to four foreground completions per execution and follow model output
+  in the read-only Run Output tab, which also shows the returned result.
+- Create and revise Contexts from Smalltalk. Verified changes enter staging
+  when the run finishes. Enable Learn per Context to stage background
+  improvements with revision provenance.
 
 - Configure a project data directory and use the FileSystem source service
   to read UTF-8 files or propose writes for approval. FileSystem appears under
@@ -68,6 +75,29 @@
   support for project classes that subclass OrderedCollection.
 
 ### Changed
+
+- Match input heights, show entry points in a scrolling list, and give built-in
+  references, Inspector, and Evaluations an editor-sized surface.
+
+
+- Sort class trees, protocols, and methods alphabetically. Reorder and rename
+  the left tabs, improve tab contrast, and align Definition Properties controls.
+
+
+- Manage local projects in one dialog and keep the existing list visible when
+  creating a project. Browse Query and Context references without switching
+  tabs. Align editor and output backgrounds.
+
+
+- Use Nord Spaced throughout the Workbench. Group browser references under
+  Object, SmalltalkAI, and AI, and display Transcript in its own scrolling tab.
+
+
+- Launch staged Smalltalk `run` entry points from Run Status. Programs select
+  models and Contexts per completion. Accepting results uses generated names.
+
+
+- Consolidate the left Workbench into six tabs and migrate saved layouts. Create and open projects from dialogs in the Project menu.
 
 - Show the read-only Model and JSON service entries under Object in the Class
   Browser.
