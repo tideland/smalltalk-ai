@@ -193,11 +193,11 @@ Output is bounded per run and displayed in **Transcript**.
 
 `Prompt documentJSON` returns the accepted JSON document selected for the run,
 or nil. Use `Prompt new: instructions` to create a Prompt, `append:` to add
-text, `addContext:` to select the latest named revision, and
-`addContext:revision:` to pin a revision. Each Prompt owns its Context
+text, `addBrief:` to select the latest named revision, and
+`addBrief:revision:` to pin a revision. Each Prompt owns its Brief
 references.
 `Model complete:` accepts a String or a Prompt. A Prompt with no attached
-Contexts sends only its text. Append document text explicitly when it should
+Briefs sends only its text. Append document text explicitly when it should
 be sent to the model.
 
 Select a model by connection ID and model ID when a query needs to choose
@@ -207,22 +207,23 @@ its own model.
 | model prompt |
 model := Models choose: 'team' model: 'gpt-4.1-mini'.
 prompt := Prompt new: 'Review the deployment notes.'.
-prompt addContext: 'EditorialPolicy'.
+prompt addBrief: 'EditorialPolicy'.
 model complete: prompt
 ```
 
-Use `Contexts add: 'EditorialPolicy' contents: 'Use plain language.'` to
-create a Context from source. Use `Contexts update: 'EditorialPolicy'
+Use `Briefs add: 'EditorialPolicy' contents: 'Use plain language.'` to
+create a Brief from source. Older source can still use `Contexts` and the
+`addContext:` selectors. Use `Briefs update: 'EditorialPolicy'
 content: [:text | text , ' Define abbreviations.']` to revise it. Edits are
 visible to subsequent completions in the run and enter project staging when
 you finish a verified run. Save the project to keep them.
 
-Learn defaults to off. Enable it per Context in **Contexts**.
-`Prompt addContext:improving:` supplies an optional learning instruction.
+Learn defaults to off. Enable it per Brief in **Briefs**.
+`Prompt addBrief:improving:` supplies an optional learning instruction.
 After a verified run is finished, the IDE can use one buffered improvement
-call for the first eligible Context from a successful completion. The
-improvement uses the Context and bounded UTF-8 excerpts from the prompt,
-reply, and optional instruction. The Context tab shows the learning status
+call for the first eligible Brief from a successful completion. The
+improvement uses the Brief and bounded UTF-8 excerpts from the prompt,
+reply, and optional instruction. The Brief tab shows the learning status
 and the originating run of a learned revision. Open an earlier revision and
 choose **Restore this revision** to stage its text as a new revision.
 
@@ -251,18 +252,51 @@ Source definitions can name other staged classes in their optional `imports`
 array. Runs load those definitions before evaluating source and identify
 the loaded revisions in the execution trace.
 
-## FileSystem
+## Run errors, project definitions, and roots
 
-`FileSystem` is a host service under the abstract `DataSource` class. Its
-class-side messages are available to source runs with a configured project
-data directory.
+Send `self error: 'The result must contain a risks list'` to terminate a run
+and show the diagnostic in Run Status. Returning `false` or `nil` still
+returns a value to the verifier.
 
-- `FileSystem readText: aRelativePath` reads a regular UTF-8 file and answers
-  its text. Paths use forward slashes and are relative to the data directory.
-- `FileSystem writeText: aRelativePath contents: aString` proposes a write and
-  answers the String. The verified run must finish before the user can apply
-  the proposal. Each run can propose one write.
+```smalltalk
+| instance |
+Object subclass: #Score instanceVariableNames: 'value'.
+Score addProtocol: #testing method: 'double: aValue
+    value := aValue.
+    ^ value + value'.
+instance := Score new.
+instance assignRoot: #ExampleScore.
+^ (Object rootAt: #ExampleScore) double: 21
+```
 
-Both operations have a 256 KiB UTF-8 text limit. A write requires an existing
-parent directory. The file service rejects paths outside the data root and
-final symbolic links.
+Project-owned classes can receive new or replacement instance methods. The
+method source is a String, so it can also come from `Model complete:`.
+A root binding can be assigned once and its object remains mutable. Definitions
+and rooted changes are available in the same run. Successful verification
+makes them available for staging when the run finishes. Save Project persists
+them. Failed and cancelled runs restore their prior state.
+
+## FileSystem and FileStream
+
+The configured project data directory is the starting point for path navigation.
+
+```smalltalk
+^ (FileSystem workingDirectory / 'reports' / 'notes.txt')
+    readStreamDo: [:stream | stream upToEnd]
+```
+
+Path receivers support `/`, `parent`, `basename`, `exists`, `isDirectory`,
+`isFile`, and `children`. Use `createDirectory` or `ensureCreateDirectory`
+to propose a directory creation. Use `readStream` or `writeStream` to open a
+file, or their block forms `readStreamDo:` and `writeStreamDo:` to close it
+after the block.
+
+Streams support `next`, `next:`, `upToEnd`, `contents`, `atEnd`,
+`position`, `position:`, `reset`, `nextPut:`, `nextPutAll:`, and `close`.
+Text is bounded to 256 KiB of UTF-8. Positions count Unicode code points from
+zero. A write stream starts with an empty buffer and proposes its contents
+when closed. The owner can approve one file or directory mutation after
+successful verification. The file's parent directory must already exist.
+
+Existing `FileSystem readText:` and `writeText:contents:` calls remain
+available as deprecated compatibility messages.

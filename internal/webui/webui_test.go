@@ -185,9 +185,9 @@ func TestStreamOwnership(t *testing.T) {
 	}
 	<-entered
 
-	observerContext, disconnect := context.WithCancel(context.Background())
+	observerBrief, disconnect := context.WithCancel(context.Background())
 	response := newStream()
-	req := httptest.NewRequest("GET", "http://"+app.host+"/events?token="+app.token, nil).WithContext(observerContext)
+	req := httptest.NewRequest("GET", "http://"+app.host+"/events?token="+app.token, nil).WithContext(observerBrief)
 	observed := make(chan struct{})
 	go func() { app.ServeHTTP(response, req); close(observed) }()
 	<-response.flushed
@@ -255,7 +255,7 @@ func TestRunCancellation(t *testing.T) {
 	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output, io.Discard); err == nil {
 		t.Fatal("missing directory accepted")
 	}
-	// Verify cancelled request contexts terminate streams without closing the service.
+	// Verify cancelled request briefs terminate streams without closing the service.
 	app := fixture(t)
 	requestContext, stop := context.WithTimeout(context.Background(), time.Second)
 	stop()
@@ -529,7 +529,7 @@ func TestClassBrowserCapabilities(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &classes); response.Code != 200 || err != nil {
 		t.Fatalf("classes: HTTP %d: %s (%v)", response.Code, response.Body, err)
 	}
-	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new:", "append:", "addContext:", "addContext:improving:", "addContext:revision:", "documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new:", "append:", "addBrief:", "addBrief:improving:", "addBrief:revision:", "documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
 		count := 0
 		for _, class := range classes {
 			if class.Class != name {
@@ -551,15 +551,15 @@ func TestClassBrowserCapabilities(t *testing.T) {
 	}
 }
 
-// TestContextRevisionCommands covers immutable Context editing and revision
+// TestBriefRevisionCommands covers immutable Brief editing and revision
 // discovery through the authenticated Workbench API.
 //
 // Verifies: J-11@1/AC-01, J-11@1/AC-02.
-func TestContextRevisionCommands(t *testing.T) {
+func TestBriefRevisionCommands(t *testing.T) {
 	app := fixture(t)
 	revisions := []project.Revision{
-		{Kind: "context", Identifier: "EditorialPolicy", Version: 1, Text: "Use blocklist."},
-		{Kind: "context", Identifier: "EditorialPolicy", Version: 2, Text: "Preserve quotations."},
+		{Kind: "brief", Identifier: "EditorialPolicy", Version: 1, Text: "Use blocklist."},
+		{Kind: "brief", Identifier: "EditorialPolicy", Version: 2, Text: "Preserve quotations."},
 	}
 	commands := []command{{Action: "create", Name: "policy.db"},
 		{Action: "stage", Revision: revisions[0]}, {Action: "stage", Revision: revisions[1]},
@@ -571,11 +571,11 @@ func TestContextRevisionCommands(t *testing.T) {
 	}
 	response := request(t, app, command{Action: "navigation"})
 	var catalog workspace.Navigation
-	if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil || len(catalog.Contexts) != 2 {
+	if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil || len(catalog.Briefs) != 2 {
 		t.Fatalf("revision catalog: %s (%v)", response.Body, err)
 	}
 	for i, revision := range revisions {
-		if reference := catalog.Contexts[i]; reference.Identifier != revision.Identifier || reference.Version != revision.Version {
+		if reference := catalog.Briefs[i]; reference.Identifier != revision.Identifier || reference.Version != revision.Version {
 			t.Fatal(reference)
 		}
 		response = request(t, app, command{Action: "read", Revision: revision})
@@ -635,5 +635,39 @@ func TestCancelModelRunKeepsProjectOpen(t *testing.T) {
 	}
 	if response := request(t, app, command{Action: "classes"}); response.Code != 200 {
 		t.Fatal(response.Body.String())
+	}
+}
+
+// TestDeleteProject verifies that deletion is limited to closed project databases.
+//
+// Verifies: J-05@1.
+func TestDeleteProject(t *testing.T) {
+	app := fixture(t)
+	const name = "delete-me.db"
+	for _, op := range []command{{Action: "create", Name: name}, {Action: "save"}} {
+		if response := request(t, app, op); response.Code != 200 {
+			t.Fatal(response.Body.String())
+		}
+	}
+	remove := command{Action: "delete-project", Name: name}
+	if response := request(t, app, remove); response.Code == 200 {
+		t.Fatal("deleted an open project")
+	}
+	if response := request(t, app, command{Action: "close"}); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(app.root, "unrelated.db"), []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"../outside.db", "unrelated.db"} {
+		if response := request(t, app, command{Action: "delete-project", Name: invalid}); response.Code == 200 {
+			t.Fatalf("deleted invalid project %s", invalid)
+		}
+	}
+	if response := request(t, app, remove); response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(app.root, name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed project still exists: %v", err)
 	}
 }

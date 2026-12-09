@@ -23,24 +23,24 @@ const maxModelCalls = 4
 // Implements: J-09@1/AC-01, J-09@1/AC-02, J-09@1/AC-03.
 type TextCompletion func(context.Context, string) (string, error)
 
-// ContextInput pairs a resolved revision label with its text and reference.
+// BriefInput pairs a resolved revision label with its text and reference.
 //
 // Implements: J-11@6/AC-18, J-12@1/AC-05.
-type ContextInput struct {
+type BriefInput struct {
 	Label, Text string
-	Reference   object.PromptContext
+	Reference   object.PromptBrief
 }
 
-// ContextResolver resolves a named or pinned Context for the current completion.
+// BriefResolver resolves a named or pinned Brief for the current completion.
 //
 // Implements: J-12@1/AC-05.
-type ContextResolver func(object.PromptContext) (ContextInput, error)
+type BriefResolver func(object.PromptBrief) (BriefInput, error)
 
-// composePrompt resolves ordered Contexts and validates the bounded UTF-8 payload.
+// composePrompt resolves ordered Briefs and validates the bounded UTF-8 payload.
 //
 // Implements: J-12@1/AC-05, J-12@1/AC-08.
-func (f *frame) composePrompt(value *object.Object) (string, []object.PromptContext, error) {
-	text, contexts, structured := value.Prompt()
+func (f *frame) composePrompt(value *object.Object) (string, []object.PromptBrief, error) {
+	text, briefs, structured := value.Prompt()
 	if !structured {
 		var ok bool
 		text, ok = value.Text()
@@ -54,27 +54,27 @@ func (f *frame) composePrompt(value *object.Object) (string, []object.PromptCont
 	if len(text) > MaxPromptBytes {
 		return "", nil, errors.New("Model complete: prompt exceeds the byte limit")
 	}
-	if len(contexts) == 0 {
+	if len(briefs) == 0 {
 		return text, nil, nil
 	}
-	if f.budget.contextAccess.Resolve == nil {
-		return "", nil, errors.New("Model complete: project Contexts are unavailable")
+	if f.budget.briefAccess.Resolve == nil {
+		return "", nil, errors.New("Model complete: project Briefs are unavailable")
 	}
 	var composed strings.Builder
 	composed.WriteString(text)
-	resolved := make([]object.PromptContext, 0, len(contexts))
-	for _, reference := range contexts {
+	resolved := make([]object.PromptBrief, 0, len(briefs))
+	for _, reference := range briefs {
 		if err := f.ctx.Err(); err != nil {
 			return "", nil, err
 		}
-		input, err := f.budget.contextAccess.Resolve(reference)
+		input, err := f.budget.briefAccess.Resolve(reference)
 		if err != nil {
 			return "", nil, err
 		}
 		if !utf8.ValidString(input.Label) || !utf8.ValidString(input.Text) {
-			return "", nil, errors.New("Model complete: Context must contain valid UTF-8")
+			return "", nil, errors.New("Model complete: Brief must contain valid UTF-8")
 		}
-		header := "\n\nProject Context (" + input.Label + "):\n"
+		header := "\n\nProject Brief (" + input.Label + "):\n"
 		if len(header)+len(input.Text) > MaxPromptBytes-composed.Len() {
 			return "", nil, errors.New("Model complete: prompt exceeds the byte limit")
 		}
@@ -113,10 +113,10 @@ func (f *frame) chooseModel(message expr, depth int) (*object.Object, error) {
 func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*object.Object, error) {
 	complete := f.budget.complete
 	if handle.Connection != "" {
-		if f.budget.contextAccess.SelectModel == nil {
+		if f.budget.briefAccess.SelectModel == nil {
 			return nil, errors.New("model selection requires a configured model execution agent")
 		}
-		selected, err := f.budget.contextAccess.SelectModel(handle)
+		selected, err := f.budget.briefAccess.SelectModel(handle)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*
 		return nil, err
 	}
 	f.budget.modelCalls++
-	if record := f.budget.contextAccess.OnCompletion; record != nil {
+	if record := f.budget.briefAccess.OnCompletion; record != nil {
 		record(handle, references)
 	}
 	reply, err := complete(f.ctx, text)
@@ -154,7 +154,7 @@ func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*
 	if len(reply) > MaxModelTextBytes || strings.TrimSpace(reply) == "" || !utf8.ValidString(reply) {
 		return nil, errors.New("Model complete: expected nonblank UTF-8 text within the response byte limit")
 	}
-	if receive := f.budget.contextAccess.OnReply; receive != nil {
+	if receive := f.budget.briefAccess.OnReply; receive != nil {
 		receive(handle, references, text, reply)
 	}
 	return f.rt.String(reply), nil

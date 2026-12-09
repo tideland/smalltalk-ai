@@ -167,7 +167,7 @@ Check the backup procedure.
 Document the rollback procedure.'
 ```
 
-The demo also stages two subclasses and uses one shared OpenAI agent. Open the **Project** tab and select a query in the **Queries** list.
+The demo also stages two subclasses and uses one shared OpenAI executor. Open the **Project** tab and select a class definition in the **Class Definitions** list.
 
 | Query | Class | Result requested |
 | --- | --- | --- |
@@ -206,7 +206,7 @@ complete reply as a String. The combined prompt is limited to 16 KiB, and
 the reply text is limited to 32 KiB. Requests disable provider response
 storage and set a maximum of 1,024 output tokens.
 
-## Review a Markdown document with a versioned Context
+## Review a Markdown document with a versioned Brief
 
 In **Settings → Demo**, choose **Create Markdown review example**. In an
 existing demo project, this stages the updated reviewer and document queries.
@@ -217,7 +217,7 @@ Model runs use the configured provider.
 2. Select **MarkdownReviewer run** to run a separate review of the fixed demo
    document. Its Prompt attaches `EditorialPolicy`.
 3. Stage a new **EditorialPolicy** revision and run the reviewer again.
-   **Evaluations** shows the exact Context revision used by each completion.
+   **Evaluations** shows the exact Brief revision used by each completion.
 
 ### Follow or cancel a run
 

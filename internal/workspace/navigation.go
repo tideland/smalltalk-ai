@@ -15,29 +15,29 @@ import (
 //
 // Implements: J-10@1/AC-01, J-10@1/AC-04, J-11@1/AC-01, J-11@6/AC-19.
 type Navigation struct {
-	Agents, Queries, Contexts []agent.Reference
-	Saved, Documents          []string
-	Labels                    map[string]string
+	Agents, Queries, Briefs []agent.Reference
+	Saved, Documents        []string
+	Labels                  map[string]string
 }
 
-// CompletionReference identifies the model and exact Context revisions sent in one call.
+// CompletionReference identifies the model and exact Brief revisions sent in one call.
 //
 // Implements: J-12@1/AC-05.
 type CompletionReference struct {
 	Connection, Model string
-	Contexts          []agent.Reference
+	Briefs            []agent.Reference
 }
 
 // SavedExecution describes an accepted result and its durable provenance.
 //
 // Implements: J-10@1/AC-04, J-11@1/AC-03, J-11@6/AC-18, J-12@1/AC-05.
 type SavedExecution struct {
-	Name, Agent, Query, Context, Provider, Model, Verdict string
-	Label                                                 string                `json:",omitempty"`
-	Contexts                                              []agent.Reference     `json:",omitempty"`
-	Completions                                           []CompletionReference `json:",omitempty"`
-	RunID                                                 int64
-	Outcome                                               *object.PreviewNode
+	Name, Agent, Query, Brief, Provider, Model, Verdict string
+	Label                                               string                `json:",omitempty"`
+	Briefs                                              []agent.Reference     `json:",omitempty"`
+	Completions                                         []CompletionReference `json:",omitempty"`
+	RunID                                               int64
+	Outcome                                             *object.PreviewNode
 }
 
 // ModelConfiguration identifies the supported provider and its configured model, if any.
@@ -67,7 +67,7 @@ func (s *Service) Navigation() (Navigation, error) {
 	if s.runner != nil {
 		return Navigation{
 			Agents: slices.Clone(s.borrowedCatalog.Agents), Queries: slices.Clone(s.borrowedCatalog.Queries),
-			Labels: maps.Clone(s.borrowedCatalog.Labels), Saved: slices.Clone(s.borrowedCatalog.Saved), Documents: slices.Clone(s.borrowedCatalog.Documents), Contexts: slices.Clone(s.borrowedCatalog.Contexts),
+			Labels: maps.Clone(s.borrowedCatalog.Labels), Saved: slices.Clone(s.borrowedCatalog.Saved), Documents: slices.Clone(s.borrowedCatalog.Documents), Briefs: slices.Clone(s.borrowedCatalog.Briefs),
 		}, nil
 	}
 	if err := s.access(); err != nil {
@@ -83,14 +83,14 @@ func (s *Service) navigation() Navigation {
 	var catalog Navigation
 	revisions := s.project.Revisions()
 	for i, revision := range revisions {
-		if revision.Kind != "context" && i+1 < len(revisions) && revisions[i+1].Kind == revision.Kind &&
+		if revision.Kind != "brief" && i+1 < len(revisions) && revisions[i+1].Kind == revision.Kind &&
 			revisions[i+1].Identifier == revision.Identifier {
 			continue // Revisions are sorted by kind, identifier, and increasing version.
 		}
 		ref := agent.Reference{Identifier: revision.Identifier, Version: revision.Version}
 		switch revision.Kind {
-		case "context":
-			catalog.Contexts = append(catalog.Contexts, ref)
+		case "brief":
+			catalog.Briefs = append(catalog.Briefs, ref)
 		case "agent":
 			catalog.Agents = append(catalog.Agents, ref)
 		case "query":
@@ -136,10 +136,10 @@ func (s *Service) SavedExecution(name string) (SavedExecution, error) {
 	for _, saved := range s.savedExecutions {
 		if saved.Name == name {
 			saved.Outcome = clonePreview(saved.Outcome)
-			saved.Contexts = slices.Clone(saved.Contexts)
+			saved.Briefs = slices.Clone(saved.Briefs)
 			saved.Completions = slices.Clone(saved.Completions)
 			for i := range saved.Completions {
-				saved.Completions[i].Contexts = slices.Clone(saved.Completions[i].Contexts)
+				saved.Completions[i].Briefs = slices.Clone(saved.Completions[i].Briefs)
 			}
 			return saved, nil
 		}
@@ -189,17 +189,28 @@ func (s *Service) captureSavedExecutions() {
 			continue
 		}
 		outcome, _ := rt.Preview(result, 200, 8, 4096)
-		var contexts []agent.Reference
+		var briefs []agent.Reference
 		if data := readText("contexts"); data != "" {
-			_ = json.Unmarshal([]byte(data), &contexts)
+			_ = json.Unmarshal([]byte(data), &briefs)
 		}
 		var completions []CompletionReference
 		if data := readText("completions"); data != "" {
-			_ = json.Unmarshal([]byte(data), &completions)
+			var entries []struct {
+				CompletionReference
+				Contexts []agent.Reference
+			}
+			if json.Unmarshal([]byte(data), &entries) == nil {
+				for _, entry := range entries {
+					if entry.Briefs == nil {
+						entry.Briefs = entry.Contexts
+					}
+					completions = append(completions, entry.CompletionReference)
+				}
+			}
 		}
 		s.savedExecutions = append(s.savedExecutions, SavedExecution{
-			Name: name, Label: readText("label"), Contexts: contexts, Completions: completions, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
-			Context: readText("context"), Provider: readText("provider"), Model: readText("model"), Outcome: outcome,
+			Name: name, Label: readText("label"), Briefs: briefs, Completions: completions, RunID: runID, Agent: agentRef, Query: queryRef, Verdict: verdict,
+			Brief: readText("context"), Provider: readText("provider"), Model: readText("model"), Outcome: outcome,
 		})
 	}
 }
@@ -218,7 +229,7 @@ func (s *Service) Observe() (State, *agent.Record, *object.PreviewNode, []string
 	record := s.run.Snapshot()
 	completions := slices.Clone(s.completions)
 	for i := range completions {
-		completions[i].Contexts = slices.Clone(completions[i].Contexts)
+		completions[i].Briefs = slices.Clone(completions[i].Briefs)
 	}
 	return s.state, &record, clonePreview(s.preview), append([]string(nil), s.trace...), s.transcript.String(), s.modelOutput.String(), completions
 }

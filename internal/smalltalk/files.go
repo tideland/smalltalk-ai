@@ -3,16 +3,20 @@ package smalltalk
 import (
 	"context"
 	"errors"
+	"io/fs"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
 // TextFiles supplies the host operations granted to one source execution.
 //
-// Implements: J-11@3/AC-13, J-11@3/AC-14.
+// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09.
 type TextFiles struct {
-	Read       func(context.Context, string) (string, error)
-	StageWrite func(context.Context, string, string) error
+	Info           func(context.Context, string) (fs.FileInfo, error)
+	Children       func(context.Context, string) ([]string, error)
+	StageDirectory func(context.Context, string) error
+	Read           func(context.Context, string) (string, error)
+	StageWrite     func(context.Context, string, string) error
 }
 
 // fileMessage reads text or proposes a write using the run-scoped host capability.

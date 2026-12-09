@@ -40,7 +40,7 @@ See the [getting-started guide](docs/getting-started.md) for a complete query cl
 
 The left Workbench group has six tabs. Use **Project Manager** to see existing projects, create or open a project,
 save it, or close it. The **Project** tab shows
-Queries, Agents, Contexts, and Executions. **Contexts** manages Context
+Class Definitions, Executors, Briefs, and Executions. **Briefs** manages Brief
 revisions and Learn. **Models** registers OpenAI connections and refreshes
 model catalogs. **Run Status** sets up runs, streams model replies, and accepts
 verified results. **Classes** shows the class tree, protocols, and
@@ -58,7 +58,7 @@ clean. The class browser lists the latest staged revision of each class.
 Built-in classes show their protocols and a read-only reference with method
 headers and descriptions. The superclass picker offers
 eligible built-ins and staged project classes. Older revisions and plain text
-definitions remain available via **Definition properties**.
+definitions remain available via **Details → Class Revision**.
 
 In **Class Details**, set the superclass and instance variables before the
 first stage. Its method list labels each selector with its defining class

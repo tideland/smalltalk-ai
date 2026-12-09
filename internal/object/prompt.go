@@ -6,21 +6,21 @@ import (
 	"unicode/utf8"
 )
 
-// PromptContext identifies a named Context and an optional exact revision.
+// PromptBrief identifies a named Brief and an optional exact revision.
 //
 // Implements: J-12@1/AC-05.
-type PromptContext struct {
+type PromptBrief struct {
 	Name, Improvement string
 	Version           int
 }
 
-// prompt holds the explicit text and Context references for one transient prompt.
+// prompt holds the explicit text and Brief references for one transient prompt.
 //
 // Implements: J-12@1/AC-05.
 type prompt struct {
 	text      strings.Builder
 	nameBytes int
-	contexts  []PromptContext
+	briefs    []PromptBrief
 	limit     int
 }
 
@@ -41,12 +41,12 @@ func (r *Runtime) NewPrompt(instructions *Object, limit int) (*Object, error) {
 // Prompt returns a snapshot of a Prompt's composition for a single completion.
 //
 // Implements: J-12@1/AC-05.
-func (o *Object) Prompt() (string, []PromptContext, bool) {
+func (o *Object) Prompt() (string, []PromptBrief, bool) {
 	p, ok := o.payload.(*prompt)
 	if !ok {
 		return "", nil, false
 	}
-	return p.text.String(), append([]PromptContext(nil), p.contexts...), true
+	return p.text.String(), append([]PromptBrief(nil), p.briefs...), true
 }
 
 // append validates and appends a String to the prompt text.
@@ -64,15 +64,15 @@ func (p *prompt) append(value *Object) error {
 	return nil
 }
 
-// addContext validates a named reference and adds it to the ordered composition.
+// addBrief validates a named reference and adds it to the ordered composition.
 //
 // Implements: J-12@1/AC-05, J-12@1/AC-07, J-12@1/AC-08.
-func (p *prompt) addContext(name *Object, version int, improvement string) error {
+func (p *prompt) addBrief(name *Object, version int, improvement string) error {
 	text, ok := name.Text()
 	if !ok || strings.TrimSpace(text) == "" || !utf8.ValidString(text) || len(text)+len(improvement) > p.limit-p.text.Len()-p.nameBytes {
-		return fmt.Errorf("%w: Prompt expects a nonblank Context name within the byte limit", ErrDefinition)
+		return fmt.Errorf("%w: Prompt expects a nonblank Brief name within the byte limit", ErrDefinition)
 	}
-	p.contexts = append(p.contexts, PromptContext{Name: text, Version: version, Improvement: improvement})
+	p.briefs = append(p.briefs, PromptBrief{Name: text, Version: version, Improvement: improvement})
 	p.nameBytes += len(text) + len(improvement)
 	return nil
 }
@@ -85,21 +85,25 @@ func (r *Runtime) installPrompt(root *Class) {
 	r.addNative(r.promptClass, "append:", 1, func(a *Activation) (*Object, error) {
 		return a.receiver, a.receiver.payload.(*prompt).append(a.args[0])
 	})
-	r.addNative(r.promptClass, "addContext:", 1, func(a *Activation) (*Object, error) {
-		return a.receiver, a.receiver.payload.(*prompt).addContext(a.args[0], 0, "")
+	r.addNative(r.promptClass, "addBrief:", 1, func(a *Activation) (*Object, error) {
+		return a.receiver, a.receiver.payload.(*prompt).addBrief(a.args[0], 0, "")
 	})
-	r.addNative(r.promptClass, "addContext:improving:", 2, func(a *Activation) (*Object, error) {
+	r.addNative(r.promptClass, "addBrief:improving:", 2, func(a *Activation) (*Object, error) {
 		instruction, ok := a.args[1].Text()
 		if !ok || !utf8.ValidString(instruction) {
 			return nil, fmt.Errorf("%w: Prompt improvement instruction must be a UTF-8 String", ErrDefinition)
 		}
-		return a.receiver, a.receiver.payload.(*prompt).addContext(a.args[0], 0, instruction)
+		return a.receiver, a.receiver.payload.(*prompt).addBrief(a.args[0], 0, instruction)
 	})
-	r.addNative(r.promptClass, "addContext:revision:", 2, func(a *Activation) (*Object, error) {
+	r.addNative(r.promptClass, "addBrief:revision:", 2, func(a *Activation) (*Object, error) {
 		version, ok := a.args[1].Integer()
 		if !ok || version <= 0 || int64(int(version)) != version {
-			return nil, fmt.Errorf("%w: Prompt expects a positive Context revision", ErrDefinition)
+			return nil, fmt.Errorf("%w: Prompt expects a positive Brief revision", ErrDefinition)
 		}
-		return a.receiver, a.receiver.payload.(*prompt).addContext(a.args[0], int(version), "")
+		return a.receiver, a.receiver.payload.(*prompt).addBrief(a.args[0], int(version), "")
 	})
+	for _, suffix := range []string{":", ":improving:", ":revision:"} {
+		r.promptClass.methods["addContext"+suffix] = r.promptClass.methods["addBrief"+suffix]
+	}
+
 }

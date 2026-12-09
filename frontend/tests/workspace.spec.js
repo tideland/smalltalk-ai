@@ -19,7 +19,9 @@ async function menu(page, menuID, name) {
  await page.locator(`#${menuID} summary`).click();
  await page.locator(`#${menuID}`).getByRole('button',{name,exact:true}).click();
 }
-const settings = (page, name) => menu(page, 'settings-menu', name);
+const settings = (page, name) => ['Run Status','Models'].includes(name)
+ ? page.getByRole('tab',{name,exact:true}).click()
+ : menu(page, 'settings-menu', name);
 const classBrowser = page => page.getByRole('tab',{name:'Classes',exact:true});
 const projectDialog = page => page.locator('#project-manager-dialog');
 async function project(page, name) {
@@ -28,7 +30,7 @@ async function project(page, name) {
   return;
  }
  await page.getByRole('button',{name:'Project Manager',exact:true}).click();
- const label = {'New Project…':'New…','Save Project':'Save','Close Project':'Close'}[name];
+ const label = {'Save Project':'Save','Close Project':'Close'}[name];
  if (label) await projectDialog(page).getByRole('button',{name:label,exact:true}).click();
 }
 async function create(page, name='project.db'){
@@ -55,17 +57,42 @@ test('Project Manager keeps existing projects visible during creation', async ({
  await create(page);
  await project(page,'New Project…');
  await expect(projectDialog(page).getByLabel('Local projects').locator('option')).toHaveText('project.db (open)');
+ await expect(projectDialog(page).locator('#managed-project')).toHaveText('Open project: project.db');
+ await expect(projectDialog(page).getByRole('button',{name:'Create',exact:true})).toBeVisible();
+ const sizes = await projectDialog(page).locator('.project-manager-actions').first().evaluate(row=>({
+  buttons:[...row.children].map(button=>button.getBoundingClientRect().width),
+  row:row.getBoundingClientRect().width,
+  list:row.closest('form').querySelector('[name="existing"]').getBoundingClientRect().width
+ }));
+ expect(Math.max(...sizes.buttons)-Math.min(...sizes.buttons)).toBeLessThan(1);
+ expect(Math.abs(sizes.row-sizes.list)).toBeLessThan(1);
  const filename = projectDialog(page).getByLabel('Project filename');
  await filename.fill('project.db');
  await filename.press('Enter');
  await expect(projectDialog(page).getByRole('alert')).toContainText('already exists');
  await projectDialog(page).getByRole('button',{name:'Cancel',exact:true}).click();
  await classBrowser(page).click();
- for (const name of ['Query','Context']) {
+ for (const name of ['Class Definition','Brief']) {
   await page.locator('#classes').getByRole('button',{name,exact:true}).click();
   await expect(classBrowser(page)).toHaveAttribute('aria-selected','true');
-  await expect(page.locator('#builtin-reference')).toContainText(name==='Query' ? 'staged source definitions' : 'versioned project data');
+  await expect(page.locator('#builtin-reference')).toContainText(name==='Class Definition' ? 'staged source definitions' : 'versioned project data');
  }
+});
+
+test('Project Manager confirms deletion of a closed project', async ({page}) => {
+ await ready(page);
+ await create(page);
+ const manager = projectDialog(page);
+ await project(page,'New Project…');
+ await expect(manager.getByRole('button',{name:'Delete',exact:true})).toBeDisabled();
+ await manager.getByRole('button',{name:'Close',exact:true}).click();
+ await expect.poll(async()=>Boolean((await projectState(page)).ID)).toBe(false);
+ await project(page,'New Project…');
+ await manager.getByRole('button',{name:'Delete',exact:true}).click();
+ const confirmation = page.locator('#workbench-dialog');
+ await expect(confirmation).toContainText('Delete project.db?');
+ await confirmation.getByRole('button',{name:'Delete Project',exact:true}).click();
+ await expect(manager.getByLabel('Local projects').locator('option')).toHaveCount(0);
 });
 
 test('project lifecycle, immutable definitions, browser and staged dirty protection',async({page})=>{
@@ -75,11 +102,14 @@ test('project lifecycle, immutable definitions, browser and staged dirty protect
  await project(page,'Save Project');await expect.poll(async()=>{const state=await projectState(page);return Boolean(state.ID)&&!state.Dirty;}).toBe(true);
  await type(page,' changed');
  await page.locator('#stage').click();await expect(page.locator('#message')).toContainText('immutable');await expect(page.locator('#editor .cm-content')).toContainText('changed');
- await page.getByText('Definition properties',{exact:true}).click();
+ await page.getByRole('tab',{name:'Details',exact:true}).click();
+ await expect(page.locator('#class-revision')).toBeVisible();
  await page.locator('#close-document').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toContainText('changed');
  await page.locator('#close-document').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Discard Drafts',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('');
  await project(page,'Close Project');await expect.poll(async()=>Boolean((await projectState(page)).ID)).toBe(false);
  await openProject(page);await expect.poll(async()=>{const state=await projectState(page);return Boolean(state.ID)&&!state.Dirty;}).toBe(true);
+ await page.getByRole('tab',{name:'Details',exact:true}).click();
+ if (!await page.locator('#class-revision').evaluate(section=>section.open)) await page.getByText('Class Revision',{exact:true}).click();
  await page.locator('#load').click();await expect(page.locator('#editor .cm-content')).toHaveText('example source');
  await create(page,'other.db');
  await type(page,'second project');
@@ -102,7 +132,7 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
    && panel('editor').group.panels.findIndex(p=>p.id==='transcript')===panel('editor').group.panels.findIndex(p=>p.id==='workspace')+1
    && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
- for (const name of ['Project','Contexts','Models','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+ for (const name of ['Project','Briefs','Models','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
   const tab=page.getByRole('tab',{name,exact:true});
   await expect(tab).toHaveCount(1);
   await expect(tab.getByRole('button',{name:/close/i})).toHaveCount(0);
@@ -316,7 +346,7 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await expect(classes.getByRole('button', {name: 'Object', exact: true})).toHaveAttribute('data-builtin', 'true');
  await project(page,'Project View');
  const projectTree = page.locator('#tree');
- await expect(projectTree.getByRole('list',{name:'Queries',exact:true})).toBeVisible();
+ await expect(projectTree.getByRole('list',{name:'Class Definitions',exact:true})).toBeVisible();
  await classBrowser(page).click();
 
  await expect(classes.getByRole('button', {name: 'Dictionary', exact: true})).toBeHidden();
@@ -337,6 +367,7 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await expect(picker).toHaveValue('OrderedCollection');
  await expect(picker.locator('option[value="Array"]')).toBeDisabled();
  await dialog.getByLabel('Class name').fill('SpecialCollection');
+ await dialog.getByLabel('Identifier (optional)').fill('special-collection');
  await dialog.getByRole('button', {name: 'Create Class', exact: true}).click();
  await classes.getByRole('button', {name: 'Expand OrderedCollection', exact: true}).click();
  await expect(classes.getByRole('button', {name: 'SpecialCollection', exact: true})).toBeVisible();
@@ -363,6 +394,7 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(tree).toBeHidden();
  await page.locator('#example').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes');
+ await expect(page.getByRole('tab',{name:'Project',exact:true})).toHaveAttribute('aria-selected','true');
  await page.getByRole('tab',{name:'Editor',exact:true}).click();
  await type(page,' "method draft"');
  await page.getByRole('tab',{name:'Workspace',exact:true}).click();
@@ -381,13 +413,13 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await page.evaluate(() => {
   workspaceUI.source.close();
   const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{
-   ID:41,State:'queued',Query:{Identifier:'review-notes-model',Version:2},Model:'fixture-model'
+   ID:41,SubmittedAt:new Date().toISOString(),State:'queued',Query:{Identifier:'review-notes-model',Version:2},Model:'fixture-model'
   }});
   workspaceUI.source.dispatchEvent(new MessageEvent('workspace',{data}));
  });
  await settings(page,'Run Status');
  await expect(title).toHaveText('Run Status');
- await expect(page.locator('#run-state')).toHaveText('Run 41 (queued) · review-notes-model@2 · fixture-model');
+ await expect(page.locator('#run-state')).toHaveText(/^Running · \d+s · review-notes-model@2 · fixture-model$/);
  await expect(page.locator('#cancel')).toBeEnabled();
  await expect(page.locator('#run-guidance')).toContainText('Waiting for the local worker');
  await settings(page,'Demo');
@@ -396,7 +428,7 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(title).toHaveText('Project: project.db');
  await expect(tree.getByText('Executions',{exact:true})).toBeVisible();
  await settings(page,'Run Status');
- await expect(page.locator('#run-state')).toHaveText('Run 41 (queued) · review-notes-model@2 · fixture-model');
+ await expect(page.locator('#run-state')).toHaveText(/^Running · \d+s · review-notes-model@2 · fixture-model$/);
  expect(await snapshot()).toEqual(saved);
 });
 
@@ -419,9 +451,9 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
  const tree = page.locator('#tree');
  const lists = tree.getByRole('list');
  await expect(lists).toHaveCount(4);
- await expect(lists.nth(0)).toHaveAccessibleName('Queries');
- await expect(lists.nth(1)).toHaveAccessibleName('Agents');
- await expect(lists.nth(2)).toHaveAccessibleName('Contexts');
+ await expect(lists.nth(0)).toHaveAccessibleName('Class Definitions');
+ await expect(lists.nth(1)).toHaveAccessibleName('Executors');
+ await expect(lists.nth(2)).toHaveAccessibleName('Briefs');
  await expect(lists.nth(3)).toHaveAccessibleName('Executions');
  await expect(lists.nth(0).getByRole('button',{name:'review-notes',exact:true})).toBeVisible();
 
@@ -535,6 +567,8 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.locator('#run')).toContainText('"Outcome"');
  await leaf('review-notes').click();
  await expect(page.locator('#version')).toHaveValue('3');
+ await expect(page.locator('#method-path')).toHaveText('ReviewNotes › execution › run');
+ await expect(page.locator('#kind')).toHaveCount(0);
  await settings(page,'Run Status');
  await page.getByLabel('Entry point').selectOption({label:'ReviewNotes run'});
  await page.locator('#run-source').click();
@@ -568,18 +602,21 @@ test('J-10 Provider and Model shows the configured host model and keeps editor d
  await expect(page.locator('#run')).toHaveText('No source execution yet.');
 });
 
-test('J-11 Context revisions remain editable and independently selectable after reopen', async ({page})=>{
+test('J-11 Brief revisions remain editable and independently selectable after reopen', async ({page})=>{
  await ready(page);
  await create(page);
  await project(page,'Project View');
- await page.getByRole('button',{name:'New Context…',exact:true}).click();
- await page.locator('#context-name').fill('EditorialPolicy');
- await page.locator('#context-text').fill('Use blocklist.');
- await page.locator('#context-stage').click();
- await expect(page.locator('#context-history')).toHaveValue('1');
- await page.locator('#context-text').fill('Preserve quoted terminology.');
- await page.locator('#context-stage').click();
- await expect(page.locator('#context-history')).toHaveValue('2');
+ await page.getByRole('button',{name:'New Brief…',exact:true}).click();
+ await page.locator('#brief-name').fill('EditorialPolicy');
+ await expect(page.getByRole('tab',{name:'Editor',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.locator('#brief-text .cm-content').fill('Use blocklist.');
+ await page.locator('#brief-stage').click();
+ await expect(page.locator('#brief-history')).toHaveValue('1');
+ await expect(page.locator('#brief-select')).toHaveAttribute('size','6');
+ await expect(page.locator('#brief-select option')).toHaveText('EditorialPolicy');
+ await page.locator('#brief-text .cm-content').fill('Preserve quoted terminology.');
+ await page.locator('#brief-stage').click();
+ await expect(page.locator('#brief-history')).toHaveValue('2');
  await project(page,'Save Project');
  await expect.poll(async()=>{const state=await projectState(page);return Boolean(state.ID)&&!state.Dirty;}).toBe(true);
  await project(page,'Close Project');
@@ -588,38 +625,68 @@ test('J-11 Context revisions remain editable and independently selectable after 
  await expect.poll(async()=>{const state=await projectState(page);return Boolean(state.ID)&&!state.Dirty;}).toBe(true);
  await project(page,'Project View');
  await page.getByRole('button',{name:'EditorialPolicy',exact:true}).click();
- await expect(page.locator('#context-text')).toHaveValue('Preserve quoted terminology.');
- await page.locator('#context-history').selectOption('1');
- await expect(page.locator('#context-text')).toHaveValue('Use blocklist.');
+ await expect(page.locator('#brief-text .cm-content')).toHaveText('Preserve quoted terminology.');
+ await page.locator('#brief-history').selectOption('1');
+ await expect(page.locator('#brief-text .cm-content')).toHaveText('Use blocklist.');
  await settings(page,'Run Status');
- await expect(page.locator('#no-run-contexts')).toBeVisible();
- await expect(page.locator('#delete-run-context')).toBeDisabled();
+ await expect(page.locator('#no-run-briefs')).toBeVisible();
+ await expect(page.locator('#delete-run-brief')).toBeDisabled();
  await project(page,'Project View');
- await page.getByRole('button',{name:'New Context…',exact:true}).click();
- await page.locator('#context-name').fill('ProjectTerminology');
- await page.locator('#context-text').fill('Use deployment terminology.');
- await page.locator('#context-stage').click();
- await expect(page.locator('#context-history')).toHaveValue('1');
+ await page.getByRole('button',{name:'New Brief…',exact:true}).click();
+ await page.locator('#brief-name').fill('ProjectTerminology');
+ await page.locator('#brief-text .cm-content').fill('Use deployment terminology.');
+ await page.locator('#brief-stage').click();
+ await expect(page.locator('#brief-history')).toHaveValue('1');
  await settings(page,'Run Status');
- const selected = page.getByRole('list',{name:'Selected Contexts'});
+ const selected = page.getByRole('list',{name:'Selected Briefs'});
  const dialog = page.locator('#workbench-dialog');
- const addContext = async label=>{
-  await page.locator('#add-run-context').click();
-  await dialog.getByLabel('Context revision').selectOption({label});
+ const addBrief = async label=>{
+  await page.locator('#add-run-brief').click();
+  await dialog.getByLabel('Brief revision').selectOption({label});
   await dialog.getByRole('button',{name:'Add',exact:true}).click();
  };
- await addContext('EditorialPolicy @ 1');
- await addContext('ProjectTerminology (latest · revision 1)');
+ await addBrief('EditorialPolicy @ 1');
+ await addBrief('ProjectTerminology (latest · revision 1)');
  await expect(selected.getByRole('listitem')).toHaveText([
   'EditorialPolicy @ 1','ProjectTerminology (latest · revision 1)'
  ]);
  await selected.getByRole('button',{name:'EditorialPolicy @ 1'}).click();
- await page.locator('#delete-run-context').click();
+ await page.locator('#delete-run-brief').click();
  await expect(selected.getByRole('listitem')).toHaveCount(1);
- await page.locator('#add-run-context').click();
- await expect(dialog.getByLabel('Context revision').locator('option')).toContainText(['EditorialPolicy @ 1']);
+ await page.locator('#add-run-brief').click();
+ await expect(dialog.getByLabel('Brief revision').locator('option')).toContainText(['EditorialPolicy @ 1']);
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
- await page.locator('#delete-run-context').click();
+ await page.locator('#delete-run-brief').click();
  await expect(selected).toBeHidden();
- await expect(page.locator('#delete-run-context')).toBeDisabled();
+ await expect(page.locator('#delete-run-brief')).toBeDisabled();
+});
+
+test('J-13 Settings and run feedback show the active run and failure diagnostic', async ({page}) => {
+ await ready(page);
+ await create(page);
+ const menu = page.locator('#settings-menu');
+ await menu.locator('summary').click();
+ await expect(menu.getByRole('button')).toHaveText(['Demo', 'Data Sources']);
+ await menu.locator('summary').click();
+ await page.getByRole('tab',{name:'Run Status',exact:true}).click();
+ await page.evaluate(() => {
+  workspaceUI.source.close();
+  const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{
+   ID:1,SubmittedAt:new Date().toISOString(),State:'running'
+  }});
+  workspaceUI.source.dispatchEvent(new MessageEvent('workspace',{data}));
+ });
+ await expect(page.locator('#active-run')).toHaveText(/^Running · \d+s$/);
+ await expect(page.locator('#header-cancel')).toBeEnabled();
+ await page.evaluate(() => {
+  const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:false},run:{
+   ID:1,State:'failed',Error:'The result must contain a risks list'
+  }});
+  workspaceUI.source.dispatchEvent(new MessageEvent('workspace',{data}));
+ });
+ await expect(page.locator('#active-run')).toBeHidden();
+ await expect(page.locator('#header-cancel')).toBeHidden();
+ await expect(page.locator('#run-state')).toContainText('failed');
+ await expect(page.locator('#run-guidance')).toContainText('The result must contain a risks list');
+ await expect(page.locator('#accept-result')).toBeDisabled();
 });

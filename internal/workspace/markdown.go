@@ -9,9 +9,9 @@ import (
 
 const markdownPreprocess = "markdown-preprocessor"
 const markdownReview = "markdown-reviewer"
-const markdownModelRevision = 5
-const markdownReviewRevision = 6
-const markdownDocumentRevision = 3
+const markdownModelRevision = 8
+const markdownReviewRevision = 8
+const markdownDocumentRevision = 4
 
 const markdownFixture = `# Deployment
 Use the blacklist to restrict inbound traffic.
@@ -19,7 +19,7 @@ Use the blacklist to restrict inbound traffic.
 ## Rollback
 Keep the previous image available.`
 
-// StageMarkdownExample stages a repeatable Markdown workflow and its two Contexts.
+// StageMarkdownExample stages a repeatable Markdown workflow and its two Briefs.
 //
 // Implements: J-11@1/AC-08, J-11@1/AC-09.
 func (s *Service) StageMarkdownExample() (project.Revision, error) {
@@ -50,7 +50,7 @@ func (s *Service) StageMarkdownExample() (project.Revision, error) {
 
 // markdownExample defines editable Smalltalk classes backed by a fixed text fixture.
 //
-// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05.
+// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05.
 func markdownExample() ([]project.Revision, error) {
 	definitions := []struct {
 		identifier, class string
@@ -66,7 +66,8 @@ func markdownExample() ([]project.Revision, error) {
     prompt append: ('
 Markdown:
 ' , source).
-    prompt addContext: 'MarkdownStructure'.
+    prompt addBrief: #MarkdownStructure improving:
+        'Check the Markdown headings against the reply. If it missed a heading, misnumbered a section, or attached a child to the wrong parent, add a reusable rule that prevents that specific error. Keep the existing rules that worked.'.
     reply := Model complete: prompt.
     tree := JSON decode: reply.
     data := Dictionary new.
@@ -88,7 +89,7 @@ Markdown:
 Markdown:
 '.
     prompt append: text.
-    prompt addContext: 'EditorialPolicy'.
+    prompt addBrief: #EditorialPolicy.
     ^ Model complete: prompt`}}},
 		{"markdown-reader", "MarkdownReader", nil, nil, "MarkdownReader new asString",
 			[]smalltalk.Method{{Protocol: "reading", Selector: "asString", Source: "asString\n    ^ '" + markdownFixture + "'"}}},
@@ -127,12 +128,12 @@ Markdown:
 	}
 	var revisions []project.Revision
 	for _, definition := range definitions {
-		text, err := smalltalk.Encode(smalltalk.Definition{Schema: smalltalk.Schema, Class: definition.class, Superclass: "Object",
+		text, err := smalltalk.Encode(smalltalk.Definition{Schema: smalltalk.Schema, Class: definition.class, Superclass: "Markdown",
 			Slots: definition.slots, Imports: definition.imports, Methods: definition.methods, Workspace: definition.workspace})
 		if err != nil {
 			return nil, err
 		}
-		version := 1
+		version := 2
 		switch definition.identifier {
 		case markdownPreprocess:
 			version = markdownModelRevision
@@ -146,7 +147,7 @@ Markdown:
 	return append(revisions,
 		project.Revision{Kind: "agent", Identifier: "openai-smalltalk", Version: 1, Text: modelStrategy},
 		project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: localStrategy},
-		project.Revision{Kind: "context", Identifier: "MarkdownStructure", Version: 1, Text: "Number headings hierarchically starting from 1. Treat level two headings as children of the preceding level one heading."},
-		project.Revision{Kind: "context", Identifier: "EditorialPolicy", Version: 1, Text: "Replace blacklist with blocklist."},
+		project.Revision{Kind: "brief", Identifier: "MarkdownStructure", Version: 1, Text: "Number headings hierarchically starting from 1. Treat level two headings as children of the preceding level one heading."},
+		project.Revision{Kind: "brief", Identifier: "EditorialPolicy", Version: 1, Text: "Replace blacklist with blocklist."},
 	), nil
 }

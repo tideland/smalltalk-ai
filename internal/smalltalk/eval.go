@@ -39,35 +39,35 @@ func ExecuteWithOutput(ctx context.Context, rt *object.Runtime, source, revision
 	return ExecuteWithInputs(ctx, rt, source, revision, complete, output, "", false, nil)
 }
 
-// ExecuteWithInputs evaluates source with an optional immutable Context and document input.
+// ExecuteWithInputs evaluates source with an optional immutable Brief and document input.
 //
 // Implements: J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-09.
-func ExecuteWithInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasContext bool, document *object.Object) (*object.Object, []string, error) {
-	return ExecuteWithFiles(ctx, rt, source, revision, complete, output, contextText, hasContext, document, TextFiles{})
+func ExecuteWithInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasBrief bool, document *object.Object) (*object.Object, []string, error) {
+	return ExecuteWithFiles(ctx, rt, source, revision, complete, output, contextText, hasBrief, document, TextFiles{})
 }
 
 // ExecuteWithFiles evaluates source with the explicitly configured host file operations.
 //
 // Implements: J-11@3/AC-13, J-11@3/AC-14.
-func ExecuteWithFiles(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasContext bool, document *object.Object, files TextFiles) (*object.Object, []string, error) {
-	var contexts []ContextInput
-	if hasContext {
-		contexts = []ContextInput{{Text: contextText}}
+func ExecuteWithFiles(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contextText string, hasBrief bool, document *object.Object, files TextFiles) (*object.Object, []string, error) {
+	var briefs []BriefInput
+	if hasBrief {
+		briefs = []BriefInput{{Text: contextText}}
 	}
-	return ExecuteWithContextInputs(ctx, rt, source, revision, complete, output, contexts, document, files)
+	return ExecuteWithBriefInputs(ctx, rt, source, revision, complete, output, briefs, document, files)
 }
 
-// ExecuteWithContextInputs evaluates source with ordered Context revisions and a document.
+// ExecuteWithBriefInputs evaluates source with ordered Brief revisions and a document.
 //
 // Implements: J-11@6/AC-18, J-11@6/AC-20.
-func ExecuteWithContextInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), contexts []ContextInput, document *object.Object, files TextFiles) (*object.Object, []string, error) {
-	return ExecuteWithPromptContexts(ctx, rt, source, revision, complete, TranscriptOutput{Append: output}, contexts, document, files, PromptContextAccess{})
+func ExecuteWithBriefInputs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output func(string), briefs []BriefInput, document *object.Object, files TextFiles) (*object.Object, []string, error) {
+	return ExecuteWithPromptBriefs(ctx, rt, source, revision, complete, TranscriptOutput{Append: output}, briefs, document, files, PromptBriefAccess{})
 }
 
-// ExecuteWithPromptContexts evaluates source with a resolver for per-completion Context references.
+// ExecuteWithPromptBriefs evaluates source with a resolver for per-completion Brief references.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-06.
-func ExecuteWithPromptContexts(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output TranscriptOutput, contexts []ContextInput, document *object.Object, files TextFiles, contextAccess PromptContextAccess) (*object.Object, []string, error) {
+// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-08, J-13@1/AC-09.
+func ExecuteWithPromptBriefs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output TranscriptOutput, briefs []BriefInput, document *object.Object, files TextFiles, briefAccess PromptBriefAccess) (*object.Object, []string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -78,14 +78,15 @@ func ExecuteWithPromptContexts(ctx context.Context, rt *object.Runtime, source, 
 	if err != nil {
 		return nil, nil, err
 	}
-	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output, files: files, contextAccess: contextAccess}
-	budget.contexts = append([]ContextInput(nil), contexts...)
+	budget := &executionBudget{steps: MaxSteps, trace: []string{"workspace"}, complete: complete, output: output, files: files, briefAccess: briefAccess}
+	budget.briefs = append([]BriefInput(nil), briefs...)
 	budget.document = document
 	defer func() {
-		budget.complete, budget.contexts, budget.document = nil, nil, nil
+		budget.complete, budget.briefs, budget.document = nil, nil, nil
 		budget.output = TranscriptOutput{}
 		budget.files = TextFiles{}
-		budget.contextAccess = PromptContextAccess{}
+		budget.paths, budget.streams = nil, nil
+		budget.briefAccess = PromptBriefAccess{}
 	}()
 	ctx = context.WithValue(ctx, budgetKey{}, budget)
 	f := frame{source: source, document: "workspace", revision: revision, rt: rt, ctx: ctx, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, budget: budget}
@@ -117,18 +118,20 @@ type budgetKey struct{}
 
 // executionBudget shares step, depth, bounded trace, and model allowance across source calls.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18.
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09.
 type executionBudget struct {
-	files         TextFiles
-	contexts      []ContextInput
-	document      *object.Object
-	complete      TextCompletion
-	output        TranscriptOutput
-	modelCalls    int
-	contextAccess PromptContextAccess
-	steps, depth  int
-	trace         []string
-	stack         []string
+	paths        map[*object.Object]string
+	streams      map[*object.Object]*fileStream
+	files        TextFiles
+	briefs       []BriefInput
+	document     *object.Object
+	complete     TextCompletion
+	output       TranscriptOutput
+	modelCalls   int
+	briefAccess  PromptBriefAccess
+	steps, depth int
+	trace        []string
+	stack        []string
 }
 
 // run evaluates statements and returns self for implicit method returns.
@@ -238,7 +241,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -262,6 +265,8 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			return nil, err
 		}
 		return f.rt.Integer(v), nil
+	case "symbol":
+		return f.rt.Symbol(e.text), nil
 	case "literal":
 		switch e.text {
 		case "true":
@@ -294,6 +299,19 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		}
 		return nil, fmt.Errorf("unknown variable %s", e.text)
 	case "send":
+		if class, ok := f.className(e.args[0]); ok {
+			if value, handled, err := f.definitionMessage(class, e, depth); handled {
+				return value, err
+			}
+		}
+		if name, ok := f.className(e.args[0]); ok && name == "FileSystem" && e.text == "workingDirectory" {
+			if class, _ := f.rt.Class(name); class.IsDataSourceService() {
+				if f.budget.files.Info == nil {
+					return nil, errors.New("configure the project data directory in Settings → Data Sources")
+				}
+				return f.fileReference("."), nil
+			}
+		}
 		if name, ok := f.className(e.args[0]); ok && name == "FileSystem" && (e.text == "readText:" || e.text == "writeText:contents:") {
 			if class, _ := f.rt.Class(name); class.IsDataSourceService() {
 				return f.fileMessage(e, depth)
@@ -302,8 +320,8 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok {
 			if _, shadowed := f.rt.Class(name); !shadowed {
 				switch {
-				case name == "Contexts" && (e.text == "add:contents:" || e.text == "update:content:"):
-					return f.editContext(e, depth)
+				case (name == "Briefs" || name == "Contexts") && (e.text == "add:contents:" || e.text == "update:content:"):
+					return f.editBrief(e, depth)
 				case name == "Prompt" && e.text == "documentJSON":
 					if f.budget.document != nil {
 						return f.budget.document, nil
@@ -398,6 +416,19 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+		if path, ok := f.budget.paths[recv]; ok {
+			return f.pathMessage(path, e.text, args)
+		}
+		if stream, ok := f.budget.streams[recv]; ok {
+			return f.streamMessage(recv, stream, e.text, args)
+		}
+		if e.text == "assignRoot:" && f.budget.briefAccess.Project.Assign != nil {
+			key, ok := args[0].Text()
+			if !ok || args[0].Class().Name() != "Symbol" || !identifier(key) {
+				return nil, errors.New("assignRoot: requires a Symbol identifier")
+			}
+			return recv, f.budget.briefAccess.Project.Assign(key, recv)
 		}
 		return f.rt.SendContext(f.ctx, recv, e.text, args...)
 	}

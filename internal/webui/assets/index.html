@@ -1,20 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Smalltalk AI</title><link rel="stylesheet" href="/assets/app.css"></head>
-<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details id="settings-menu"><summary>Settings</summary><div><button data-view="demo">Demo</button><button data-view="run">Run Status</button><button data-view="data">Data Sources</button><button data-view="model">Models</button></div></details><span></span><button id="reset">Reset layout</button></header>
+<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details id="settings-menu"><summary>Settings</summary><div><button data-view="demo">Demo</button><button data-view="data">Data Sources</button></div></details><span></span><span id="active-run" role="status" hidden></span><button id="header-cancel" hidden>Cancel run</button><button id="reset">Reset layout</button></header>
 <div id="message" role="alert">Connecting…</div><div id="workspace"></div>
 <dialog class="app-dialog" id="project-manager-dialog" aria-labelledby="project-manager-title">
 <form method="dialog">
 <h2 id="project-manager-title">Project Manager</h2>
+<p id="managed-project"></p>
 <label>Local projects <select name="existing" size="6"></select></label>
 <p data-empty hidden>No projects yet.</p>
-<div class="dialog-actions">
-<button type="button" data-new>New…</button><button value="open">Open</button>
-<button value="save">Save</button><button value="close">Close</button>
+<div class="project-manager-actions">
+<button value="open">Open</button><button value="save">Save</button><button value="close">Close</button><button value="delete">Delete</button>
 </div>
-<label data-filename hidden>Project filename <input name="filename" placeholder="project.db"></label>
+<label>Project filename <input name="filename" placeholder="project.db"></label>
 <p data-error role="alert" hidden></p>
-<div class="dialog-actions"><button value="cancel" autofocus>Cancel</button>
-<button value="create" hidden>Create</button></div>
+<div class="project-manager-actions">
+<button value="create">Create</button><button value="cancel" autofocus>Cancel</button>
+</div>
 </form>
 </dialog>
 <dialog class="app-dialog" id="project-exit" aria-labelledby="project-exit-title" aria-describedby="project-exit-text">

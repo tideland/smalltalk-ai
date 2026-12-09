@@ -16,6 +16,7 @@ type MethodReference struct {
 var builtinReference = map[string]MethodReference{
 	"fromJSON:":      {Protocol: "converting", Header: "fromJSON: aDocument", Description: "Populate mapped slots from a JSONDocument and return the receiver."},
 	"toJSON":         {Protocol: "converting", Header: "toJSON", Description: "Convert the mapped receiver to a JSONDocument."},
+	"error:":         {Protocol: "error handling", Header: "error: aString", Description: "Fail the current run with a diagnostic."},
 	"yourself":       {Protocol: "accessing", Header: "yourself", Description: "Return the receiver."},
 	"=":              {Protocol: "comparing", Header: "= anObject", Description: "Compare primitive values by value and other objects by identity."},
 	"size":           {Protocol: "accessing", Header: "size", Description: "Return the number of elements or entries."},

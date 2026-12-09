@@ -99,7 +99,11 @@ func writeState(meta *bolt.Bucket, scope string, generation uint64, snapshot []b
 // Implements: J-03@1/AC-05, J-03@1/AC-08.
 func revisionStorageKey(revision Revision) []byte {
 	hash := sha256.New()
-	hash.Write([]byte(revision.Kind))
+	kind := revision.Kind
+	if kind == "brief" {
+		kind = "context" // Keep the established on-disk identity.
+	}
+	hash.Write([]byte(kind))
 	hash.Write([]byte{0})
 	var version [8]byte
 	binary.BigEndian.PutUint64(version[:], uint64(revision.Version))
@@ -118,6 +122,9 @@ func readRevision(key, data []byte) (Revision, error) {
 	}
 	if err := decodeValue(data, &revision); err != nil {
 		return revision, err
+	}
+	if revision.Kind == "context" {
+		revision.Kind = "brief"
 	}
 	if err := validateRevision(revision); err != nil {
 		return revision, err

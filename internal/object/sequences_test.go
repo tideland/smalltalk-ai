@@ -7,7 +7,7 @@ import (
 
 // TestLegacyCollectionSnapshot upgrades the original hierarchy without changing durable identities.
 //
-// Verifies: J-08@1/AC-04.
+// Verifies: J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05.
 func TestLegacyCollectionSnapshot(t *testing.T) {
 	s := snapshotFixture(t)
 	s.Version = 1
@@ -15,7 +15,7 @@ func TestLegacyCollectionSnapshot(t *testing.T) {
 	firstProjectID := classState(t, &s, "Parent").ID
 	s.Classes = slices.DeleteFunc(s.Classes, func(c ClassState) bool {
 		switch c.Name {
-		case "Array", "Interval", "Collection", "SequenceableCollection":
+		case "Array", "Interval", "Collection", "SequenceableCollection", "Markdown", "Symbol":
 			return true
 		}
 		return false
@@ -23,12 +23,12 @@ func TestLegacyCollectionSnapshot(t *testing.T) {
 	for _, name := range []string{"Dictionary", "Set", "OrderedCollection"} {
 		classState(t, &s, name).Super = objectID
 	}
-	// Close the four-ID gap left by removing the new built-ins so old objects and
+	// Close the six-ID gap left by removing the new built-ins so old objects and
 	// classes occupy the same IDs as the provisional new kernel classes.
 
 	rebase := func(id ID) ID {
 		if id >= firstProjectID {
-			return id - 4
+			return id - 6
 		}
 		return id
 	}

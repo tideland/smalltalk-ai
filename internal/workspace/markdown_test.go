@@ -11,11 +11,11 @@ import (
 	"github.com/tideland/smalltalk-ai/internal/project"
 )
 
-// TestMarkdownContextWorkflow verifies scoped prompts, JSON text round trips,
+// TestMarkdownBriefWorkflow verifies scoped prompts, JSON text round trips,
 // and review of the same accepted input with two immutable policy revisions.
 //
 // Verifies: J-12@1/AC-05, J-11@1/AC-01, J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-18, J-11@6/AC-19, J-11@6/AC-20.
-func TestMarkdownContextWorkflow(t *testing.T) {
+func TestMarkdownBriefWorkflow(t *testing.T) {
 	prompts := make(chan string, 3)
 	service := NewWithModelExecution(nil, "fake", func(_ context.Context, prompt string) (string, error) {
 		prompts <- prompt
@@ -43,7 +43,7 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 		case markdownReview:
 			version = markdownReviewRevision
 		}
-		run, err := service.StartSourceWithContexts(strategy, agent.Reference{Identifier: query, Version: version}, selections, input)
+		run, err := service.StartSourceWithBriefs(strategy, agent.Reference{Identifier: query, Version: version}, selections, input)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +55,7 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 		return record
 	}
 	if _, err := service.StartSourceWithInputs(model, agent.Reference{Identifier: markdownPreprocess, Version: markdownModelRevision}, agent.Reference{Identifier: "missing"}, ""); err == nil {
-		t.Fatal("missing Context selection succeeded")
+		t.Fatal("missing Brief selection succeeded")
 	}
 	preprocess := submit(model, markdownPreprocess, []agent.Reference{{Identifier: "MarkdownStructure"}}, "")
 	documentID, err := service.AcceptExecution("", preprocess.ID)
@@ -81,7 +81,7 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 	}
 	review := agent.Reference{Identifier: "EditorialPolicy", Version: 1}
 	terminology := agent.Reference{Identifier: "ProjectTerminology", Version: 1}
-	if err := service.Stage(project.Revision{Kind: "context", Identifier: terminology.Identifier, Version: 1, Text: "Use deployment terminology."}); err != nil {
+	if err := service.Stage(project.Revision{Kind: "brief", Identifier: terminology.Identifier, Version: 1, Text: "Use deployment terminology."}); err != nil {
 		t.Fatal(err)
 	}
 	first := submit(model, markdownReview, []agent.Reference{review, terminology}, documentID)
@@ -89,7 +89,7 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Stage(project.Revision{Kind: "context", Identifier: "EditorialPolicy", Version: 2, Text: "Keep blacklist in quoted source."}); err != nil {
+	if err := service.Stage(project.Revision{Kind: "brief", Identifier: "EditorialPolicy", Version: 2, Text: "Keep blacklist in quoted source."}); err != nil {
 		t.Fatal(err)
 	}
 	second := submit(model, markdownReview, []agent.Reference{{Identifier: "EditorialPolicy"}, terminology}, documentID)
@@ -98,13 +98,13 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	p1, p2 := <-prompts, <-prompts
-	if first.Context != review || second.Context.Version != 2 || !strings.Contains(p1, "Replace blacklist with blocklist.") || !strings.Contains(p2, "Keep blacklist in quoted source.") {
-		t.Fatalf("unexpected revisions or prompts: %v %v %q %q", first.Context, second.Context, p1, p2)
+	if first.Brief != review || second.Brief.Version != 2 || !strings.Contains(p1, "Replace blacklist with blocklist.") || !strings.Contains(p2, "Keep blacklist in quoted source.") {
+		t.Fatalf("unexpected revisions or prompts: %v %v %q %q", first.Brief, second.Brief, p1, p2)
 	}
 	_, doc1, _ := strings.Cut(p1, "\nMarkdown:\n")
 	_, doc2, _ := strings.Cut(p2, "\nMarkdown:\n")
-	doc1, _, _ = strings.Cut(doc1, "\n\nProject Context (")
-	doc2, _, _ = strings.Cut(doc2, "\n\nProject Context (")
+	doc1, _, _ = strings.Cut(doc1, "\n\nProject Brief (")
+	doc2, _, _ = strings.Cut(doc2, "\n\nProject Brief (")
 	if doc1 != markdownFixture || doc2 != markdownFixture || len(prompts) != 0 {
 		t.Fatal("review changed or reprocessed the document")
 	}
@@ -120,10 +120,10 @@ func TestMarkdownContextWorkflow(t *testing.T) {
 	for name, want := range map[string]string{firstID: "EditorialPolicy@1", secondID: "EditorialPolicy@2"} {
 		saved, err := service.SavedExecution(name)
 		if len(saved.Completions) != 1 || saved.Completions[0].Connection != "environment" ||
-			saved.Completions[0].Model != "fake" || !slices.Equal(saved.Completions[0].Contexts, []agent.Reference{{Identifier: "EditorialPolicy", Version: map[string]int{firstID: 1, secondID: 2}[name]}}) {
+			saved.Completions[0].Model != "fake" || !slices.Equal(saved.Completions[0].Briefs, []agent.Reference{{Identifier: "EditorialPolicy", Version: map[string]int{firstID: 1, secondID: 2}[name]}}) {
 			t.Fatalf("unexpected saved completion references: %+v", saved.Completions)
 		}
-		if err != nil || saved.Context != want || len(saved.Contexts) != 2 || saved.Contexts[1] != terminology || saved.Label == "" {
+		if err != nil || saved.Brief != want || len(saved.Briefs) != 2 || saved.Briefs[1] != terminology || saved.Label == "" {
 			t.Fatalf("saved provenance %+v: %v", saved, err)
 		}
 	}

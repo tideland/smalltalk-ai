@@ -221,8 +221,8 @@ type command struct {
 	Revision   project.Revision
 	Agent      agent.Reference
 	Query      agent.Reference
-	Context    agent.Reference
-	Contexts   []agent.Reference
+	Brief      agent.Reference
+	Briefs     []agent.Reference
 	InputRoot  string
 	RunID      uint64
 	Replace    bool
@@ -252,7 +252,7 @@ func (s *Server) path(name string) (string, error) {
 // Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
-	case "context-learning", "set-context-learn", "cancel-context-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -264,12 +264,12 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		return s.Service.SavedExecution(c.Name)
 	case "model-configuration":
 		return s.Service.ModelConfiguration(), nil
-	case "context-learning":
-		return s.Service.ContextLearning(c.Context)
-	case "set-context-learn":
-		return nil, s.Service.SetContextLearn(c.Name, c.Enabled)
-	case "cancel-context-learning":
-		s.Service.CancelContextLearning(c.Name)
+	case "brief-learning":
+		return s.Service.BriefLearning(c.Brief)
+	case "set-brief-learn":
+		return nil, s.Service.SetBriefLearn(c.Name, c.Enabled)
+	case "cancel-brief-learning":
+		s.Service.CancelBriefLearning(c.Name)
 		return nil, nil
 	case "providers":
 		return s.Service.Providers(), nil
@@ -297,6 +297,16 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 			}
 		}
 		return names, nil
+	case "delete-project":
+		path, err := s.path(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Service.DeleteProject(path); err != nil {
+			return nil, err
+		}
+		s.logAction("deleted project", path)
+		return nil, nil
 	case "create", "open":
 		path, err := s.path(c.Name)
 		if err != nil {
@@ -368,16 +378,16 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		s.logAction("staged example class and agent", query.Identifier)
 		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
 	case "run-entry", "run":
-		selections := c.Contexts
-		if len(selections) == 0 && c.Context != (agent.Reference{}) {
-			selections = []agent.Reference{c.Context}
+		selections := c.Briefs
+		if len(selections) == 0 && c.Brief != (agent.Reference{}) {
+			selections = []agent.Reference{c.Brief}
 		}
 		var run *agent.Run
 		var err error
 		if c.Action == "run-entry" {
 			run, err = s.Service.StartEntry(c.Query)
 		} else {
-			run, err = s.Service.StartSourceWithContexts(c.Agent, c.Query, selections, c.InputRoot)
+			run, err = s.Service.StartSourceWithBriefs(c.Agent, c.Query, selections, c.InputRoot)
 		}
 		if err != nil {
 			s.logAction("run submission rejected", fmt.Sprintf("%s@%d", c.Query.Identifier, c.Query.Version))
@@ -395,7 +405,7 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 			finished, _ := run.Wait(context.Background())
 			s.logAction("finished run", fmt.Sprintf("%s state %s", label, finished.State))
 		})
-		return map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
+		return map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
 	case "accept-execution":
 		id, err := s.Service.AcceptExecution(c.Name, c.RunID)
 		return id, err
@@ -461,7 +471,7 @@ func (s *Server) runModel(record agent.Record) string {
 // events streams copied state on a bounded polling interval without borrowing projects.
 // Disconnect ends only this observation, never execution. Stop closes all streams.
 //
-// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18, J-12@1/AC-05, J-12@1/AC-09.
+// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18, J-12@1/AC-05, J-12@1/AC-07, J-12@1/AC-09.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -487,7 +497,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Context": record.Context, "Contexts": record.Contexts, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace, "Completions": completions}
+			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace, "Completions": completions, "BriefLearning": s.Service.LearningEvaluation(*record)}
 		}
 		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript, "modelOutput": modelOutput, "fileWrite": s.Service.PendingFileWrite()}
 		data, _ := json.Marshal(value)

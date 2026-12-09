@@ -147,11 +147,10 @@ html, body {
  margin-inline: 0;
 }
 
-#context-text {
- font-family: inherit;
- font-size: 15px;
- line-height: 1.5;
-}
+#brief-editor-panel { display: none; flex: 1 1 0; min-height: 0; flex-direction: column; }
+.show-brief-editor > :not(#brief-editor-panel) { display: none; }
+.show-brief-editor > #brief-editor-panel { display: flex; }
+#brief-text { flex: 1 1 0; min-height: 0; }
 
 .tree-heading > button.tree-toggle:focus-visible { outline: 2px solid #88c0d0; }
 .project-settings > button[hidden] { display: none; }
@@ -159,10 +158,10 @@ html, body {
 /* Give Workbench tab labels room without changing the gaps between tabs. */
 #workspace .dv-tab:has(> .workspace-tab) { padding-inline: 12px; }
 
-.run-contexts { border-bottom: 1px solid #4c566a; }
-.run-contexts .navigation-list { list-style: none; margin: 0; padding: 4px 8px; max-height: 12rem; overflow: auto; }
-.run-contexts .navigation-row { width: 100%; margin: 0; text-align: left; }
-#no-run-contexts { margin: 0; padding: 4px 8px 8px; }
+.run-briefs { border-bottom: 1px solid #4c566a; }
+.run-briefs .navigation-list { list-style: none; margin: 0; padding: 4px 8px; max-height: 12rem; overflow: auto; }
+.run-briefs .navigation-row { width: 100%; margin: 0; text-align: left; }
+#no-run-briefs { margin: 0; padding: 4px 8px 8px; }
 
 
 .project-tab-host {
@@ -186,9 +185,13 @@ html, body {
 .class-group-label { padding-inline: 6px; font-weight: 600; }
 #transcript-output { tab-size: 4; }
 
-#project-manager-dialog select { width: 100%; box-sizing: border-box; margin-inline: 0; }
+#project-manager-dialog { width: min(1260px, 85vw); max-width: min(1260px, 85vw); }
+#project-manager-dialog :is(select, input) { display: block; width: 100%; box-sizing: border-box; margin-inline: 0; }
+.project-manager-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.project-manager-actions button { margin-inline: 0; }
+#brief-select { min-height: 9rem; }
 #project-manager-dialog [data-error] { color: #f3c4c9; }
-#context-text, .panel .cm-editor, .panel pre {
+.panel .cm-editor, .panel pre {
  background: #2e3440;
  color: #eceff4;
 }
@@ -206,7 +209,7 @@ input, select, textarea { background: #2e3440; color: #eceff4; }
 .definition-properties :is(label, button, input, select) { margin: 0; min-width: 0; }
 .definition-properties :is(input, select) { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
 
-.definition-properties :is(input, select), #context-history, #context-select {
+.definition-properties :is(input, select), #brief-history {
  height: 36px;
 }
 #entry-point { min-height: 9rem; }
@@ -225,3 +228,5 @@ input, select, textarea { background: #2e3440; color: #eceff4; }
 .output-panel { display: flex; }
 .output-panel > pre { overflow: auto; }
 .output-panel > :not(pre) { flex-shrink: 0; }
+
+header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}

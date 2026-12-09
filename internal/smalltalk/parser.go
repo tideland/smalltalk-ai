@@ -328,7 +328,7 @@ func (p *parser) unaryExpression() (expr, error) {
 
 // primary parses literals, variables, parenthesized expressions, and class receivers.
 //
-// Implements: J-06@1/AC-01, J-07@1/AC-01.
+// Implements: J-06@1/AC-01, J-07@1/AC-01, J-13@1/AC-05.
 func (p *parser) primary() (expr, error) {
 	t := p.next()
 	p.nodes++
@@ -336,7 +336,7 @@ func (p *parser) primary() (expr, error) {
 		return expr{}, diagnostic(p.src, p.doc, p.revision, t.pos, "AST node limit exceeded")
 	}
 	switch t.kind {
-	case "string", "int", "literal":
+	case "string", "symbol", "int", "literal":
 		return expr{kind: t.kind, text: t.text, pos: t.pos}, nil
 	case "id":
 		if p.at(":") {

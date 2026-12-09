@@ -29,8 +29,8 @@ func TestRunEntry(t *testing.T) {
 		source := "run\n ^ 'local'"
 		if withModel {
 			result = "response"
-			source = "run\n | prompt | prompt := Prompt new: 'instruction'. prompt addContext: 'Policy'. Model complete: prompt. ^ Model complete: (Prompt new: 'separate instruction')"
-			check(t, service.Stage(project.Revision{Kind: "context", Identifier: "Policy", Version: 1, Text: "Use plain language."}))
+			source = "run\n | prompt | prompt := Prompt new: 'instruction'. prompt addBrief: 'Policy'. Model complete: prompt. ^ Model complete: (Prompt new: 'separate instruction')"
+			check(t, service.Stage(project.Revision{Kind: "brief", Identifier: "Policy", Version: 1, Text: "Use plain language."}))
 		}
 		def := smalltalk.Definition{Schema: smalltalk.Schema, Class: "Application", Superclass: "Object", Workspace: "1 unknownMessage"}
 		text, err := smalltalk.Encode(def)

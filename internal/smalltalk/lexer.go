@@ -16,7 +16,7 @@ type token struct {
 
 // lex scans bounded source text into tokens with original byte offsets.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-06, J-07@1/AC-01.
+// Implements: J-06@1/AC-01, J-06@1/AC-06, J-07@1/AC-01, J-13@1/AC-05.
 func lex(src, doc, revision string) ([]token, error) {
 	if !utf8.ValidString(src) {
 		return nil, &Diagnostic{Document: doc, Revision: revision, Line: 1, Column: 1, Message: "source is not UTF-8"}
@@ -48,7 +48,12 @@ func lex(src, doc, revision string) ([]token, error) {
 			}
 			continue
 		}
-		if r == '\'' {
+		if r == '\'' || (r == '#' && i+n < len(src) && src[i+n] == '\'') {
+			kind := "string"
+			if r == '#' {
+				kind = "symbol"
+				i += n
+			}
 			i += n
 			var b strings.Builder
 			closed := false
@@ -69,7 +74,23 @@ func lex(src, doc, revision string) ([]token, error) {
 			if !closed {
 				return nil, diagnostic(src, doc, revision, start, "unterminated string")
 			}
-			out = append(out, token{"string", b.String(), start})
+			out = append(out, token{kind, b.String(), start})
+			continue
+		}
+		if r == '#' {
+			i += n
+			name := i
+			for i < len(src) {
+				rr, nn := utf8.DecodeRuneInString(src[i:])
+				if !unicode.IsLetter(rr) && !unicode.IsDigit(rr) && rr != '_' {
+					break
+				}
+				i += nn
+			}
+			if !identifier(src[name:i]) {
+				return nil, diagnostic(src, doc, revision, start, "expected identifier after #")
+			}
+			out = append(out, token{"symbol", src[name:i], start})
 			continue
 		}
 		if unicode.IsLetter(r) || r == '_' {

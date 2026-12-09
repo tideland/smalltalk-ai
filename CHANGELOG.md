@@ -4,6 +4,14 @@
 
 ### Added
 
+- Delete closed project databases from Project Manager after confirmation.
+
+- Fail a Smalltalk run with a developer diagnostic using `error:`.
+- Create project classes, install Smalltalk methods during a run, and bind
+  mutable instances to write-once project roots.
+- Navigate the data directory with FileSystem and read or propose UTF-8
+  writes through FileStream. Directory creation also requires approval.
+
 - Attach ordered Context references to individual Prompts and pin exact revisions.
 - Accepted executions receive generated identifiers.
 
@@ -76,6 +84,28 @@
 
 ### Changed
 
+- Set an optional class revision identifier in the New Class dialog.
+
+- Show Class Definitions and Executors in Project view. Stage class changes
+  without a Kind selector. Show revision controls in Class Details and the
+  selected method in the editor toolbar.
+- Open a class at its run method when loading it for the first time, when present.
+
+- Widen Project Manager to accommodate longer project names.
+
+- Rename versioned prompt Contexts to Briefs in the Workbench and Smalltalk.
+  Existing project data and Smalltalk source remain compatible.
+
+- Show Contexts in a list and keep the open project and creation controls
+  visible in Project Manager.
+- Show Context learning progress and the staged revision in Run Status.
+
+- Edit Context revisions in the main Workbench Editor tab.
+
+- Show active run status and elapsed time in the Workbench header and Run Status.
+- Keep Models and Run Status in their dedicated tabs and simplify Settings.
+- Group the bundled Markdown classes below an abstract Markdown parent.
+
 - Match input heights, show entry points in a scrolling list, and give built-in
   references, Inspector, and Evaluations an editor-sized surface.
 
@@ -121,6 +151,10 @@
 - The bundled example now loads ReviewNotes from the getting-started guide.
 
 ### Fixed
+
+- Return to the Project panel after staging a demo.
+
+- Show background Context learning activity and outcomes in Evaluations.
 
 - Show selected run Contexts in an ordered list and allow removal of any entry.
 

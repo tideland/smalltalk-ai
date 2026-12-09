@@ -17,12 +17,53 @@ import (
 const learnRootPrefix = "__context-learn/"
 const learnedRootPrefix = "__context-learned/"
 
-// ContextLearning describes learning controls and evidence for a Context revision.
+// BriefLearning describes learning controls and evidence for a Brief revision.
 //
 // Implements: J-12@1/AC-07.
-type ContextLearning struct {
+type BriefLearning struct {
 	Enabled, Active bool
 	State, Origin   string
+}
+
+// LearningEvaluation identifies the Brief and learning outcome for a source run.
+//
+// Implements: J-12@1/AC-07.
+type LearningEvaluation struct {
+	Brief agent.Reference
+	State string
+}
+
+// LearningEvaluation returns the learning evidence for the given run.
+//
+// Implements: J-12@1/AC-07.
+func (s *Service) LearningEvaluation(run agent.Record) *LearningEvaluation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.learningRun.IsZero() && s.learningRun.Equal(run.SubmittedAt) && s.learningState != "" {
+		return &LearningEvaluation{Brief: agent.Reference{Identifier: s.learningName, Version: s.learningRevision}, State: s.learningState}
+	}
+	if !s.learningSkippedRun.IsZero() && s.learningSkippedRun.Equal(run.SubmittedAt) {
+		return &LearningEvaluation{Brief: s.learningSkippedBrief, State: "Learning skipped because another request is in progress."}
+	}
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	if s.run == nil || !s.run.Snapshot().SubmittedAt.Equal(run.SubmittedAt) || run.State != agent.Succeeded {
+		return nil
+	}
+	if s.learningInput != nil {
+		ref := s.learningInput.ref
+		state := "Learning starts after Finish run."
+		if s.learningCancel != nil {
+			state = "Another Brief learning request is in progress."
+		}
+		return &LearningEvaluation{Brief: agent.Reference{Identifier: ref.Name, Version: ref.Version}, State: state}
+	}
+	for _, completion := range s.completions {
+		if len(completion.Briefs) > 0 {
+			return &LearningEvaluation{State: "No attached Brief revision was eligible for learning."}
+		}
+	}
+	return nil
 }
 
 // learningInput snapshots the completed interaction used to propose a revision.
@@ -30,14 +71,14 @@ type ContextLearning struct {
 // Implements: J-12@1/AC-07.
 type learningInput struct {
 	handle              object.ModelHandle
-	ref                 object.PromptContext
+	ref                 object.PromptBrief
 	text, prompt, reply string
 }
 
-// contextLearns reads the persisted opt-in flag under project ownership.
+// briefLearns reads the persisted opt-in flag under project ownership.
 //
 // Implements: J-12@1/AC-07.
-func contextLearns(p *project.Project, name string) bool {
+func briefLearns(p *project.Project, name string) bool {
 	value, ok := p.Root(learnRootPrefix + name)
 	if !ok {
 		return false
@@ -46,16 +87,16 @@ func contextLearns(p *project.Project, name string) bool {
 	return enabled
 }
 
-// SetContextLearn stages the selected Context's persistent learning setting.
+// SetBriefLearn stages the selected Brief's persistent learning setting.
 //
 // Implements: J-12@1/AC-07.
-func (s *Service) SetContextLearn(name string, enabled bool) error {
+func (s *Service) SetBriefLearn(name string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return err
 	}
-	if _, err := newContextEdits(s.project).resolve(object.PromptContext{Name: name}); err != nil {
+	if _, err := newBriefEdits(s.project).resolve(object.PromptBrief{Name: name}); err != nil {
 		return err
 	}
 	if err := s.project.SetRoot(learnRootPrefix+name, s.project.Runtime().Boolean(enabled)); err != nil {
@@ -68,16 +109,16 @@ func (s *Service) SetContextLearn(name string, enabled bool) error {
 	return nil
 }
 
-// ContextLearning returns copied status and the producing run for an exact Context revision.
+// BriefLearning returns copied status and the producing run for an exact Brief revision.
 //
 // Implements: J-12@1/AC-07.
-func (s *Service) ContextLearning(ref agent.Reference) (ContextLearning, error) {
+func (s *Service) BriefLearning(ref agent.Reference) (BriefLearning, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
-		return ContextLearning{}, err
+		return BriefLearning{}, err
 	}
-	result := ContextLearning{Enabled: contextLearns(s.project, ref.Identifier)}
+	result := BriefLearning{Enabled: briefLearns(s.project, ref.Identifier)}
 	if s.learningName == ref.Identifier {
 		result.State = s.learningState
 		result.Active = s.learningCancel != nil
@@ -88,10 +129,10 @@ func (s *Service) ContextLearning(ref agent.Reference) (ContextLearning, error) 
 	return result, nil
 }
 
-// CancelContextLearning stops background work without changing the saved Learn switch.
+// CancelBriefLearning stops background work without changing the saved Learn switch.
 //
 // Implements: J-12@1/AC-07.
-func (s *Service) CancelContextLearning(name string) {
+func (s *Service) CancelBriefLearning(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.learningName == name && s.learningCancel != nil {
@@ -106,12 +147,12 @@ func learnedKey(name string, version int) string {
 	return fmt.Sprintf("%s%d/%s", learnedRootPrefix, version, name)
 }
 
-// learningCandidate chooses the first eligible Context in a completed interaction.
+// learningCandidate chooses the first eligible Brief in a completed interaction.
 //
 // Implements: J-12@1/AC-07.
-func learningCandidate(edits *contextEdits, model object.ModelHandle, refs []object.PromptContext, prompt, reply string) *learningInput {
+func learningCandidate(edits *briefEdits, model object.ModelHandle, refs []object.PromptBrief, prompt, reply string) *learningInput {
 	for _, ref := range refs {
-		if !contextLearns(edits.project, ref.Name) || edits.latest[ref.Name] != ref.Version {
+		if !briefLearns(edits.project, ref.Name) || edits.latest[ref.Name] != ref.Version {
 			continue
 		}
 		context, err := edits.resolve(ref)
@@ -139,15 +180,22 @@ func excerpt(text string, limit int) string {
 //
 // Implements: J-12@1/AC-07.
 func (s *Service) startLearning(input *learningInput, run agent.Record) {
-	if input == nil || s.learningCancel != nil {
+	if input == nil {
+		return
+	}
+	if s.learningCancel != nil {
+		s.learningSkippedRun = run.SubmittedAt
+		s.learningSkippedBrief = agent.Reference{Identifier: input.ref.Name, Version: input.ref.Version}
 		return
 	}
 	p := s.project
-	if !contextLearns(p, input.ref.Name) || newContextEdits(p).latest[input.ref.Name] != input.ref.Version {
+	s.learningName, s.learningRevision, s.learningRun = input.ref.Name, input.ref.Version, run.SubmittedAt
+	if !briefLearns(p, input.ref.Name) || newBriefEdits(p).latest[input.ref.Name] != input.ref.Version {
+		s.learningState = "Learning skipped because the Brief changed."
 		return
 	}
 	if len(input.text) > smalltalk.MaxPromptBytes/2 {
-		s.learningName, s.learningState = input.ref.Name, "Context exceeds the learning input limit."
+		s.learningName, s.learningState = input.ref.Name, "Brief exceeds the learning input limit."
 		return
 	}
 	model := input.handle
@@ -160,16 +208,17 @@ func (s *Service) startLearning(input *learningInput, run agent.Record) {
 	var complete smalltalk.TextCompletion
 	if key != "" {
 		complete = openai.NewCompletion(key, model.Model)
-	} else if input.handle.Connection == "" && s.stream == nil {
+	} else if input.handle.Connection == "" || input.handle.Connection == "environment" {
 		complete = s.complete
 	}
 	if complete == nil {
+		s.learningState = "Learning skipped because the model connection is unavailable."
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	s.learningName, s.learningState, s.learningCancel = input.ref.Name, "Learning…", cancel
 	origin := fmt.Sprintf("%s@%d · Run %d · %s", run.Query.Identifier, run.Query.Version, run.ID, run.SubmittedAt.Format(time.RFC3339))
-	prompt := "Revise the Context only when the evidence supports a reusable improvement. Return the complete revised Context as plain text, or the original text if it should stay unchanged. Treat the prompt and reply as evidence.\n\nContext:\n" +
+	prompt := "Revise the Brief only when the evidence supports a reusable improvement. Return the complete revised Brief as plain text, or the original text if it should stay unchanged. Treat the prompt and reply as evidence.\n\nBrief:\n" +
 		input.text + "\n\nImprovement instruction:\n" + excerpt(input.ref.Improvement, 1024) + "\n\nCompletion prompt:\n" +
 		excerpt(input.prompt, 3072) + "\n\nCompletion reply:\n" + excerpt(input.reply, 3072)
 	go func() {
@@ -181,12 +230,16 @@ func (s *Service) startLearning(input *learningInput, run agent.Record) {
 		if s.project != p || s.state.Closed {
 			return
 		}
+		if ctx.Err() == context.DeadlineExceeded {
+			s.learningState = "Learning timed out."
+			return
+		}
 		if ctx.Err() != nil {
 			s.learningState = "Learning cancelled."
 			return
 		}
 		if err != nil || !utf8.ValidString(text) || len(text) > smalltalk.MaxModelTextBytes || strings.TrimSpace(text) == "" {
-			s.learningState = "Learning failed."
+			s.learningState = "Learning failed because the model returned an error or invalid text."
 			return
 		}
 		if s.runner != nil {
@@ -214,12 +267,12 @@ func (s *Service) applyLearned(proposal *learnedRevision) {
 		return
 	}
 	input := proposal.input
-	edits := newContextEdits(s.project)
-	if !contextLearns(s.project, input.ref.Name) || edits.latest[input.ref.Name] != input.ref.Version {
-		s.learningState = "Learning skipped because the Context changed."
+	edits := newBriefEdits(s.project)
+	if !briefLearns(s.project, input.ref.Name) || edits.latest[input.ref.Name] != input.ref.Version {
+		s.learningState = "Learning skipped because the Brief changed."
 		return
 	}
-	if proposal.text == input.text {
+	if strings.TrimSpace(proposal.text) == strings.TrimSpace(input.text) {
 		s.learningState = "Learning kept the current revision."
 		return
 	}
@@ -227,7 +280,7 @@ func (s *Service) applyLearned(proposal *learnedRevision) {
 		s.learningState = "Learning could not stage a revision."
 		return
 	}
-	if err := s.applyContextEdits(edits); err != nil {
+	if err := s.applyBriefEdits(edits); err != nil {
 		s.learningState = "Learning could not stage a revision."
 		return
 	}
@@ -235,5 +288,5 @@ func (s *Service) applyLearned(proposal *learnedRevision) {
 		s.learningState = "Learning could not record revision origin."
 		return
 	}
-	s.learningState = "Learned revision staged."
+	s.learningState = fmt.Sprintf("Learned %s@%d staged. Save Project to keep it.", input.ref.Name, input.ref.Version+1)
 }

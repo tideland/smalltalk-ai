@@ -329,6 +329,8 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 			os.Interval = [3]int64{payload.start, payload.stop, payload.step}
 		case jsonDocument:
 			return Snapshot{}, fmt.Errorf("%w: convert JSONDocument with asObject before saving (object %d)", ErrDefinition, o.id)
+		case fileCapability:
+			return Snapshot{}, fmt.Errorf("%w: object %d", ErrFileCapability, o.id)
 		case blockClosure:
 			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:
@@ -387,7 +389,7 @@ func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07.
 func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
 	if s.Version != 1 && s.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported snapshot version %d; supported versions are 1 and 2", s.Version)
@@ -416,6 +418,10 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 	for _, c := range kernel {
 		id := classIDs[c.name]
 		legacy := c.id < r.nilObject.id
+		if id == 0 && (c.name == "Markdown" || c.name == "Symbol") {
+			missing = append(missing, c)
+			continue
+		}
 		if s.Version == 1 && !legacy {
 			if id != 0 {
 				return nil, nil, fmt.Errorf("legacy project defines newly reserved class %s", c.name)
@@ -526,7 +532,7 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 		case "Integer":
 			o.payload = os.Integer
 			clean.Integer = 0
-		case "String":
+		case "String", "Symbol":
 			o.payload = os.Text
 			clean.Text = ""
 		case "Dictionary":

@@ -216,3 +216,11 @@ capabilities.
 per-completion model and Context selection, project Context revision and
 learning workflows, UTF-8 semantics, and live foreground model output.
 See the [plan](plan/J-12.md) for implementation status.
+
+[J-13](plan/J-13.md) adds run-scoped project source management and application
+roots. Generated class and method revisions, root bindings, and rooted object
+mutations become staged after successful verification. Project Save persists
+staged changes. Failure or cancellation restores the pre-run project state.
+Filesystem operations stay inside the configured project data directory.
+A run can propose a single file or directory mutation for separate owner
+approval after verification.

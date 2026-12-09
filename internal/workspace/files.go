@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -21,19 +22,20 @@ const maxDataText = 256 << 10
 
 // FileWrite describes one proposed output for display and approval.
 //
-// Implements: J-11@3/AC-14.
+// Implements: J-11@3/AC-14, J-13@1/AC-08.
 type FileWrite struct {
-	ID, Path string
-	Replace  bool
+	ID, Path  string
+	Replace   bool
+	Directory bool
 }
 
 // fileWrite retains the proposal and observed identities until application.
 //
-// Implements: J-11@3/AC-14, J-11@3/AC-15.
+// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08.
 type fileWrite struct {
 	FileWrite
-	text              string
-	directory, target fs.FileInfo
+	text                      string
+	directory, target, parent fs.FileInfo
 }
 
 // SetDataDirectory stages the canonical, explicitly selected project data root.
@@ -180,7 +182,7 @@ func readDataText(ctx context.Context, root *os.Root, name string) (string, erro
 
 // runFiles opens the data root for a source run and records a single proposed write.
 //
-// Implements: J-11@3/AC-13, J-11@3/AC-14.
+// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09.
 func (s *Service) runFiles(directory, projectPath string) (smalltalk.TextFiles, func()) {
 	var root *os.Root
 	// Open the configured directory only if source actually uses FileSystem.
@@ -196,6 +198,85 @@ func (s *Service) runFiles(directory, projectPath string) (smalltalk.TextFiles, 
 		return smalltalk.TextFiles{}, func() {}
 	}
 	return smalltalk.TextFiles{
+		Info: func(ctx context.Context, name string) (fs.FileInfo, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			root, err := acquire()
+			if err != nil {
+				return nil, err
+			}
+			local, err := directoryPath(name)
+			if err != nil {
+				return nil, err
+			}
+			info, err := root.Lstat(local)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
+			return info, err
+		},
+		Children: func(ctx context.Context, name string) ([]string, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			root, err := acquire()
+			if err != nil {
+				return nil, err
+			}
+			local, err := directoryPath(name)
+			if err != nil {
+				return nil, err
+			}
+			dir, err := root.OpenRoot(local)
+			if err != nil {
+				return nil, err
+			}
+			defer dir.Close()
+			file, err := dir.Open(".")
+			if err != nil {
+				return nil, err
+			}
+			defer file.Close()
+			const maxChildren = 4096
+			names, err := file.Readdirnames(maxChildren + 1)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			if len(names) > maxChildren {
+				return nil, errors.New("directory listing exceeds 4096 entries")
+			}
+			sort.Strings(names)
+			return names, ctx.Err()
+		},
+		StageDirectory: func(ctx context.Context, name string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			local, err := dataPath(name)
+			if err != nil {
+				return err
+			}
+			root, err := acquire()
+			if err != nil {
+				return err
+			}
+			if _, err := root.Lstat(local); !errors.Is(err, fs.ErrNotExist) {
+				return errors.New("directory destination must be absent")
+			}
+			parent, err := root.Stat(filepath.Dir(local))
+			if err != nil || !parent.IsDir() {
+				return errors.New("directory parent is unavailable")
+			}
+			dir, err := root.Stat(".")
+			if err != nil {
+				return err
+			}
+			return s.stageFileProposal(&fileWrite{
+				FileWrite: FileWrite{ID: rand.Text(), Path: name, Directory: true},
+				directory: dir, parent: parent,
+			})
+		},
 		Read: func(ctx context.Context, name string) (string, error) {
 			root, err := acquire()
 			if err != nil {
@@ -226,20 +307,39 @@ func (s *Service) runFiles(directory, projectPath string) (smalltalk.TextFiles, 
 			if err != nil {
 				return err
 			}
-			s.observation.Lock()
-			defer s.observation.Unlock()
-			if s.fileWrite != nil {
-				return errors.New("only one file write may be proposed per run")
-			}
-			s.fileWrite = &fileWrite{FileWrite: FileWrite{ID: rand.Text(), Path: name, Replace: target != nil},
-				text: text, directory: dir, target: target}
-			return nil
+			return s.stageFileProposal(&fileWrite{
+				FileWrite: FileWrite{ID: rand.Text(), Path: name, Replace: target != nil},
+				text:      text, directory: dir, target: target,
+			})
 		},
 	}, func() {
 		if root != nil {
 			root.Close()
 		}
 	}
+}
+
+// directoryPath accepts the data root as well as validated child paths.
+//
+// Implements: J-13@1/AC-08.
+func directoryPath(name string) (string, error) {
+	if name == "." {
+		return name, nil
+	}
+	return dataPath(name)
+}
+
+// stageFileProposal records the single mutation allowed for a run.
+//
+// Implements: J-13@1/AC-08, J-13@1/AC-09.
+func (s *Service) stageFileProposal(proposal *fileWrite) error {
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	if s.fileWrite != nil {
+		return errors.New("only one filesystem mutation may be proposed per run")
+	}
+	s.fileWrite = proposal
+	return nil
 }
 
 // PendingFileWrite describes the verified run's proposal after access is restored.
@@ -262,7 +362,7 @@ func (s *Service) PendingFileWrite() *FileWrite {
 
 // ApplyFileWrite publishes the confirmed proposal without truncating existing files.
 //
-// Implements: J-11@3/AC-14, J-11@3/AC-15.
+// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08, J-13@1/AC-09.
 func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -288,6 +388,22 @@ func (s *Service) ApplyFileWrite(id string, replace bool) error {
 		return errors.New("the data directory changed; run the query again")
 	}
 	name := filepath.FromSlash(write.Path)
+	if write.Directory {
+		parent, err := root.OpenRoot(filepath.Dir(name))
+		if err != nil {
+			return err
+		}
+		defer parent.Close()
+		info, err := parent.Stat(".")
+		if err != nil || !os.SameFile(write.parent, info) {
+			return errors.New("directory parent changed; run the query again")
+		}
+		if err := parent.Mkdir(filepath.Base(name), 0700); err != nil {
+			return err
+		}
+		s.fileWrite = nil
+		return nil
+	}
 	target, err := regularFile(root, name)
 	if err != nil {
 		return err

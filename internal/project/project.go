@@ -35,7 +35,7 @@ const (
 	storageFormat = "smalltalk-ai/project/bbolt"
 )
 
-// Revision is an immutable query, agent, or Context text definition identified by kind, identifier, and version.
+// Revision is an immutable query, agent, or Brief text definition identified by kind, identifier, and version.
 // Text is stored exactly, including empty content and arbitrary bytes, without execution.
 //
 // Implements: J-03@1/AC-05, J-11@1/AC-01.
@@ -345,6 +345,9 @@ func (p *Project) PutRevision(revision Revision) error {
 	if p.db == nil {
 		return ErrClosed
 	}
+	if revision.Kind == "context" {
+		revision.Kind = "brief"
+	}
 	if err := validateRevision(revision); err != nil {
 		return err
 	}
@@ -360,6 +363,9 @@ func (p *Project) PutRevision(revision Revision) error {
 //
 // Implements: J-03@1/AC-05.
 func (p *Project) Revision(kind, identifier string, version int) (Revision, bool) {
+	if kind == "context" {
+		kind = "brief"
+	}
 	revision, ok := p.revisions[revisionKey{kind, identifier, version}]
 	return revision, ok
 }
@@ -437,6 +443,9 @@ func (p *Project) Save() error {
 				}
 				continue
 			}
+			if revision.Kind == "brief" {
+				revision.Kind = "context"
+			}
 			value, err := encodeValue(revision)
 			if err != nil {
 				return err
@@ -499,8 +508,8 @@ func (p *Project) Close() error {
 //
 // Implements: J-03@1/AC-05, J-11@1/AC-01.
 func validateRevision(revision Revision) error {
-	if (revision.Kind != "query" && revision.Kind != "agent" && revision.Kind != "context") || revision.Identifier == "" || strings.TrimSpace(revision.Identifier) != revision.Identifier || revision.Version <= 0 {
-		return fmt.Errorf("%w: revision requires query, agent, or context kind, identifier, and positive version", ErrData)
+	if (revision.Kind != "query" && revision.Kind != "agent" && revision.Kind != "brief") || revision.Identifier == "" || strings.TrimSpace(revision.Identifier) != revision.Identifier || revision.Version <= 0 {
+		return fmt.Errorf("%w: revision requires query, agent, or brief kind, identifier, and positive version", ErrData)
 	}
 	return nil
 }

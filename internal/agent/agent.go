@@ -59,8 +59,8 @@ type Reference struct {
 type Invocation struct {
 	Project      *project.Project
 	Agent, Query project.Revision
-	Context      project.Revision
-	Contexts     []project.Revision
+	Brief        project.Revision
+	Briefs       []project.Revision
 	Inputs       []*object.Object
 }
 
@@ -91,8 +91,8 @@ type Verifier func(context.Context, Invocation, *object.Object) (Verdict, error)
 type Request struct {
 	Project      *project.Project
 	Agent, Query Reference
-	Context      Reference
-	Contexts     []Reference
+	Brief        Reference
+	Briefs       []Reference
 	Inputs       []*object.Object
 	Task         Task
 	Verify       Verifier
@@ -123,8 +123,8 @@ const (
 type Record struct {
 	ID                                 uint64
 	Scope                              string
-	Agent, Query, Context              Reference
-	Contexts                           []Reference
+	Agent, Query, Brief                Reference
+	Briefs                             []Reference
 	AgentRevision, QueryRevision       project.Revision
 	Inputs                             []object.ID
 	Result                             object.ID
@@ -236,7 +236,7 @@ func validReference(ref Reference) bool {
 }
 
 // Submit performs nonblocking admission and returns a stable handle. Invalid
-// callbacks/identities, unregistered projects, cancelled contexts, full queues,
+// callbacks/identities, unregistered projects, cancelled briefs, full queues,
 // and closed runners return errors without accepting a run. Project-dependent
 // validation happens in a worker under exclusive ownership; missing revisions
 // and foreign/nil inputs produce failed records without invoking callbacks.
@@ -266,16 +266,16 @@ func (r *Runner) Submit(ctx context.Context, request Request) (*Run, error) {
 	}
 	r.next++
 	request.Inputs = append([]*object.Object(nil), request.Inputs...)
-	request.Contexts = append([]Reference(nil), request.Contexts...)
-	if len(request.Contexts) == 0 && request.Context != (Reference{}) {
-		request.Contexts = []Reference{request.Context}
+	request.Briefs = append([]Reference(nil), request.Briefs...)
+	if len(request.Briefs) == 0 && request.Brief != (Reference{}) {
+		request.Briefs = []Reference{request.Brief}
 	}
-	if len(request.Contexts) > 0 {
-		request.Context = request.Contexts[0]
+	if len(request.Briefs) > 0 {
+		request.Brief = request.Briefs[0]
 	}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	run := &Run{runner: r, domain: d, request: request, ctx: runCtx, cancel: cancel, done: make(chan struct{}),
-		record: Record{ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, Context: request.Context, Contexts: request.Contexts, State: Queued, SubmittedAt: time.Now()}}
+		record: Record{ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, Brief: request.Brief, Briefs: request.Briefs, State: Queued, SubmittedAt: time.Now()}}
 	r.queue = append(r.queue, run)
 	run.stop = context.AfterFunc(runCtx, func() { run.Cancel(context.Cause(runCtx)) })
 	r.changed.Broadcast()
@@ -326,7 +326,7 @@ func (run *Run) Snapshot() Record {
 	run.runner.mu.Lock()
 	defer run.runner.mu.Unlock()
 	record := run.record
-	record.Contexts = append([]Reference(nil), record.Contexts...)
+	record.Briefs = append([]Reference(nil), record.Briefs...)
 	record.Inputs = append([]object.ID(nil), record.Inputs...)
 	record.Verdict.Findings = append([]string(nil), record.Verdict.Findings...)
 	return record
@@ -418,16 +418,16 @@ func (run *Run) execute() (err error) {
 	run.record.QueryRevision = query
 	run.runner.mu.Unlock()
 	var selected project.Revision
-	contexts := make([]project.Revision, 0, len(run.request.Contexts))
-	for _, ref := range run.request.Contexts {
-		revision, ok := p.Revision("context", ref.Identifier, ref.Version)
+	briefs := make([]project.Revision, 0, len(run.request.Briefs))
+	for _, ref := range run.request.Briefs {
+		revision, ok := p.Revision("brief", ref.Identifier, ref.Version)
 		if !ok {
-			return fmt.Errorf("%w: Context %s@%d", ErrRevision, ref.Identifier, ref.Version)
+			return fmt.Errorf("%w: Brief %s@%d", ErrRevision, ref.Identifier, ref.Version)
 		}
-		contexts = append(contexts, revision)
+		briefs = append(briefs, revision)
 	}
-	if len(contexts) > 0 {
-		selected = contexts[0]
+	if len(briefs) > 0 {
+		selected = briefs[0]
 	}
 	ids := make([]object.ID, len(run.request.Inputs))
 	var inputErr error
@@ -447,7 +447,7 @@ func (run *Run) execute() (err error) {
 	if err := cancellation(run.ctx); err != nil {
 		return err
 	}
-	invocation := Invocation{Project: p, Agent: agent, Query: query, Context: selected, Contexts: append([]project.Revision(nil), contexts...), Inputs: append([]*object.Object(nil), run.request.Inputs...)}
+	invocation := Invocation{Project: p, Agent: agent, Query: query, Brief: selected, Briefs: append([]project.Revision(nil), briefs...), Inputs: append([]*object.Object(nil), run.request.Inputs...)}
 	result, taskErr := run.request.Task(run.ctx, invocation)
 	if rt.Owns(result) {
 		run.runner.mu.Lock()
@@ -467,7 +467,7 @@ func (run *Run) execute() (err error) {
 	run.record.State = Verifying
 	run.runner.mu.Unlock()
 	stage = ErrVerifier
-	invocation.Contexts = append([]project.Revision(nil), contexts...)
+	invocation.Briefs = append([]project.Revision(nil), briefs...)
 	invocation.Inputs = append([]*object.Object(nil), run.request.Inputs...)
 	verdict, verifyErr := run.request.Verify(run.ctx, invocation, result)
 	run.runner.mu.Lock()

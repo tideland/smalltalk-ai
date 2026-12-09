@@ -9,37 +9,37 @@ import (
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
-// TestExplicitContextPrompt verifies that only explicitly referenced Contexts are sent.
+// TestExplicitBriefPrompt verifies that only explicitly referenced Briefs are sent.
 //
 // Verifies: J-11@1/AC-03, J-11@1/AC-04, J-12@1/AC-05.
-func TestExplicitContextPrompt(t *testing.T) {
+func TestExplicitBriefPrompt(t *testing.T) {
 	for _, example := range []struct{ source, want string }{
 		{"Model complete: 'plain'", "plain"},
 		{"Model complete: (Prompt new: 'plain')", "plain"},
 		{
-			"| p | p := Prompt new: 'A'. p append: 'B'. p addContext: 'Policy'. p addContext: 'Policy' revision: 1. Model complete: p",
-			"AB\n\nProject Context (Policy@latest):\nlatest\n\nProject Context (Policy@1):\npinned",
+			"| p | p := Prompt new: 'A'. p append: 'B'. p addBrief: 'Policy'. p addBrief: 'Policy' revision: 1. Model complete: p",
+			"AB\n\nProject Brief (Policy@latest):\nlatest\n\nProject Brief (Policy@1):\npinned",
 		},
 	} {
 		var sent string
 		complete := func(_ context.Context, prompt string) (string, error) { sent = prompt; return "reply", nil }
-		resolve := func(ref object.PromptContext) (ContextInput, error) {
+		resolve := func(ref object.PromptBrief) (BriefInput, error) {
 			if ref.Version == 1 {
-				return ContextInput{Label: ref.Name + "@1", Text: "pinned"}, nil
+				return BriefInput{Label: ref.Name + "@1", Text: "pinned"}, nil
 			}
-			return ContextInput{Label: ref.Name + "@latest", Text: "latest"}, nil
+			return BriefInput{Label: ref.Name + "@latest", Text: "latest"}, nil
 		}
-		_, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), example.source, "test", complete, TranscriptOutput{}, []ContextInput{{Text: "rule private"}}, nil, TextFiles{}, PromptContextAccess{Resolve: resolve})
+		_, _, err := ExecuteWithPromptBriefs(context.Background(), classlib.NewRuntime(), example.source, "test", complete, TranscriptOutput{}, []BriefInput{{Text: "rule private"}}, nil, TextFiles{}, PromptBriefAccess{Resolve: resolve})
 		if err != nil || sent != example.want {
 			t.Fatalf("sent %q, want %q: %v", sent, example.want, err)
 		}
 	}
 }
 
-// TestContextCompletionRejectsInvalidInput verifies rejection before adapter calls.
+// TestBriefCompletionRejectsInvalidInput verifies rejection before adapter calls.
 //
 // Verifies: J-12@1/AC-05, J-12@1/AC-08.
-func TestContextCompletionRejectsInvalidInput(t *testing.T) {
+func TestBriefCompletionRejectsInvalidInput(t *testing.T) {
 	for _, example := range []struct{ text, diagnostic string }{
 		{strings.Repeat("x", MaxPromptBytes), "prompt exceeds"},
 		{"\xff", "valid UTF-8"},
@@ -48,11 +48,11 @@ func TestContextCompletionRejectsInvalidInput(t *testing.T) {
 			t.Fatal("invalid contextual prompt reached the model")
 			return "", nil
 		}
-		resolve := func(object.PromptContext) (ContextInput, error) {
-			return ContextInput{Label: "Example@1", Text: example.text}, nil
+		resolve := func(object.PromptBrief) (BriefInput, error) {
+			return BriefInput{Label: "Example@1", Text: example.text}, nil
 		}
-		source := "| p | p := Prompt new: 'prompt'. p addContext: 'Example'. Model complete: p"
-		_, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), source, "context", complete, TranscriptOutput{}, nil, nil, TextFiles{}, PromptContextAccess{Resolve: resolve})
+		source := "| p | p := Prompt new: 'prompt'. p addBrief: 'Example'. Model complete: p"
+		_, _, err := ExecuteWithPromptBriefs(context.Background(), classlib.NewRuntime(), source, "brief", complete, TranscriptOutput{}, nil, nil, TextFiles{}, PromptBriefAccess{Resolve: resolve})
 		if err == nil || !strings.Contains(err.Error(), example.diagnostic) {
 			t.Fatalf("want %q, got %v", example.diagnostic, err)
 		}
@@ -64,20 +64,20 @@ func TestContextCompletionRejectsInvalidInput(t *testing.T) {
 // Verifies: J-12@1/AC-04, J-12@1/AC-05.
 func TestExplicitModelSelection(t *testing.T) {
 	var models []object.ModelHandle
-	access := PromptContextAccess{
+	access := PromptBriefAccess{
 		SelectModel: func(handle object.ModelHandle) (TextCompletion, error) {
 			return func(context.Context, string) (string, error) { return handle.Connection, nil }, nil
 		},
-		OnCompletion: func(handle object.ModelHandle, refs []object.PromptContext) {
+		OnCompletion: func(handle object.ModelHandle, refs []object.PromptBrief) {
 			if len(refs) != 0 {
-				t.Fatal("completion unexpectedly received Contexts")
+				t.Fatal("completion unexpectedly received Briefs")
 			}
 			models = append(models, handle)
 		},
 	}
 	source := "| west east | west := Models choose: 'west' model: 'shared'. east := Models choose: 'east' model: 'shared'." +
 		" (west complete: 'one') , (east complete: (Prompt new: 'two'))"
-	result, _, err := ExecuteWithPromptContexts(context.Background(), classlib.NewRuntime(), source, "models", nil, TranscriptOutput{}, nil, nil, TextFiles{}, access)
+	result, _, err := ExecuteWithPromptBriefs(context.Background(), classlib.NewRuntime(), source, "models", nil, TranscriptOutput{}, nil, nil, TextFiles{}, access)
 	if err != nil {
 		t.Fatal(err)
 	}

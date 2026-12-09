@@ -202,23 +202,23 @@ func (a *Activation) SetSlot(name string, value *Object) error {
 // Use NewRuntime to initialize it, and do not copy it after initialization.
 // Its operations are not concurrency-safe.
 //
-// Implements: J-02@1, J-03@1, J-07@1/AC-02.
+// Implements: J-02@1, J-03@1, J-07@1/AC-02, J-13@1/AC-05, J-13@1/AC-09.
 type Runtime struct {
-	scope                            string
-	next                             ID
-	classes                          map[string]*Class
-	nilObject                        *Object
-	trueObject                       *Object
-	falseObject                      *Object
-	blockClass                       *Class
-	promptClass, modelHandleClass    *Class
-	jsonClass                        *Class
-	dataSourceClass, fileSystemClass *Class
+	scope                                             string
+	next                                              ID
+	classes                                           map[string]*Class
+	nilObject                                         *Object
+	trueObject                                        *Object
+	falseObject                                       *Object
+	blockClass                                        *Class
+	promptClass, modelHandleClass                     *Class
+	jsonClass                                         *Class
+	dataSourceClass, fileSystemClass, fileStreamClass *Class
 }
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -241,6 +241,15 @@ func NewRuntime() *Runtime {
 	r.installJSONMapping(root)
 	r.installCollections()
 	r.installSequenceProtocols()
+	r.newClass("Markdown", root, false).abstract = true
+	r.newClass("Symbol", root, true)
+	r.addNative(root, "error:", 1, func(a *Activation) (*Object, error) {
+		text, ok := a.args[0].Text()
+		if !ok || a.args[0].class != r.classes["String"] {
+			return nil, errors.New("error: requires a String diagnostic")
+		}
+		return nil, errors.New(text)
+	})
 
 	return r
 }
@@ -268,7 +277,7 @@ func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
 
 // Class finds a registered class by its exact name.
 //
-// Implements: J-02@1/AC-06, J-11@3/AC-13.
+// Implements: J-02@1/AC-06, J-11@3/AC-13, J-13@1/AC-09.
 func (r *Runtime) Class(name string) (*Class, bool) {
 	if c := r.classes[name]; c != nil {
 		return c, true
@@ -278,6 +287,8 @@ func (r *Runtime) Class(name string) (*Class, bool) {
 		return r.dataSourceClass, true
 	case "FileSystem":
 		return r.fileSystemClass, true
+	case "FileStream":
+		return r.fileStreamClass, true
 	default:
 		return nil, false
 	}
@@ -391,6 +402,11 @@ func (r *Runtime) Boolean(value bool) *Object {
 //
 // Implements: J-02@1/AC-06.
 func (r *Runtime) Integer(value int64) *Object { return r.newObject(r.classes["Integer"], value) }
+
+// Symbol creates an immutable identifier distinct from a String.
+//
+// Implements: J-13@1/AC-05, J-13@1/AC-07.
+func (r *Runtime) Symbol(name string) *Object { return r.newObject(r.classes["Symbol"], name) }
 
 // String creates an immutable string object whose equality uses exact Go strings.
 //

@@ -150,7 +150,7 @@ func Decode(text string) (Definition, bool, error) {
 
 // Validate checks definition identity, source bounds, selector uniqueness, and method headers.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08.
+// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05.
 func Validate(d Definition) error {
 	if d.Schema != Schema || !identifier(d.Class) || !identifier(d.Superclass) || d.Class == d.Superclass {
 		return errors.New("invalid source schema or class definition")
@@ -160,7 +160,7 @@ func Validate(d Definition) error {
 			return fmt.Errorf("invalid source import %q", name)
 		}
 	}
-	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval ", " "+d.Class+" ") {
+	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Markdown Symbol ", " "+d.Class+" ") {
 		return fmt.Errorf("source class %s uses a reserved built-in name", d.Class)
 	}
 	if len(d.Slots) > 128 || len(d.Methods) > 1000 {
@@ -234,7 +234,7 @@ func identifier(s string) bool {
 // BuildBindings compiles every explicit source revision into trusted factories before object restoration.
 // The factories close over immutable ASTs and always use the destination runtime.
 //
-// Implements: J-06@1/AC-08, J-07@1/AC-02.
+// Implements: J-06@1/AC-08, J-07@1/AC-02, J-13@1/AC-04, J-13@1/AC-05.
 func BuildBindings(revisions []Revision) (object.Bindings, error) {
 	bindings := object.Bindings{}
 	owners := map[string]Revision{}
@@ -253,7 +253,8 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 		if old, exists := owners[d.Class]; exists && old.Identifier != revision.Identifier {
 			return nil, fmt.Errorf("class %s has competing query owners", d.Class)
 		}
-		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !sameSlotSet(old.Slots, d.Slots)) {
+		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !sameSlotSet(old.Slots, d.Slots)) &&
+			!MarkdownLayoutUpgrade(revision.Identifier, old, d) && !MarkdownLayoutUpgrade(revision.Identifier, d, old) {
 			return nil, fmt.Errorf("source class %s changes immutable layout", d.Class)
 		}
 		owners[d.Class] = revision
@@ -321,7 +322,7 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 
 // Activate installs the selected immutable source revision into a runtime, preserving its class layout.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15.
+// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05.
 func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	d, ok, err := Decode(revision.Text)
 	if err != nil {
@@ -329,6 +330,10 @@ func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	}
 	if !ok {
 		return d, errors.New("revision is not a source definition")
+	}
+	bindings, err := BuildBindings([]Revision{revision})
+	if err != nil {
+		return d, err
 	}
 	class, exists := rt.Class(d.Class)
 	if !exists || class.IsDataSourceService() {
@@ -340,12 +345,19 @@ func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 		if err != nil {
 			return d, err
 		}
-	} else if parent := class.Superclass(); parent == nil || parent.Name() != d.Superclass || !sameSlotSet(class.DeclaredSlots(), d.Slots) {
-		return d, errors.New("source class layout is incompatible")
-	}
-	bindings, err := BuildBindings([]Revision{revision})
-	if err != nil {
-		return d, err
+	} else {
+		layout := Definition{Class: class.Name(), Superclass: class.Superclass().Name(), Slots: class.DeclaredSlots()}
+		switch {
+		case layout.Superclass == d.Superclass && sameSlotSet(layout.Slots, d.Slots):
+		case MarkdownLayoutUpgrade(revision.Identifier, layout, d):
+			if err := rt.GroupMarkdownClass(class); err != nil {
+				return d, err
+			}
+		case MarkdownLayoutUpgrade(revision.Identifier, d, layout):
+			// Historical methods still run on the compatible upgraded layout.
+		default:
+			return d, errors.New("source class layout is incompatible")
+		}
 	}
 	keep := make(map[string]bool, len(d.Methods))
 	for _, m := range d.Methods {

@@ -12,20 +12,20 @@ import (
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
-// TestVerifiedContextEditsAndLearning exercises private revisions, verified staging, and learned provenance.
+// TestVerifiedBriefEditsAndLearning exercises private revisions, verified staging, and learned provenance.
 //
 // Verifies: J-12@1/AC-05, J-12@1/AC-06, J-12@1/AC-07.
-func TestVerifiedContextEditsAndLearning(t *testing.T) {
+func TestVerifiedBriefEditsAndLearning(t *testing.T) {
 	requests := make(chan string, 4)
 	service := NewWithModelExecution(nil, "fake", func(_ context.Context, prompt string) (string, error) {
 		requests <- prompt
-		if strings.HasPrefix(prompt, "Revise the Context") {
+		if strings.HasPrefix(prompt, "Revise the Brief") {
 			return "Learned style.", nil
 		}
 		return "Reviewed.", nil
 	})
 	t.Cleanup(func() { _ = service.Shutdown() })
-	path := filepath.Join(t.TempDir(), "contexts.db")
+	path := filepath.Join(t.TempDir(), "briefs.db")
 	check(t, service.Open(path, true))
 	query, execution, err := ModelExampleDefinition()
 	check(t, err)
@@ -46,9 +46,9 @@ func TestVerifiedContextEditsAndLearning(t *testing.T) {
 		check(t, service.Release())
 	}
 
-	run(1, "Contexts add: 'DiscardMe' contents: 'draft'. 1 unknownMessage", agent.Failed)
-	if _, exists, err := service.Revision("context", "DiscardMe", 1); exists || err != nil {
-		t.Fatalf("failed run staged a Context: %v", err)
+	run(1, "Briefs add: 'DiscardMe' contents: 'draft'. 1 unknownMessage", agent.Failed)
+	if _, exists, err := service.Revision("brief", "DiscardMe", 1); exists || err != nil {
+		t.Fatalf("failed run staged a Brief: %v", err)
 	}
 
 	run(2, "| p | Contexts add: 'Style' contents: 'Plain.'."+
@@ -63,13 +63,13 @@ func TestVerifiedContextEditsAndLearning(t *testing.T) {
 		t.Fatal("foreground model was not called")
 	}
 	ref := agent.Reference{Identifier: "Style", Version: 2}
-	state, err := service.ContextLearning(ref)
+	state, err := service.BriefLearning(ref)
 	check(t, err)
 	if state.Enabled || len(requests) != 0 {
-		t.Fatal("a new Context learned with Learn off")
+		t.Fatal("a new Brief learned with Learn off")
 	}
-	check(t, service.SetContextLearn("Style", true))
-	run(3, "| p | p := Prompt new: 'Review'. p addContext: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
+	check(t, service.SetBriefLearn("Style", true))
+	run(3, "| p | p := Prompt new: 'Review'. p addBrief: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
 	<-requests // The completed foreground request.
 	select {
 	case request := <-requests:
@@ -81,10 +81,10 @@ func TestVerifiedContextEditsAndLearning(t *testing.T) {
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
-		revision, exists, err := service.Revision("context", "Style", 3)
+		revision, exists, err := service.Revision("brief", "Style", 3)
 		check(t, err)
 		if exists {
-			if revision != (project.Revision{Kind: "context", Identifier: "Style", Version: 3, Text: "Learned style."}) {
+			if revision != (project.Revision{Kind: "brief", Identifier: "Style", Version: 3, Text: "Learned style."}) {
 				t.Fatalf("unexpected learned revision %+v", revision)
 			}
 			break
@@ -97,7 +97,7 @@ func TestVerifiedContextEditsAndLearning(t *testing.T) {
 	check(t, service.Save())
 	check(t, service.Close(false))
 	check(t, service.Open(path, false))
-	state, err = service.ContextLearning(agent.Reference{Identifier: "Style", Version: 3})
+	state, err = service.BriefLearning(agent.Reference{Identifier: "Style", Version: 3})
 	check(t, err)
 	if !state.Enabled || !strings.Contains(state.Origin, "context-workflow@3") {
 		t.Fatalf("learning metadata after reopening: %+v", state)
