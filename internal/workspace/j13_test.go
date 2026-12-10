@@ -56,7 +56,7 @@ func TestGeneratedProjectSource(t *testing.T) {
 	check(t, s.Save())
 	check(t, s.Close(false))
 	check(t, s.Open(filename, false))
-	run(2, "^ (Object rootAt: #Example) double: 12", agent.Succeeded)
+	run(2, "^ Example double: 12", agent.Succeeded)
 	if preview := s.ExecutionPreview(); preview == nil || preview.Value != "24" {
 		t.Fatalf("unexpected reopened result: %+v", preview)
 	}

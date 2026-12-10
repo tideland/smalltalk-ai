@@ -14,8 +14,9 @@ in pure Go; no database executable, native database library, or CGO is required.
 ```sh
 go test ./...
 go vet ./...
-go run ./cmd/ide --version
-go run ./cmd/ide --help
+go build -o ide ./cmd/ide
+./ide --version
+./ide --help
 ```
 
 For the full development test run, including Chromium, use `make test` after
@@ -23,10 +24,10 @@ For the full development test run, including Chromium, use `make test` after
 
 The current version output is `ide dev`. Running without arguments displays help.
 
-Start the local workspace with an existing project directory:
+Start the local workspace with a data directory:
 
 ```sh
-go run ./cmd/ide --web --projects /path/to/projects --port 8080
+./ide --web --data-dir ./smalltalk-data --port 8080
 ```
 
 Open the complete capability URL printed by the executable. It binds only to
@@ -36,7 +37,9 @@ must be controlled by you. The browser selects direct regular `.db` files there;
 creating a project never overwrites an existing file. No upload or recursive file
 browser is provided. Tabs using the same launch URL share one project workspace.
 
-See the [getting-started guide](docs/getting-started.md) for a complete query class example.
+Start with [HelloWorld](docs/getting-started.md), then see the
+[Workbench](docs/workbench.md), [AI](docs/ai.md), [internal UI](docs/internal-ui.md),
+[unit testing](docs/unit-testing.md), and [demo](docs/demos.md) guides.
 
 The left Workbench group has six tabs. Use **Project Manager** to see existing projects, create or open a project,
 save it, or close it. The **Project** tab shows
@@ -87,7 +90,7 @@ uses a dirty browser buffer. Replacing a named root requires confirmation.
 The OpenAI ReviewNotes example uses an explicit `Model complete:` send to get a
 summary. Configure `OPENAI_API_KEY` and `OPENAI_MODEL` in the host environment
 before starting the IDE and confirm the request in the Workbench. The
-[OpenAI example in the guide](docs/getting-started.md#5-summarize-review-notes-with-openai)
+[OpenAI example in the guide](docs/demos.md#openai-reviewnotes)
 covers the default-model demo. For an explicit model, register a named
 connection and choose it by connection ID and exact model ID in Smalltalk.
 See [model selection and Prompt composition](internal/smalltalk/README.md#run-inputs-and-json-object-mapping).

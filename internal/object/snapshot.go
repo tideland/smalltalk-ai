@@ -3,6 +3,7 @@ package object
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
 	"sort"
 	"strings"
@@ -135,6 +136,13 @@ func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*P
 		switch value := o.payload.(type) {
 		case int64:
 			n.Value = fmt.Sprint(value)
+		case *big.Int:
+			n.Value = truncateRunes(value.Text(10), stringLimit)
+			n.Truncated = len(value.Text(10)) > stringLimit
+		case decimal:
+			text := value.text()
+			n.Value = truncateRunes(text, stringLimit)
+			n.Truncated = len(text) > stringLimit
 		case string:
 			n.Value = truncateRunes(value, stringLimit)
 			n.Truncated = len([]rune(value)) > stringLimit
@@ -261,6 +269,7 @@ type ObjectState struct {
 	Class    ID
 	Slots    map[string]ID
 	Integer  int64
+	Scale    int
 	Text     string
 	Boolean  bool
 	Entries  []EntryState
@@ -271,7 +280,7 @@ type ObjectState struct {
 // Capture traverses named roots and singleton values, retaining every class and the allocation high-water mark.
 // Unregistered native methods and reachable live block closures fail explicitly.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04, J-14@1/AC-07.
 func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 	s := Snapshot{Version: 2, Scope: r.scope, HighWater: r.next, Roots: make(map[string]ID)}
 	for _, c := range r.classes {
@@ -329,12 +338,18 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 			os.Interval = [3]int64{payload.start, payload.stop, payload.step}
 		case jsonDocument:
 			return Snapshot{}, fmt.Errorf("%w: convert JSONDocument with asObject before saving (object %d)", ErrDefinition, o.id)
+		case *uiControl:
+			return Snapshot{}, fmt.Errorf("%w: cannot persist a live UI control (object %d)", ErrDefinition, o.id)
 		case fileCapability:
 			return Snapshot{}, fmt.Errorf("%w: object %d", ErrFileCapability, o.id)
 		case blockClosure:
 			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:
 			os.Integer = payload
+		case *big.Int:
+			os.Text = payload.Text(10)
+		case decimal:
+			os.Text, os.Scale = payload.coefficient.Text(10), payload.scale
 		case string:
 			os.Text = payload
 		case bool:
@@ -418,7 +433,7 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 	for _, c := range kernel {
 		id := classIDs[c.name]
 		legacy := c.id < r.nilObject.id
-		if id == 0 && (c.name == "Markdown" || c.name == "Symbol") {
+		if id == 0 && (c.name == "Markdown" || c.name == "Symbol" || c.name == "Decimal" || c.name == "LargeInteger" || c.name == "TestCase") {
 			missing = append(missing, c)
 			continue
 		}
@@ -532,6 +547,24 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 		case "Integer":
 			o.payload = os.Integer
 			clean.Integer = 0
+		case "LargeInteger", "Decimal":
+			value, err := parseCoefficient(os.Text)
+			if err != nil || value.Text(10) != os.Text {
+				return nil, nil, fmt.Errorf("invalid numeric coefficient on object %d", os.ID)
+			}
+			clean.Text = ""
+			if kind == "LargeInteger" {
+				if value.IsInt64() {
+					return nil, nil, fmt.Errorf("noncanonical LargeInteger on object %d", os.ID)
+				}
+				o.payload = value
+			} else {
+				if os.Scale < 0 || os.Scale > maxDecimalScale {
+					return nil, nil, fmt.Errorf("invalid Decimal scale on object %d", os.ID)
+				}
+				o.payload = decimal{value, os.Scale}
+				clean.Scale = 0
+			}
 		case "String", "Symbol":
 			o.payload = os.Text
 			clean.Text = ""

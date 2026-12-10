@@ -15,6 +15,7 @@ let catalog = {}, modelConfiguration, inspectedExecution, inspectedAgent, latest
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, observedPreview;
 let transcriptText = "", modelOutputText = "";
 let propertiesContent, allMethodsContent;
+let technicalTests = [], technicalResults = [];
 let classes = [], selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, methodPath, extraProtocols = [];
 const schema = "smalltalk-ai/source-query/v1";
 let baseline = {Kind:'query', Identifier:'example', Version:1, Text:''};
@@ -150,7 +151,7 @@ function changed() {
  if (sourceDefinition && fields.className) {
   sourceDefinition.class = fields.className.value;
   sourceDefinition.superclass = fields.superclass.value;
-  sourceDefinition.slots = fields.slots.value.split(',').map(value=>value.trim()).filter(Boolean);
+  sourceDefinition.slots = fields.slots.value.split(/[\s,]+/u).filter(Boolean);
  }
 	if(bufferStatus)bufferStatus.textContent = dirty() ? 'Unstaged edits' : sourceDefinition ? 'Class staged' : 'No unstaged edits';
 	renderNavigation();
@@ -189,7 +190,7 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
  const sourceText = sourceDefinition ? (method?.source ?? '') : value.Text;
 	// Intentional document replacement after load/discard; routine updates never enter here.
 	editor.setState(makeState(sourceText));
-	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.slots.value=(sourceDefinition?.slots??[]).join(',');}
+	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.slots.value=(sourceDefinition?.slots??[]).join(' ');}
 	if(workspaceEditor)workspaceEditor.setState(makeState(workspace));
  baseline = sourceDefinition && base.Text === value.Text
   ? {...base, Text:JSON.stringify({...JSON.parse(value.Text), slots: sourceDefinition.slots ?? []})} : base;
@@ -282,18 +283,19 @@ async function newClass() {
   inputs:[
    {name:'name',label:'Class name'},
    {name:'superclass',label:'Superclass',value:defaultSuperclass,options},
-   {name:'identifier',label:'Identifier (optional)',required:false,placeholder:'Defaults to class.<Class name>'},
   ]
  });
  if (!result) return;
  const name = result.name.trim();
  const superclass = result.superclass.trim();
- const identifier = result.identifier.trim() || `class.${name}`;
+
  if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name) || name === 'Object' || classes.some(item=>item.Class===name)) {
   throw Error('Choose a unique Smalltalk class name.');
  }
  if (!classes.some(item=>item.Class===superclass && item.CanSubclass)) throw Error('Choose an eligible superclass.');
- if (catalog.Queries?.some(item=>item.Identifier===identifier)) throw Error('Choose a unique class definition identifier.');
+ const used = new Set((catalog.Queries ?? []).map(item=>item.Identifier));
+ let identifier = `class.${name}`;
+ for (let suffix = 2; used.has(identifier); suffix++) identifier = `class.${name}.${suffix}`;
  await logDraft("created class draft",name);
  const definition = {schema,class:name,superclass,slots:[],methods:[],workspace:`${name} new`};
  documentProject = state.ID;
@@ -494,16 +496,27 @@ function projectLeaf(key, label, selected, operation) {
 function renderProjectTree() {
  const tree = projectContent?.querySelector('#tree');
  if (!tree) return;
- const signature = JSON.stringify([state.ID,catalog,latestRun?.ID,latestRun?.State,latestRun?.SubmittedAt,
+ const signature = JSON.stringify([state.ID,catalog,classes,latestRun?.ID,latestRun?.State,latestRun?.SubmittedAt,
   documentProject,fields.identifier?.value,fields.version?.value,
   inspectedAgent?.Identifier,inspectedAgent?.Version,inspectedExecution?.Name,inspectedExecution?.current]);
  if (tree.dataset.signature === signature) return;
  tree.dataset.signature = signature;
  const focusKey = tree.contains(document.activeElement) ? document.activeElement.dataset.treeKey : undefined;
- const queries = (catalog.Queries ?? []).map(ref => projectLeaf(['query',ref.Identifier], ref.Identifier,
-  documentProject === state.ID &&
-   fields.identifier?.value === ref.Identifier && fields.version?.valueAsNumber === ref.Version,
-  () => loadClass(ref)));
+ const definitions = classes.filter(item=>!item.Builtin)
+  .sort((a,b)=>a.Class.localeCompare(b.Class));
+ const names = new Set(definitions.map(item=>item.Class));
+ const visited = new Set();
+ function classBranch(item, depth) {
+  visited.add(item.Class);
+  const leaf = projectLeaf(['query',item.Identifier],item.Class,
+   documentProject === state.ID && fields.identifier?.value === item.Identifier &&
+   fields.version?.valueAsNumber === item.Version,()=>loadClass(item));
+  const children = definitions.filter(child=>child.Superclass===item.Class && !visited.has(child.Class))
+   .map(child=>classBranch(child,depth+1));
+  return treeItem(leaf.firstElementChild,item.Class,JSON.stringify(['project-class',state.ID,item.Class]),children,depth===0);
+ }
+ const queries = definitions.filter(item=>!names.has(item.Superclass)).map(item=>classBranch(item,0));
+ for (const item of definitions) if (!visited.has(item.Class)) queries.push(classBranch(item,0));
  const agents = (catalog.Agents ?? []).map(ref => projectLeaf(['agent',ref.Identifier], ref.Identifier,
   inspectedAgent?.Identifier === ref.Identifier && inspectedAgent?.Version === ref.Version,
   () => inspectAgent(ref)));
@@ -562,6 +575,7 @@ async function openBrief(ref) {
  if (state.Borrowed) throw Error('Finish the current run before editing Briefs.');
  if (briefChanged() &&
      !await ask({title:'Discard the Brief draft?',confirmLabel:'Discard Draft'})) return;
+ briefMergeBase = undefined;
  briefDraft = ref ? await api('read',{Revision:{Kind:'brief',...ref}})
   : {Kind:'brief',Identifier:'',Version:0,Text:''};
  projectContent.querySelector('#brief-name').value = briefDraft.Identifier;
@@ -579,6 +593,95 @@ async function openBrief(ref) {
  await refreshBriefLearning();
 }
 
+let briefMergeBase;
+
+async function discardBriefDraft() {
+ return !briefChanged() || Boolean(await ask({title:'Discard the Brief draft?',confirmLabel:'Discard Draft'}));
+}
+
+async function importBrief() {
+ if (!await discardBriefDraft()) return;
+ const files = await api('brief-files');
+ if (!files.length) throw Error('There are no JSON files in briefs/.');
+ const selected = await ask({
+  title:'Import Brief', confirmLabel:'Preview',
+  inputs:[{name:'File',label:'JSON file',value:files[0],options:files.map(value=>({value,label:value}))}],
+ });
+ if (!selected) return;
+ const {File} = selected;
+ const preview = await api('preview-brief',{File});
+ const identity = await api('brief-identity',{Name:preview.Title});
+ const text = `${preview.Title} · ${preview.Count} revision(s) · Learn ${preview.Learn ? 'on' : 'off'}`;
+ const confirmed = await ask({
+  title:identity.ID ? 'A Brief with this title already exists' : 'Stage imported Brief?',
+  text, confirmLabel:identity.ID ? 'Continue' : 'Import Brief',
+  inputs:identity.ID ? [{name:'mode',label:'Import action',value:'rename',
+   options:[{value:'overwrite',label:'Overwrite'},{value:'rename',label:'Import as…'}]}] : [],
+ });
+ if (!confirmed) return;
+ let Name = preview.Title;
+ let Expected = identity.ID;
+ if (confirmed.mode === 'rename') {
+  const alternate = await ask({title:'Import Brief as…',confirmLabel:'Import Brief',inputs:[{name:'title',label:'New title'}]});
+  if (!alternate) return;
+  Name = alternate.title.trim();
+  Expected = '';
+ }
+ await api('import-brief',{File,Name,Expected,Digest:preview.Digest});
+ briefDraft = briefMergeBase = undefined;
+ await refresh();
+ await openBrief((catalog.Briefs ?? []).findLast(ref=>ref.Identifier===Name));
+ report(`Staged ${Name}. Save Project to keep the import.`);
+}
+
+async function exportBrief() {
+ const Name = projectContent.querySelector('#brief-select').value;
+ if (!Name) throw Error('Select a Brief to export.');
+ const fields = await ask({
+  title:`Export ${Name}`,confirmLabel:'Export Brief',
+  inputs:[{name:'File',label:'JSON filename',value:`${Name.replace(/[^\p{L}\p{N}_-]/gu,'-')}.json`}],
+ });
+ if (!fields) return;
+ await api('export-brief',{Name,File:fields.File.trim()});
+ report(`Exported ${Name} to briefs/.`);
+}
+
+async function deleteBrief() {
+ const Name = projectContent.querySelector('#brief-select').value;
+ if (!Name) throw Error('Select a Brief to delete.');
+ const {ID} = await api('brief-identity',{Name});
+ if (!ID || !await ask({title:`Delete ${Name}?`,text:'Save Project makes the removal durable. Saved executions keep their original history.',confirmLabel:'Delete Brief'})) return;
+ await api('delete-brief',{Name,Expected:ID});
+ briefDraft = briefMergeBase = undefined;
+ projectContent.querySelector('#brief-name').value = '';
+ projectContent.querySelector('#brief-history').replaceChildren();
+ showBriefEditor(false);
+ await refresh();
+ report(`Staged deletion of ${Name}. Save Project to keep it.`);
+}
+
+async function mergeBrief() {
+ if (!await discardBriefDraft()) return;
+ const Name = projectContent.querySelector('#brief-select').value;
+ if (!Name) throw Error('Select the newer Brief as the merge destination.');
+ const sources = [...new Set((catalog.Briefs ?? []).map(ref=>ref.Identifier))].filter(name=>name!==Name);
+ if (!sources.length) throw Error('Create or import a second Brief to merge.');
+ const source = await ask({
+  title:`Merge guidance into ${Name}`, confirmLabel:'Ask Model',
+  inputs:[{name:'Source',label:'Older Brief',value:sources[0],options:sources.map(value=>({value,label:value}))}],
+ });
+ if (!source) return;
+ const Model = projectContent.querySelector('#provider-models').value;
+ const Connection = Model ? projectContent.querySelector('#model-providers').value : '';
+ report('Waiting for the Brief merge proposal.');
+ const proposal = await api('merge-brief',{Name,Source:source.Source,Model,Connection});
+ briefDraft = undefined;
+ await openBrief({Identifier:Name,Version:proposal.Version});
+ briefMergeBase = proposal;
+ briefEditor.setState(makeState(proposal.Text,false,()=>{}));
+ report('Review the merge proposal, resolve any notes, and stage the revision.');
+}
+
 function renderBriefOptions() {
  const picker = projectContent.querySelector('#brief-select');
  const names = [...new Set((catalog.Briefs ?? []).map(ref=>ref.Identifier))];
@@ -590,6 +693,10 @@ function renderBriefOptions() {
  picker.value = briefDraft?.Identifier ?? '';
  picker.disabled = !state.ID || state.Borrowed;
  projectContent.querySelector('#brief-new').disabled = picker.disabled;
+ projectContent.querySelector('#brief-import').disabled = picker.disabled;
+ for (const id of ['brief-export','brief-delete','brief-merge']) {
+  projectContent.querySelector('#'+id).disabled = picker.disabled || !picker.value;
+ }
 }
 
 async function refreshBriefLearning() {
@@ -638,6 +745,19 @@ function renderEvaluation() {
  const text = details ? JSON.stringify(details,null,2) : 'No source execution yet.';
  if (heading.textContent !== title) heading.textContent = title;
  if (output.textContent !== text) output.textContent = text;
+ const links = activityContent.querySelector('#historical-briefs');
+ const refs = saved ? [...(details.Briefs ?? []),...(details.Completions ?? []).flatMap(item=>item.Briefs ?? [])] : [];
+ const unique = [...new Map(refs.map(ref=>[JSON.stringify(ref),ref])).values()];
+ const signature = JSON.stringify([saved,unique]);
+ if (links.dataset.signature !== signature) {
+  links.dataset.signature = signature;
+  links.replaceChildren(...unique.map((Brief,index)=>navigationButton(
+   Brief.Identifier.startsWith('__brief/') ? `Brief ${index+1} · revision ${Brief.Version}` : `${Brief.Identifier}@${Brief.Version}`,
+   false,()=>action(async()=>{
+    const historical = await api('historical-brief',{Name:saved,Brief});
+    await ask({title:`${historical.Identifier}@${historical.Version}`,text:historical.Text,confirmLabel:'Close'});
+   }))));
+ }
 }
 
 function renderInspector() {
@@ -792,9 +912,10 @@ async function refresh() {
     renderRunStatus();
    }
    if (!next.Borrowed) {
-    const nextClasses = await api('classes',identity);
+    const [nextClasses, nextTests] = await Promise.all([api('classes',identity),api('technical-tests',identity)]);
     if (state.ID === next.ID) {
      classes = nextClasses;
+     technicalTests = nextTests;
      renderNavigation();
      renderRunStatus();
     }
@@ -810,6 +931,9 @@ function renderState(next, recover = true) {
  if (state.ID !== next.ID) {
   branchExpansion.clear();
   classes = [];
+  technicalTests = [];
+  technicalResults = [];
+  renderTechnicalResults();
   catalog = {};
   briefDraft = cancellingRun = pendingFileWrite = undefined;
   showBriefEditor(false);
@@ -821,9 +945,6 @@ function renderState(next, recover = true) {
   renderRunOutput();
   renderEvaluation();
   renderInspector();
- }
- if (state.DataDirectory !== next.DataDirectory || state.ID !== next.ID) {
-  projectContent.querySelector('#data-directory').value = next.DataDirectory ?? '';
  }
  state = next;
  renderProjectTitle();
@@ -876,9 +997,12 @@ function confirmProjectExit(destination, current, hasDraft) {
  });
 }
 
-async function closeProject(destination) {
+async function closeProject(destination, beforeClose) {
  const current = await api('state');
- if (!current.ID) return true;
+ if (!current.ID) {
+  await beforeClose?.();
+  return true;
+ }
  if (current.ID !== state.ID || (documentProject && documentProject !== current.ID)) {
   throw Error('The active project changed in another tab. Refresh and try again.');
  }
@@ -887,6 +1011,7 @@ async function closeProject(destination) {
  const choice = current.Borrowed || current.Dirty || hasDraft
   ? await confirmProjectExit(destination,current,hasDraft) : 'continue';
  if (choice === 'cancel') return false;
+ await beforeClose?.();
  const identity = {ProjectID:current.ID};
  if (current.Borrowed) await api('release',identity);
  if (choice === 'save') await api('save',identity);
@@ -909,7 +1034,7 @@ async function closeProject(destination) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', demo:'Demo', run:'Run Status', model:'Models', context:'Briefs', data:'Data Sources'};
+const projectViewTitles = {tree:'Project', demo:'Demo', run:'Run Status', model:'Models', context:'Briefs'};
 let projectView = 'tree';
 
 function renderProjectTitle() {
@@ -926,6 +1051,75 @@ function showProjectView(view) {
  for (const section of projectContent.querySelectorAll('[data-project-view]')) {
   section.hidden = section.dataset.projectView !== view;
  }
+}
+
+function renderTechnicalTestPicker(available) {
+ const picker = projectContent.querySelector('#technical-test');
+ const options = [['','All tests']];
+ for (const name of new Set(technicalTests.map(test=>test.Class))) {
+  options.push([JSON.stringify([name,'']),name]);
+  for (const test of technicalTests.filter(test=>test.Class===name)) {
+   options.push([JSON.stringify([name,test.Selector]),`${name} » ${test.Selector}`]);
+  }
+ }
+ const signature = JSON.stringify(options);
+ if (picker.dataset.options !== signature) {
+  const prior = picker.value;
+  picker.replaceChildren(...options.map(([value,label])=>new Option(label,value)));
+  picker.value = options.some(([value])=>value===prior) ? prior : '';
+  picker.dataset.options = signature;
+ }
+ picker.disabled = !available || !technicalTests.length;
+ projectContent.querySelector('#run-technical-tests').disabled = picker.disabled;
+ projectContent.querySelector('#no-technical-tests').hidden = technicalTests.length > 0;
+}
+
+async function runTechnicalTests() {
+ const ProjectID = state.ID;
+ const [Name,Source] = JSON.parse(projectContent.querySelector('#technical-test').value || '["",""]');
+ report('Running technical tests…');
+ const results = await api('run-technical-tests',{ProjectID,Name,Source});
+ if (ProjectID !== state.ID) return;
+ technicalResults = results;
+ renderTechnicalResults();
+ dock.getPanel('activity').api.setActive();
+ report(`Technical tests complete. ${results.filter(result=>result.State==='passed').length} of ${results.length} passed.`);
+}
+
+function renderTechnicalResults() {
+ const list = activityContent?.querySelector('#technical-results');
+ if (!list) return;
+ list.hidden = !technicalResults.length;
+ list.querySelector('ul').replaceChildren(...technicalResults.map(result=>{
+  const item = document.createElement('li');
+  const label = `${result.State} · ${result.Class} » ${result.Selector}`;
+  if (result.State === 'failed' || result.State === 'error') {
+   item.append(navigationButton(label,false,()=>action(async()=>{
+    const diagnostic = result.Diagnostics?.[0];
+    const location = classes.find(entry=>diagnostic?.Revision===`${entry.Identifier}@${entry.Version}`);
+    const target = location ?? result;
+    await loadClass(target);
+    if (baseline.Identifier !== target.Identifier || baseline.Version !== target.Version) return;
+    const selector = location ? diagnostic.Document : result.Selector;
+    const index = sourceDefinition?.methods.findIndex(method=>method.selector===selector) ?? -1;
+    if (index >= 0) {
+     activeProtocol = sourceDefinition.methods[index].protocol;
+     selectMethod(index);
+     if (location && diagnostic.Line > 0) {
+      const line = editor.state.doc.line(Math.min(diagnostic.Line,editor.state.doc.lines));
+      const prefix = Array.from(line.text).slice(0,Math.max(0,diagnostic.Column-1)).join('');
+      editor.dispatch({selection:{anchor:line.from+prefix.length},scrollIntoView:true});
+     }
+    }
+   })));
+  } else item.textContent = label;
+  if (result.Message) {
+   const detail = document.createElement('pre');
+   detail.textContent = result.Message;
+   item.append(detail);
+  }
+  return item;
+ }));
 }
 
 function renderRunStatus() {
@@ -966,12 +1160,12 @@ function renderRunStatus() {
  learningStatus.hidden = !learning;
  learningStatus.textContent = learning ? [reference(learning.Brief), learning.State].filter(Boolean).join(' · ') : '';
  const available = !!state.ID && !state.Borrowed;
+ renderTechnicalTestPicker(available);
  const stageBriefButton = document.querySelector('#brief-stage');
  if (stageBriefButton) stageBriefButton.disabled = !available;
  projectContent.querySelector('#brief-edit').disabled = !available || !briefDraft;
- projectContent.querySelector('#set-data-directory').disabled = !available;
  const writeButton = projectContent.querySelector('#apply-file-write');
- writeButton.hidden = !available || !pendingFileWrite || current?.State !== 'succeeded';
+ writeButton.hidden = !available || !pendingFileWrite;
  projectContent.querySelector('#file-write-path').textContent = writeButton.hidden ? '' : pendingFileWrite.Path;
 
  const picker = projectContent.querySelector('#entry-point');
@@ -987,12 +1181,12 @@ function renderRunStatus() {
  picker.disabled = !available || !options.length;
  projectContent.querySelector('#run-source').disabled = picker.disabled;
  projectContent.querySelector('#no-entry-point').hidden = options.length>0;
- for (const id of ['example','model-example','markdown-example']) {
+ for (const id of ['example','model-example','markdown-example','ui-game','numeric-tests']) {
   projectContent.querySelector('#'+id).disabled = !available;
  }
  projectContent.querySelector('#cancel').disabled = !active || stopping;
  projectContent.querySelector('#release').disabled = !state.Borrowed || active;
- projectContent.querySelector('#accept-result').disabled = !available || latestRun?.State !== 'succeeded';
+ projectContent.querySelector('#accept-result').disabled = !available || latestRun?.State !== 'succeeded' || latestOutcome?.class === 'UIPanel';
 }
 
 async function runEntry() {
@@ -1016,6 +1210,10 @@ function projectPanel() {
  <div id="tree" class="project-lists" data-project-view="tree"></div>
  <section class="project-settings" data-project-view="brief" hidden>
   <button id="brief-new">New Brief</button>
+  <div class="project-manager-actions brief-actions">
+   <button id="brief-import">Import Brief</button><button id="brief-export">Export Brief</button>
+   <button id="brief-delete">Delete Brief</button><button id="brief-merge">Merge Briefs</button>
+  </div>
   <label>Briefs <select id="brief-select" size="6"></select></label>
   <label>Name <input id="brief-name"></label>
   <label>Revisions <select id="brief-history"></select></label>
@@ -1030,6 +1228,8 @@ function projectPanel() {
   <button id="example">Create ReviewNotes example</button>
   <button id="model-example">Create OpenAI ReviewNotes example</button>
   <button id="markdown-example">Create Markdown review example</button>
+  <button id="numeric-tests">Stage numeric tests</button>
+  <button id="ui-game">Create Traffic Signal game</button>
  </section>
  <section class="project-settings" data-project-view="model" hidden>
   <label>Providers <select id="model-providers" size="4"></select></label>
@@ -1041,10 +1241,6 @@ function projectPanel() {
    <button>Register or update connection</button>
   </form>
   <p id="model-configuration" role="status"></p>
- </section>
- <section class="project-settings" data-project-view="data" hidden>
-  <label>FileSystem directory <input id="data-directory" placeholder="/path/to/data"></label>
-  <button id="set-data-directory">Stage data directory</button>
  </section>
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
@@ -1058,6 +1254,9 @@ function projectPanel() {
   <button id="cancel">Cancel run</button>
   <button id="release">Finish run</button>
   <button id="accept-result">Accept verified result</button>
+  <label>Technical tests <select id="technical-test"></select></label>
+  <p id="no-technical-tests">Stage a TestCase subclass with test methods.</p>
+  <button id="run-technical-tests">Run tests</button>
  </section>`);
  projectContent.classList.add('project-panel');
  showProjectView(projectView);
@@ -1088,11 +1287,6 @@ function projectPanel() {
    button.disabled = !providerConnections.find(item=>item.ID===projectContent.querySelector('#model-providers').value)?.Configured;
   }
  };
- on('set-data-directory',async()=>{
-  const Name = projectContent.querySelector('#data-directory').value.trim();
-  await api('set-data-directory',{Name});
-  report(Name ? 'Data directory staged. Save Project to keep it.' : 'FileSystem access disabled. Save Project to keep the change.');
- });
  on('apply-file-write',async()=>{
   const write = pendingFileWrite;
   if (!write) throw Error('There is no verified file write to apply.');
@@ -1112,6 +1306,16 @@ function projectPanel() {
   cancellingRun = current?.SubmittedAt;
   renderRunStatus();
   report('Cancellation requested. The project stays open.');
+ });
+ on('brief-import',importBrief);
+ on('brief-export',exportBrief);
+ on('brief-delete',deleteBrief);
+ on('brief-merge',mergeBrief);
+ on('ui-game',async()=>{
+  await api('create-ui-game');
+  await refresh();
+  selectProjectView('tree');
+  report('Staged TrafficSignalGame. Open it in Project View or select it in Run Status.');
  });
  on('release',async()=>{await api('release');report('Project access restored. You can accept the verified result or run another query.');});
  for (const [id,command] of [['example','create-example'],['model-example','create-model-example']]) {
@@ -1167,6 +1371,12 @@ function projectPanel() {
   report('Staged Markdown entry points and Briefs.');
  });
  on('run-source',runEntry);
+ on('run-technical-tests',runTechnicalTests);
+ on('numeric-tests',async()=>{
+  await api('stage-numeric-tests');
+  selectProjectView('run');
+  report('Staged ExactNumbersTest. Run it from Run Status.');
+ });
  on('accept-result',async()=>{
   if (!latestRun) throw Error('There is no run to accept.');
   await api('accept-execution',{RunID:latestRun.ID});
@@ -1229,6 +1439,17 @@ async function stageBrief() {
  const Identifier = projectContent.querySelector('#brief-name').value.trim();
  if (!Identifier) throw Error('Enter a Brief name.');
  const Text = briefEditor.state.doc.toString();
+ if (briefMergeBase) {
+  const Version = await api('stage-brief-merge',{Name:Identifier,Expected:briefMergeBase.ID,
+   Revision:{Version:briefMergeBase.Version,Text}});
+  const unchanged = Version === briefMergeBase.Version;
+  briefMergeBase = undefined;
+  briefDraft = undefined;
+  await refresh();
+  await openBrief({Identifier,Version});
+  report(unchanged ? 'The Brief is unchanged.' : `Staged ${Identifier}@${Version}. Save Project to keep it.`);
+  return;
+ }
  const versions = (catalog.Briefs ?? []).filter(ref=>ref.Identifier===Identifier);
  if (!briefDraft.Identifier && versions.length) throw Error('A Brief with this name already exists.');
  const Version = (versions.at(-1)?.Version ?? 0)+1;
@@ -1280,8 +1501,9 @@ function editorPanel() {
 
 }
 function activityPanel() {
-	activityContent=element('<h2>Current execution</h2><p id="connection">Connecting notifications…</p><pre id="run">No source execution yet.</pre>');
+	activityContent=element('<h2>Current execution</h2><p id="connection">Connecting notifications…</p><section id="technical-results" hidden><h3>Technical test results</h3><ul class="navigation-list"></ul></section><div id="historical-briefs"></div><pre id="run">No source execution yet.</pre>');
  activityContent.classList.add('output-panel');
+ renderTechnicalResults();
  renderEvaluation();
  return {element:activityContent,init(){},dispose(){activityContent=null;}};
 }
@@ -1315,7 +1537,6 @@ function renderClassProperties() {
  }
  const stagedClass = sourceDefinition && classes.some(item=>!item.Builtin && item.Class===sourceDefinition.class);
  const readOnly = state.Borrowed || Boolean(stagedClass);
- fields.identifier.readOnly = readOnly;
  fields.superclass.readOnly = readOnly;
  fields.slots.readOnly = readOnly;
 }
@@ -1325,11 +1546,11 @@ function classPropertiesPanel() {
   <div id="source-properties" hidden>
    <label>Class <input id="class-name" readonly></label>
    <label>Superclass <input id="superclass"></label>
-   <label>Instance variables <input id="slots" placeholder="Comma-separated names"></label>
+   <label>Instance variables <input id="slots" placeholder="Space-separated names"></label>
   </div>
- <details id="class-revision" class="definition-properties" open><summary>Class Revision</summary><div class="identity"><label>Identifier <input id="identifier" value="example"></label><label>Revision <input id="version" type="number" min="1" value="1"></label></div>
+ <div id="class-revision" class="definition-properties"><input id="identifier" type="hidden" value="example"><label>Revision <input id="version" type="number" min="1" value="1"></label>
  <div class="definition-actions"><button id="load">Load exact revision</button><button id="close-document">Close document</button></div>
- </details>
+ </div>
   <dl id="builtin-class-properties" hidden>
    <dt>Class</dt><dd data-class></dd>
    <dt>Superclass</dt><dd data-superclass></dd>
@@ -1337,7 +1558,7 @@ function classPropertiesPanel() {
  for (const [key,id,value] of [
   ['className','class-name',sourceDefinition?.class],
   ['superclass','superclass',sourceDefinition?.superclass],
-  ['slots','slots',sourceDefinition?.slots?.join(',')],
+  ['slots','slots',sourceDefinition?.slots?.join(' ')],
  ]) {
   fields[key] = propertiesContent.querySelector('#'+id);
   fields[key].value = value ?? '';
@@ -1422,7 +1643,108 @@ function allMethodsPanel() {
  return {element:allMethodsContent,init(){},dispose(){allMethodsContent=null;}};
 }
 
-function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
+const interactionDialog = document.querySelector('#interaction-dialog');
+const interactionGrid = interactionDialog.querySelector('.interaction-grid');
+let interactionView, interactionLauncher, lastInterfaceRun;
+
+function renderInteraction(view) {
+ interactionView = view;
+ interactionDialog.style.setProperty('--ui-x',view.Horizontal+'%');
+ interactionDialog.style.setProperty('--ui-y',view.Vertical+'%');
+ interactionGrid.style.setProperty('--ui-columns',view.Columns);
+ interactionGrid.style.setProperty('--ui-rows',view.Rows);
+ interactionDialog.querySelector('h2').textContent = view.Text || 'Interaction';
+ interactionDialog.querySelector('[role="alert"]').textContent = '';
+ const focus = document.activeElement?.dataset.control;
+ interactionGrid.replaceChildren(...(view.Children ?? []).map(control=>{
+  const cell = document.createElement('div');
+  cell.style.gridColumn = `${control.Column} / span ${control.Width}`;
+  cell.style.gridRow = `${control.Row} / span ${control.Height}`;
+  cell.style.color = control.Foreground;
+  cell.style.backgroundColor = control.Background;
+  cell.className = 'interaction-cell';
+  const label = control.Text || control.Kind.slice(2);
+  if (control.Kind === 'UIButton') {
+   const button = document.createElement('button');
+   button.dataset.control = control.ID;
+   button.textContent = label;
+   button.style.color = control.Foreground;
+   button.style.backgroundColor = control.Background;
+   button.onclick = ()=>sendInteraction(control.ID,'');
+   cell.append(button);
+  } else if (control.Kind === 'UIList') {
+   const select = document.createElement('select');
+   select.dataset.control = control.ID;
+   select.setAttribute('aria-label',label);
+   select.append(new Option('Select an item','',true,true));
+   select.options[0].disabled = true;
+   for (const item of control.Items ?? []) select.append(new Option(item,item));
+   if (control.Value) select.value = control.Value;
+   select.onchange = ()=>sendInteraction(control.ID,select.value);
+   cell.append(select);
+  } else if (control.Kind === 'UITextInput') {
+   const input = document.createElement('input');
+   input.dataset.control = control.ID;
+   input.setAttribute('aria-label',label);
+   input.placeholder = control.Text;
+   input.maxLength = 4096;
+   input.value = control.Value;
+   cell.append(input);
+  } else if (control.Kind === 'UIProgressBar') {
+   const progress = document.createElement('progress');
+   progress.setAttribute('aria-label',label);
+   progress.max = control.Maximum;
+   progress.value = control.Progress;
+   cell.append(progress,` ${label} · ${control.Progress}/${control.Maximum}`);
+  } else {
+   cell.textContent = control.Text;
+   if (control.Kind === 'UITextOutput') cell.setAttribute('role','status');
+  }
+  return cell;
+ }));
+ if (!interactionDialog.open) {
+  interactionLauncher = document.activeElement;
+  interactionDialog.showModal();
+ } else if (focus) {
+  interactionGrid.querySelector(`[data-control="${focus}"]`)?.focus();
+ }
+}
+
+let interactionPending = false;
+async function sendInteraction(Control, Name) {
+ if (interactionPending || !interactionView) return;
+ interactionPending = true;
+ const Panel = interactionView.ID;
+ const Values = Object.fromEntries([...interactionGrid.querySelectorAll('input[data-control]')].map(input=>[input.dataset.control,input.value]));
+ try {
+  const view = await api('ui-event',{Panel,Control,Name,Values});
+  if (interactionView?.ID === Panel && interactionDialog.open) renderInteraction(view);
+ } catch (error) {
+  if (interactionView?.ID === Panel && interactionDialog.open) {
+   interactionDialog.querySelector('[role="alert"]').textContent = error.message;
+  }
+ } finally {
+  interactionPending = false;
+ }
+}
+
+interactionDialog.querySelector('button').onclick = ()=>interactionDialog.close();
+interactionDialog.addEventListener('close',()=>{
+ const Panel = interactionView?.ID;
+ interactionView = undefined;
+ interactionGrid.replaceChildren();
+ interactionLauncher?.focus();
+ if (Panel && state.ID) api('close-ui',{Panel}).catch(error=>report(error.message,true));
+});
+
+async function launchWorkspaceUI() {
+ const Text = workspaceEditor.state.doc.toString();
+ const Query = baseline?.Kind === 'query' && sourceDefinition && baseline.Text
+  ? {Identifier:baseline.Identifier,Version:baseline.Version} : undefined;
+ renderInteraction(await api('launch-ui',{Revision:{Text},Query}));
+}
+
+function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
 function renderTranscript(text) {
  transcriptText = text;
  const output = document.querySelector('#transcript-output');
@@ -1658,7 +1980,7 @@ async function resetLayout() {
  suppress=true;dock.clear();defaults();suppress=false;
  inspectorContent.querySelector('#object-preview').textContent = inspection;
 	fields.identifier.value=identity.Identifier;fields.version.value=identity.Version;
-	if(sourceDefinition){fields.className.value=sourceDefinition.class;fields.superclass.value=sourceDefinition.superclass;fields.slots.value=sourceDefinition.slots.join(',');}
+	if(sourceDefinition){fields.className.value=sourceDefinition.class;fields.superclass.value=sourceDefinition.superclass;fields.slots.value=sourceDefinition.slots.join(' ');}
 	editor.setState(saved);workspaceEditor.setState(savedWorkspace);baseline=base;changed();renderState(state);
 	storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
  refresh().catch(error=>report(error.message,true));
@@ -1683,20 +2005,21 @@ function selectProjectView(view) {
 }
 subscriptions.push(dock.onDidActivePanelChange(({panel})=>activateProjectTab(panel?.id)));
 
-async function switchProject(command, Name) {
+async function switchProject(command, Name, Source) {
  if (command==='open' && state.Path?.split(/[\\/]/).pop()===Name) {
   selectProjectView(state.Borrowed ? 'run' : 'tree');
   report(`${Name} is open. ${state.Borrowed ? 'Check Run Status for the current execution.' : 'Select a staged class in Project View.'}`);
   return;
  }
  const switching = Boolean(state.ID);
- if (!(await closeProject(Name))) return;
+ const copy = command === 'copy-project';
+ if (!(await closeProject(Name,copy ? ()=>api(command,{Name,Source}) : undefined))) return;
  try {
-  const opened = await api(command,{Name});
+  const opened = await api(copy ? 'open' : command,{Name});
   documentProject = opened.ID;
   renderState(opened);
   selectProjectView('tree');
-  report(command==='create' ? `Created ${Name}.` : `Opened ${Name}.`);
+  report(command!=='open' ? `Created ${Name}.` : `Opened ${Name}.`);
  } catch (error) {
   if (switching) throw Error(`The previous project was closed. Could not open ${Name}: ${error.message}`);
   throw error;
@@ -1720,9 +2043,13 @@ async function manageProjects() {
  form.querySelector('[data-empty]').hidden = names.length>0;
  form.querySelector('[value="open"]').disabled = existing.disabled;
  const remove = form.querySelector('[value="delete"]');
- const updateDelete = () => {remove.disabled = !existing.value || existing.value === current;};
- existing.onchange = updateDelete;
- updateDelete();
+ const copy = form.querySelector('[value="copy-project"]');
+ const updateSelection = () => {
+  remove.disabled = !existing.value || existing.value === current;
+  copy.disabled = !existing.value;
+ };
+ existing.onchange = updateSelection;
+ updateSelection();
  form.querySelector('[value="save"]').disabled = !state.ID || state.Borrowed;
  form.querySelector('[value="close"]').disabled = !state.ID;
  filename.value = '';
@@ -1733,7 +2060,7 @@ async function manageProjects() {
    event.preventDefault();
    return;
   }
-  if (command!=='create') return;
+  if (command!=='create' && command!=='copy-project') return;
   const name = filename.value.trim();
   const invalid = !name.endsWith('.db') || /[\\/:]/.test(name) || name.startsWith('.');
   error.textContent = invalid ? 'Enter a project filename ending in .db.'
@@ -1756,6 +2083,7 @@ async function manageProjects() {
  });
  switch (command) {
   case 'create': await switchProject(command,filename.value.trim()); break;
+  case 'copy-project': await switchProject(command,filename.value.trim(),existing.value); break;
   case 'open': if (existing.value) await switchProject(command,existing.value); break;
   case 'save':
    await api('save');
@@ -1851,6 +2179,8 @@ source.addEventListener('workspace',event=>{
  const projectChanged = update.state.ID !== state.ID;
  const stateChanged = JSON.stringify(update.state) !== JSON.stringify(state);
  if (projectChanged) {
+  if (interactionDialog.open) { interactionView = undefined; interactionDialog.close(); }
+  lastInterfaceRun = undefined;
   observedPreview = undefined;
   renderTranscript("");
   inspectorContent.querySelector('#object-preview').textContent = 'No result produced.';
@@ -1859,6 +2189,11 @@ source.addEventListener('workspace',event=>{
  latestRun = update.run;
  pendingFileWrite = update.fileWrite;
  latestOutcome = update.preview;
+ if (update.run?.State === 'succeeded' && latestOutcome?.class === 'UIPanel' &&
+     update.state.Borrowed && lastInterfaceRun !== update.run.SubmittedAt) {
+  lastInterfaceRun = update.run.SubmittedAt;
+  action(async()=>renderInteraction(await api('run-ui',{RunID:update.run.ID,ProjectID:update.state.ID})));
+ }
  renderTranscript(update.transcript ?? "");
  modelOutputText = update.modelOutput ?? "";
  renderRunOutput();

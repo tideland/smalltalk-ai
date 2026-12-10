@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
@@ -118,8 +117,9 @@ type budgetKey struct{}
 
 // executionBudget shares step, depth, bounded trace, and model allowance across source calls.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
 type executionBudget struct {
+	uiEvent      bool
 	paths        map[*object.Object]string
 	streams      map[*object.Object]*fileStream
 	files        TextFiles
@@ -203,11 +203,11 @@ func (f *frame) locate(pos int, failure error) error {
 
 // closure captures the defining frame while each call allocates fresh locals.
 //
-// Implements: J-07@1/AC-02, J-07@1/AC-05.
+// Implements: J-07@1/AC-02, J-07@1/AC-05, J-14@1/AC-07.
 func (f *frame) closure(e expr) (*object.Object, error) {
 	return f.rt.NewBlock(len(e.block.args), func(ctx context.Context, args []*object.Object) (*object.Object, error) {
 		budget, _ := ctx.Value(budgetKey{}).(*executionBudget)
-		if budget != f.budget {
+		if budget == nil || (budget != f.budget && !budget.uiEvent) {
 			return nil, errors.New("block can only be invoked within its defining source execution")
 		}
 		if budget.depth >= MaxDepth {
@@ -241,7 +241,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -260,11 +260,7 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	case "string":
 		return f.rt.String(e.text), nil
 	case "int":
-		v, err := strconv.ParseInt(e.text, 10, 64)
-		if err != nil {
-			return nil, err
-		}
-		return f.rt.Integer(v), nil
+		return f.rt.ParseInteger(e.text)
 	case "symbol":
 		return f.rt.Symbol(e.text), nil
 	case "literal":
@@ -297,6 +293,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if _, exists := f.rt.Class(e.text); exists {
 			return nil, fmt.Errorf("class receiver is only valid for %s new", e.text)
 		}
+		if value, ok := f.namedRoot(e.text); ok {
+			return value, nil
+		}
 		return nil, fmt.Errorf("unknown variable %s", e.text)
 	case "send":
 		if class, ok := f.className(e.args[0]); ok {
@@ -307,7 +306,7 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok && name == "FileSystem" && e.text == "workingDirectory" {
 			if class, _ := f.rt.Class(name); class.IsDataSourceService() {
 				if f.budget.files.Info == nil {
-					return nil, errors.New("configure the project data directory in Settings → Data Sources")
+					return nil, errors.New("project has no FileSystem data directory")
 				}
 				return f.fileReference("."), nil
 			}
@@ -369,6 +368,21 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 					return value, err
 				}
 			}
+		}
+
+		if name, ok := f.className(e.args[0]); ok && name == "Decimal" && (e.text == "fromString:" || e.text == "fromInteger:") {
+			value, err := f.eval(e.args[1], depth)
+			if err != nil {
+				return nil, err
+			}
+			if e.text == "fromInteger:" {
+				return f.rt.DecimalFromInteger(value)
+			}
+			text, ok := value.Text()
+			if !ok || value.Class().Name() != "String" {
+				return nil, errors.New("Decimal fromString: requires a String")
+			}
+			return f.rt.DecimalFromString(text)
 		}
 		if e.text == "new:" && len(e.args) == 2 {
 			if name, ok := f.className(e.args[0]); ok && name == "Array" {
@@ -440,6 +454,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 // Implements: J-06@1/AC-01, J-07@1/AC-02.
 func (f *frame) className(e expr) (string, bool) {
 	if e.kind == "name" && f.lexical(e.text) == nil && !f.slots[e.text] {
+		if _, ok := f.namedRoot(e.text); ok {
+			return "", false
+		}
 		return e.text, true
 	}
 	return "", false

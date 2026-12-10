@@ -113,7 +113,7 @@ A trusted host can make `Model complete:` available for an explicit model run.
 The send takes a nonblank String or Prompt and returns a String owned by the
 executing runtime. The workspace, source methods, and blocks share a limit of
 four foreground calls and the run context. The Workbench streams the current
-foreground reply while Smalltalk waits for the complete String. See the [OpenAI ReviewNotes example](../../docs/getting-started.md#5-summarize-review-notes-with-openai).
+foreground reply while Smalltalk waits for the complete String. See the [OpenAI ReviewNotes example](../../docs/demos.md#openai-reviewnotes).
 
 Defaults: 256 KiB per source document, 10,000 AST nodes, 100,000 evaluated
 expression/message nodes, 128 source-call depth, 5 seconds per local run or
@@ -128,13 +128,44 @@ a claim of ANSI Smalltalk compatibility.
 
 ## Integer and String protocols
 
-`Integer` supports `+`, `-`, `*`, floor division `//`, and the corresponding
-remainder `\\`. Arithmetic uses signed 64-bit results and reports overflow or
-division by zero. The remainder is zero or has the divisor's sign. Both
-`Integer` and `String` support `=`, `<`, `<=`, `>`, and `>=`. String ordering
-is lexicographic and case-sensitive. `asString` formats an Integer in decimal.
-`asInteger` parses a signed decimal String, with surrounding whitespace
-handled explicitly by `trimBoth`.
+Integers support `+`, `-`, `*`, floor division `//`, and the corresponding
+remainder `\\`. A literal or result outside the signed 64-bit range uses
+`LargeInteger`. Results that fit return an `Integer`. Division by zero is an
+error. The remainder is zero or has the divisor's sign.
+
+Both integer representations support `=`, `<`, `<=`, `>`, `>=`, `abs`,
+`negated`, `isZero`, `isPositive`, `isNegative`, and `asString`. String
+ordering is lexicographic and case-sensitive. `asInteger` parses a signed
+decimal String. Use `trimBoth` to remove surrounding whitespace.
+
+### Exact decimals
+
+```smalltalk
+| price rate |
+price := Decimal fromString: '19.95'.
+rate := Decimal fromString: '0.19'.
+^ ((price * rate) roundToScale: 2 rounding: #halfEven) asString
+```
+
+`Decimal fromInteger:` accepts either integer representation. Decimal
+arithmetic supports exact `+`, `-`, and `*` with Decimals and integers.
+Addition and subtraction keep the larger operand scale. Multiplication adds
+the scales. Comparisons and Dictionary keys use numeric value, so
+`1.20` and `1.2` constructed as Decimals compare equal. `asString` preserves
+the stored scale, including after saving and reopening a project.
+
+Use `divideBy:scale:rounding:` for division and `roundToScale:rounding:` to set
+the number of fractional places. Both accept `#down`, `#up`, `#halfUp`,
+`#halfDown`, `#halfEven`, `#ceiling`, and `#floor`. Down truncates toward
+zero, up rounds away from zero, ceiling rounds toward positive infinity,
+and floor rounds toward negative infinity. The three half modes round to
+nearest, with ties away from zero, toward zero, or to even respectively.
+
+Decimals also support `scale`, `precision` (digits in the coefficient),
+`normalized` (remove trailing fractional zeros), `abs`, `negated`, the
+three sign predicates, and `asIntegerExact` for integral values. The
+interpreter bounds exact coefficients to 131,072 bits and Decimal scale
+to 4,096 fractional places.
 
 | String messages | Behavior |
 | --- | --- |
@@ -266,12 +297,14 @@ Score addProtocol: #testing method: 'double: aValue
     ^ value + value'.
 instance := Score new.
 instance assignRoot: #ExampleScore.
-^ (Object rootAt: #ExampleScore) double: 21
+^ ExampleScore double: 21
 ```
 
 Project-owned classes can receive new or replacement instance methods. The
 method source is a String, so it can also come from `Model complete:`.
-A root binding can be assigned once and its object remains mutable. Definitions
+A root binding can be assigned once and its object remains mutable. A bare name
+can refer to a project root. Lexical variables, instance variables, and registered
+classes take precedence. Use `Object rootAt: #ExampleScore` for explicit lookup. Definitions
 and rooted changes are available in the same run. Successful verification
 makes them available for staging when the run finishes. Save Project persists
 them. Failed and cancelled runs restore their prior state.

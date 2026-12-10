@@ -391,15 +391,10 @@ func TestScalarProtocols(t *testing.T) {
 	}
 
 	for source, message := range map[string]string{
-		"1 // 0":                          "division by zero",
-		"9223372036854775807 + 1":         "overflow",
-		"-9223372036854775808 - 1":        "overflow",
-		"9223372036854775807 * 2":         "overflow",
-		"-9223372036854775808 // -1":      "overflow",
-		"1 + '2'":                         "requires an Integer",
-		"'abc' at: 0":                     "out of bounds",
-		"'abc' copyFrom: 2 to: 4":         "out of bounds",
-		"'9223372036854775808' asInteger": "64-bit range",
+		"1 // 0":                  "division by zero",
+		"1 + '2'":                 "requires an Integer",
+		"'abc' at: 0":             "out of bounds",
+		"'abc' copyFrom: 2 to: 4": "out of bounds",
 	} {
 		if _, err := Execute(context.Background(), rt, source, "scalars@1"); err == nil || !strings.Contains(err.Error(), message) {
 			t.Fatalf("%s: got %v, want %q", source, err, message)

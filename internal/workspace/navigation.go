@@ -9,6 +9,7 @@ import (
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
+	"github.com/tideland/smalltalk-ai/internal/project"
 )
 
 // Navigation lists the latest staged definitions and durable execution names.
@@ -78,10 +79,11 @@ func (s *Service) Navigation() (Navigation, error) {
 
 // navigation reads the project catalog while the service lock and ownership are held.
 //
-// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-01, J-11@6/AC-19.
+// Implements: J-10@1/AC-01, J-10@1/AC-04, J-10@1/AC-05, J-11@1/AC-01, J-11@6/AC-19, J-14@1/AC-03.
 func (s *Service) navigation() Navigation {
 	var catalog Navigation
 	revisions := s.project.Revisions()
+	titles := activeBriefTitles(s.project)
 	for i, revision := range revisions {
 		if revision.Kind != "brief" && i+1 < len(revisions) && revisions[i+1].Kind == revision.Kind &&
 			revisions[i+1].Identifier == revision.Identifier {
@@ -90,7 +92,10 @@ func (s *Service) navigation() Navigation {
 		ref := agent.Reference{Identifier: revision.Identifier, Version: revision.Version}
 		switch revision.Kind {
 		case "brief":
-			catalog.Briefs = append(catalog.Briefs, ref)
+			if title := briefTitle(s.project, titles, ref.Identifier); title != "" {
+				ref.Identifier = title
+				catalog.Briefs = append(catalog.Briefs, ref)
+			}
 		case "agent":
 			catalog.Agents = append(catalog.Agents, ref)
 		case "query":
@@ -232,4 +237,57 @@ func (s *Service) Observe() (State, *agent.Record, *object.PreviewNode, []string
 		completions[i].Briefs = slices.Clone(completions[i].Briefs)
 	}
 	return s.state, &record, clonePreview(s.preview), append([]string(nil), s.trace...), s.transcript.String(), s.modelOutput.String(), completions
+}
+
+// rebindExecutionScopes moves saved execution provenance into the copied project.
+//
+// Implements: J-14@1/AC-05.
+func rebindExecutionScopes(copy *project.Project, sourceScope string) error {
+	rt := copy.Runtime()
+	for _, name := range copy.RootNames() {
+		if !strings.HasPrefix(name, executionRootPrefix) {
+			continue
+		}
+		value, _ := copy.Root(name)
+		scope := rt.DictionaryStringEntry(value, "project")
+		if scope == nil {
+			continue
+		}
+		if text, _ := scope.Text(); text == sourceScope {
+			if _, err := rt.Send(value, "at:put:", rt.String("project"), rt.String(copy.ID())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// HistoricalBrief opens an exact Brief revision recorded by a saved execution.
+//
+// Implements: J-14@1/AC-03.
+func (s *Service) HistoricalBrief(execution string, ref agent.Reference) (project.Revision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.access(); err != nil {
+		return project.Revision{}, err
+	}
+	for _, saved := range s.savedExecutions {
+		if saved.Name != execution {
+			continue
+		}
+		recorded := slices.Contains(saved.Briefs, ref)
+		for _, completion := range saved.Completions {
+			recorded = recorded || slices.Contains(completion.Briefs, ref)
+		}
+		if recorded {
+			if revision, ok := s.project.Revision("brief", ref.Identifier, ref.Version); ok {
+				if title, ok := s.project.Root(briefHistoryTitlePrefix + ref.Identifier); ok {
+					revision.Identifier, _ = title.Text()
+				}
+				return revision, nil
+			}
+		}
+		break
+	}
+	return project.Revision{}, fmt.Errorf("saved execution does not reference Brief %s@%d", ref.Identifier, ref.Version)
 }

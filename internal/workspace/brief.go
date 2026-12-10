@@ -12,7 +12,7 @@ import (
 
 // resolveBrief selects an exact or latest Brief under the workspace lock.
 //
-// Implements: J-11@1/AC-02.
+// Implements: J-11@1/AC-02, J-14@1/AC-03.
 func (s *Service) resolveBrief(selection agent.Reference) (agent.Reference, error) {
 	if selection == (agent.Reference{}) {
 		return selection, nil
@@ -24,6 +24,7 @@ func (s *Service) resolveBrief(selection agent.Reference) (agent.Reference, erro
 			}
 		}
 	}
+	selection.Identifier = activeBriefID(s.project, selection.Identifier)
 	if _, ok := s.project.Revision("brief", selection.Identifier, selection.Version); !ok {
 		return agent.Reference{}, fmt.Errorf("selected Brief %q revision %d does not exist", selection.Identifier, selection.Version)
 	}
@@ -65,7 +66,7 @@ func newBriefEdits(p *project.Project) *briefEdits {
 
 // resolve finds the requested revision in the private source view or in the project.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-06.
+// Implements: J-12@1/AC-05, J-12@1/AC-06, J-14@1/AC-03.
 func (edits *briefEdits) resolve(ref object.PromptBrief) (smalltalk.BriefInput, error) {
 	if ref.Version == 0 {
 		ref.Version = edits.latest[ref.Name]
@@ -73,14 +74,14 @@ func (edits *briefEdits) resolve(ref object.PromptBrief) (smalltalk.BriefInput, 
 	for i := len(edits.staged) - 1; i >= 0; i-- {
 		revision := edits.staged[i]
 		if revision.Identifier == ref.Name && revision.Version == ref.Version {
-			return promptBriefInput(revision), nil
+			return edits.briefInput(revision), nil
 		}
 	}
 	revision, ok := edits.project.Revision("brief", ref.Name, ref.Version)
 	if !ok {
 		return smalltalk.BriefInput{}, fmt.Errorf("Prompt Brief %q revision %d does not exist", ref.Name, ref.Version)
 	}
-	return promptBriefInput(revision), nil
+	return edits.briefInput(revision), nil
 }
 
 // stage creates a revision only when the caller's expected version is still current.
@@ -117,4 +118,16 @@ func (s *Service) applyBriefEdits(edits *briefEdits) error {
 		}
 	}
 	return nil
+}
+
+// briefInput keeps the human title in model prompts and the history ID in provenance.
+//
+// Implements: J-14@1/AC-03.
+func (edits *briefEdits) briefInput(revision project.Revision) smalltalk.BriefInput {
+	input := promptBriefInput(revision)
+	if value, ok := edits.project.Root(briefHistoryTitlePrefix + revision.Identifier); ok {
+		title, _ := value.Text()
+		input.Label = fmt.Sprintf("%s@%d", title, revision.Version)
+	}
+	return input
 }

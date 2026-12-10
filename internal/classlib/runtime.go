@@ -31,13 +31,17 @@ func Restore(snapshot object.Snapshot, bindings object.Bindings) (*object.Runtim
 // Implements: J-10@3/AC-11, J-10@3/AC-12, J-11@5/AC-17.
 func install(r *object.Runtime) {
 	installIntegerProtocol(r)
+	r.InstallDecimalProtocol()
 	installStringProtocol(r)
 	installCollectionProtocols(r)
 	installBooleanProtocol(r)
 	installScalarOrdering(r, "Integer", func(left, right *object.Object) (int, bool) {
-		a, _ := left.Integer()
-		b, ok := right.Integer()
-		return cmp.Compare(a, b), ok
+		if a, ok := left.Integer(); ok {
+			if b, ok := right.Integer(); ok {
+				return cmp.Compare(a, b), true
+			}
+		}
+		return object.CompareExactNumbers(left, right)
 	})
 	installScalarOrdering(r, "String", func(left, right *object.Object) (int, bool) {
 		b, ok := right.Text()

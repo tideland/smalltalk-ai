@@ -33,6 +33,7 @@ type FileWrite struct {
 //
 // Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08.
 type fileWrite struct {
+	verifiedUI bool
 	FileWrite
 	text                      string
 	directory, target, parent fs.FileInfo
@@ -76,13 +77,28 @@ func (s *Service) SetDataDirectory(directory string) error {
 	return nil
 }
 
+// projectFilesDirectory creates a private sibling directory for one daemon project.
+//
+// Implements: J-14@1/AC-01.
+func projectFilesDirectory(projectPath string) (string, error) {
+	path := projectPath + ".files"
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	root, err := openDataDirectory(path, projectPath)
+	if err != nil {
+		return "", err
+	}
+	return path, root.Close()
+}
+
 // openDataDirectory confines file operations to the configured data directory.
 //
 // Implements: J-11@3/AC-13, J-11@3/AC-15.
 func openDataDirectory(directory, projectPath string) (*os.Root, error) {
 	canonical, err := filepath.EvalSymlinks(directory)
 	if err != nil || canonical != directory {
-		return nil, errors.New("data directory is unavailable or has changed; select it again in Settings")
+		return nil, errors.New("project data directory is unavailable or has changed")
 	}
 	projectDir, err := filepath.EvalSymlinks(filepath.Dir(projectPath))
 	if err != nil {
@@ -344,16 +360,16 @@ func (s *Service) stageFileProposal(proposal *fileWrite) error {
 
 // PendingFileWrite describes the verified run's proposal after access is restored.
 //
-// Implements: J-11@3/AC-14, J-11@3/AC-15.
+// Implements: J-11@3/AC-14, J-11@3/AC-15, J-14@1/AC-07.
 func (s *Service) PendingFileWrite() *FileWrite {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.access() != nil || s.run == nil || s.run.Snapshot().State != agent.Succeeded {
+	if s.access() != nil {
 		return nil
 	}
 	s.observation.Lock()
 	defer s.observation.Unlock()
-	if s.fileWrite == nil {
+	if s.fileWrite == nil || (!s.fileWrite.verifiedUI && (s.run == nil || s.run.Snapshot().State != agent.Succeeded)) {
 		return nil
 	}
 	result := s.fileWrite.FileWrite
@@ -362,7 +378,7 @@ func (s *Service) PendingFileWrite() *FileWrite {
 
 // ApplyFileWrite publishes the confirmed proposal without truncating existing files.
 //
-// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
 func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -372,7 +388,7 @@ func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	s.observation.Lock()
 	defer s.observation.Unlock()
 	write := s.fileWrite
-	if s.run == nil || s.run.Snapshot().State != agent.Succeeded || write == nil || id != write.ID {
+	if write == nil || id != write.ID || (!write.verifiedUI && (s.run == nil || s.run.Snapshot().State != agent.Succeeded)) {
 		return errors.New("the verified file write is no longer available")
 	}
 	if write.Replace && !replace {

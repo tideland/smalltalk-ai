@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
+	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/openai"
 	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/workspace"
@@ -41,10 +42,11 @@ var assets embed.FS
 // The directory must be controlled by the local user, without concurrent hostile
 // filesystem modifications. All browser requests share one workspace.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07, J-14@1/AC-02.
 type Server struct {
 	Service  *workspace.Service
 	root     string
+	briefs   string
 	host     string
 	token    string
 	done     chan struct{}
@@ -210,11 +212,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // command carries one explicit lifecycle or definition operation.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07.
 type command struct {
+	Panel      object.ID
+	Control    object.ID
+	Values     map[object.ID]string
 	Action     string
 	ProjectID  string
 	Name       string
+	Source     string
+	Expected   string
+	File       string
+	Digest     string
+	Connection string
+	Model      string
 	Credential string
 	Discard    bool
 	Enabled    bool
@@ -249,10 +260,10 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
-	case "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "technical-tests", "run-technical-tests", "stage-numeric-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "create-ui-game", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -264,6 +275,74 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		return s.Service.SavedExecution(c.Name)
 	case "model-configuration":
 		return s.Service.ModelConfiguration(), nil
+	case "technical-tests":
+		return s.Service.TechnicalTests()
+	case "run-technical-tests":
+		return s.Service.RunTechnicalTests(ctx, c.Name, c.Source)
+	case "stage-numeric-tests":
+		return nil, s.Service.StageNumericTests()
+	case "historical-brief":
+		return s.Service.HistoricalBrief(c.Name, c.Brief)
+	case "launch-ui":
+		return s.Service.LaunchUI(ctx, c.Revision.Text, c.Query)
+	case "run-ui":
+		return s.Service.OpenRunUI(c.RunID)
+	case "ui-event":
+		return s.Service.DispatchUI(ctx, c.Panel, c.Control, c.Name, c.Values)
+	case "close-ui":
+		s.Service.CloseUI(c.Panel)
+		return nil, nil
+	case "create-ui-game":
+		return nil, s.Service.StageUIGame()
+	case "brief-files":
+		entries, err := os.ReadDir(s.briefs)
+		if err != nil {
+			return nil, err
+		}
+		files := []string{}
+		for _, entry := range entries {
+			if _, err := s.briefFilePath(entry.Name()); err == nil && entry.Type().IsRegular() {
+				files = append(files, entry.Name())
+			}
+		}
+		return files, nil
+	case "brief-identity":
+		id, version, err := s.Service.BriefIdentity(c.Name)
+		return struct {
+			ID      string
+			Version int
+		}{id, version}, err
+	case "preview-brief":
+		file, digest, err := s.readBriefFile(c.File)
+		return struct {
+			Title  string
+			Learn  bool
+			Count  int
+			Digest string
+		}{file.Title, file.Learn, len(file.Revisions), digest}, err
+	case "export-brief":
+		file, err := s.Service.ExportBrief(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.writeBriefFile(c.File, file)
+	case "import-brief":
+		file, digest, err := s.readBriefFile(c.File)
+		if err != nil {
+			return nil, err
+		}
+		if digest != c.Digest {
+			return nil, fmt.Errorf("%w: the Brief file changed after preview", project.ErrConflict)
+		}
+		return nil, s.Service.ImportBrief(file, c.Name, c.Expected)
+	case "delete-brief":
+		return nil, s.Service.DeleteBrief(c.Name, c.Expected)
+	case "merge-brief":
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		return s.Service.ProposeBriefMerge(ctx, c.Name, c.Source, c.Connection, c.Model)
+	case "stage-brief-merge":
+		return s.Service.StageBriefMerge(c.Name, c.Expected, c.Revision.Version, c.Revision.Text)
 	case "brief-learning":
 		return s.Service.BriefLearning(c.Brief)
 	case "set-brief-learn":
@@ -307,6 +386,20 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		}
 		s.logAction("deleted project", path)
 		return nil, nil
+	case "copy-project":
+		source, err := s.path(c.Source)
+		if err != nil {
+			return nil, err
+		}
+		destination, err := s.path(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.Service.CopySavedProject(source, destination); err != nil {
+			return nil, err
+		}
+		s.logAction("copied saved project", destination)
+		return s.Service.Snapshot(), nil
 	case "create", "open":
 		path, err := s.path(c.Name)
 		if err != nil {
@@ -522,8 +615,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // It prints the capability URL to output and writes lifecycle and HTTP server logs to logOutput.
 // On cancellation it stops streams, joins native work, and closes storage.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05, J-10@9/AC-26.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05, J-10@9/AC-26, J-14@1/AC-01.
 func Run(ctx context.Context, directory string, port int, output, logOutput io.Writer) error {
+	projects := filepath.Join(directory, "projects")
+	for _, path := range []string{projects, filepath.Join(directory, "briefs")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			return err
+		}
+	}
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return err
@@ -535,12 +634,14 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 	if key != "" && model != "" {
 		service = workspace.NewWithStreamingModelExecution(nil, model, openai.NewStreamingCompletion(key, model))
 	}
-	app, err := New(directory, listener.Addr().String(), service)
+	service.UseProjectFileDirectories()
+	app, err := New(projects, listener.Addr().String(), service)
 	if err != nil {
 		return err
 	}
 	defer app.Stop()
-	if err := service.ConfigureProviders(app.root, key); err != nil {
+	app.briefs = filepath.Join(directory, "briefs")
+	if err := service.ConfigureProviders(filepath.Dir(app.root), key); err != nil {
 		return err
 	}
 	app.logger.SetOutput(logOutput)

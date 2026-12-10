@@ -230,3 +230,70 @@ input, select, textarea { background: #2e3440; color: #eceff4; }
 .output-panel > :not(pre) { flex-shrink: 0; }
 
 header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
+
+#interaction-dialog {
+ position: fixed;
+ inset: var(--ui-y) var(--ui-x);
+ margin: 0;
+ box-sizing: border-box;
+ width: auto;
+ height: auto;
+ max-width: none;
+ max-height: none;
+ padding: 0;
+ border: 1px solid #66758a;
+ border-radius: .65rem;
+ color: #242f40;
+ background: #f9fbfd;
+}
+#interaction-dialog[open] { display: flex; flex-direction: column; }
+#interaction-dialog::backdrop { background: rgb(26 37 51 / 58%); }
+.interaction-titlebar {
+ display: flex;
+ flex: none;
+ justify-content: space-between;
+ align-items: center;
+ gap: 1rem;
+ padding: .5rem .75rem;
+ background: #e4eaf2;
+}
+.interaction-titlebar h2 { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.interaction-titlebar button {
+ color: #fff;
+ background: #2e3440;
+ font-size: 1.7rem;
+ font-weight: 700;
+ line-height: 1;
+ min-width: 2.5rem;
+ min-height: 2.5rem;
+}
+.interaction-titlebar button:hover { background: #434c5e; }
+.interaction-titlebar button:focus-visible { outline: 2px solid #2e3440; outline-offset: 2px; }
+.interaction-grid {
+ display: grid;
+ flex: 1;
+ min-height: 0;
+ grid-template-columns: repeat(var(--ui-columns), minmax(1.75rem, 1fr));
+ grid-template-rows: repeat(var(--ui-rows), minmax(2.75rem, 1fr));
+ gap: .45rem;
+ padding: .65rem;
+ overflow: auto;
+}
+.interaction-cell {
+ display: flex;
+ align-items: center;
+ justify-content: center;
+ min-width: 0;
+ overflow: auto;
+ border-radius: .35rem;
+ padding: .25rem;
+ white-space: pre-wrap;
+ overflow-wrap: anywhere;
+}
+.interaction-cell :is(button,input,select) { width: 100%; }
+.interaction-cell button { color: #fff; }
+.interaction-cell progress { width: min(45%, 18rem); margin-right: .5rem; }
+#interaction-dialog > [role="alert"] { color: #a52c22; margin: .25rem .75rem; }
+#interaction-dialog > [role="alert"]:empty { display: none; }
+#historical-briefs:empty { display: none; }
+#workbench-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; }

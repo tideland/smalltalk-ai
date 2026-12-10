@@ -32,7 +32,7 @@ type ID uint64
 // Class describes a named class with an immutable superclass and slot layout.
 // Its zero value is invalid; create classes through Runtime.NewClass.
 //
-// Implements: J-02@1/AC-06, J-08@1/AC-01.
+// Implements: J-02@1/AC-06, J-08@1/AC-01, J-14@1/AC-07.
 type Class struct {
 	runtime    *Runtime
 	id         ID
@@ -91,7 +91,7 @@ func (o *Object) ID() ID { return o.id }
 
 // Class returns the object's class.
 //
-// Implements: J-02@1/AC-06.
+// Implements: J-02@1/AC-06, J-14@1/AC-07.
 func (o *Object) Class() *Class { return o.class }
 
 // Integer returns the immutable integer payload and whether it is present.
@@ -211,6 +211,7 @@ type Runtime struct {
 	trueObject                                        *Object
 	falseObject                                       *Object
 	blockClass                                        *Class
+	uiClasses                                         map[string]*Class
 	promptClass, modelHandleClass                     *Class
 	jsonClass                                         *Class
 	dataSourceClass, fileSystemClass, fileStreamClass *Class
@@ -218,7 +219,7 @@ type Runtime struct {
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -238,11 +239,15 @@ func NewRuntime() *Runtime {
 	r.modelHandleClass = &Class{runtime: r, name: "Model", superclass: root, sealed: true}
 	r.installJSONDocument(root)
 	r.installDataSources(root)
+	r.installUI(root)
 	r.installJSONMapping(root)
 	r.installCollections()
 	r.installSequenceProtocols()
 	r.newClass("Markdown", root, false).abstract = true
 	r.newClass("Symbol", root, true)
+	r.newClass("LargeInteger", r.classes["Integer"], true)
+	r.newClass("Decimal", root, true)
+	r.installTestCase(root)
 	r.addNative(root, "error:", 1, func(a *Activation) (*Object, error) {
 		text, ok := a.args[0].Text()
 		if !ok || a.args[0].class != r.classes["String"] {
@@ -277,9 +282,12 @@ func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
 
 // Class finds a registered class by its exact name.
 //
-// Implements: J-02@1/AC-06, J-11@3/AC-13, J-13@1/AC-09.
+// Implements: J-02@1/AC-06, J-11@3/AC-13, J-13@1/AC-09, J-14@1/AC-07.
 func (r *Runtime) Class(name string) (*Class, bool) {
 	if c := r.classes[name]; c != nil {
+		return c, true
+	}
+	if c := r.uiClasses[name]; c != nil {
 		return c, true
 	}
 	switch name {
@@ -367,8 +375,11 @@ func (r *Runtime) newObject(c *Class, payload any) *Object {
 
 // New allocates an ordinary object or an ordered collection with initialized storage.
 //
-// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03.
+// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03, J-14@1/AC-07.
 func (r *Runtime) New(c *Class) (*Object, error) {
+	if c != nil && r.uiClasses[c.name] == c && !c.abstract {
+		return r.newUI(c), nil
+	}
 	if err := r.checkClass(c); err != nil {
 		return nil, err
 	}

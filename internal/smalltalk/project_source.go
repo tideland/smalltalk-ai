@@ -92,3 +92,18 @@ func (f *frame) symbolArgument(e expr, depth int) (string, error) {
 	}
 	return text, nil
 }
+
+// namedRoot resolves a bare project root while giving registered classes priority.
+//
+// Implements: J-13@1/AC-07.
+func (f *frame) namedRoot(name string) (*object.Object, bool) {
+	lookup := f.budget.briefAccess.Project.Root
+	if lookup == nil {
+		return nil, false
+	}
+	if _, exists := f.rt.Class(name); exists {
+		return nil, false
+	}
+	value, err := lookup(name)
+	return value, err == nil && value != nil
+}

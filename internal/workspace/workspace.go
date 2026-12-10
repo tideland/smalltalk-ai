@@ -46,8 +46,10 @@ type State struct {
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07.
 type Service struct {
+	panel                       *object.Object
+	projectFileDirectories      bool
 	model                       string
 	providers                   providerRegistry
 	complete                    smalltalk.TextCompletion
@@ -140,10 +142,19 @@ func (s *Service) access() error {
 	return nil
 }
 
+// UseProjectFileDirectories configures private fallback directories for daemon projects.
+//
+// Implements: J-14@1/AC-01.
+func (s *Service) UseProjectFileDirectories() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.projectFileDirectories = true
+}
+
 // Open opens or exclusively creates one project without replacing an existing one.
 // Failure leaves the current workspace state unchanged.
 //
-// Implements: J-05@1/AC-02, J-10@1/AC-04, J-11@3/AC-13.
+// Implements: J-05@1/AC-02, J-10@1/AC-04, J-11@3/AC-13, J-14@1/AC-01.
 func (s *Service) Open(path string, create bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -174,20 +185,42 @@ func (s *Service) Open(path string, create bool) error {
 	if err != nil {
 		return err
 	}
+	state := State{Path: path, ID: p.ID()}
+	if value, ok := p.Root(dataDirectoryRoot); ok {
+		state.DataDirectory, _ = value.Text()
+	} else if s.projectFileDirectories {
+		state.DataDirectory, err = projectFilesDirectory(path)
+		if err != nil {
+			return errors.Join(err, p.Close())
+		}
+	}
 	s.project = p
 	s.run = nil
-	s.state = State{Path: path, ID: p.ID()}
-	if value, ok := p.Root(dataDirectoryRoot); ok {
-		s.state.DataDirectory, _ = value.Text()
-	}
+	s.state = state
 	s.captureSavedExecutions()
 	return nil
+}
+
+// CopySavedProject creates an independent copy from the source's committed state.
+//
+// Implements: J-14@1/AC-05.
+func (s *Service) CopySavedProject(source, destination string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Closed {
+		return ErrClosed
+	}
+	var openSource *project.Project
+	if s.project != nil && source == s.state.Path {
+		openSource = s.project
+	}
+	return project.CopySaved(source, destination, openSource, s.bindings, s.builder, rebindExecutionScopes)
 }
 
 // Stage adds an immutable definition revision without committing storage.
 // An identical existing revision is a no-op, including its dirty-state effect.
 //
-// Implements: J-05@1/AC-04, J-05@1/AC-07, J-08@1/AC-01.
+// Implements: J-05@1/AC-04, J-05@1/AC-07, J-08@1/AC-01, J-14@1/AC-03.
 func (s *Service) Stage(revision project.Revision) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,6 +229,18 @@ func (s *Service) Stage(revision project.Revision) error {
 	}
 	if err := s.validateStage(revision); err != nil {
 		return err
+	}
+	if revision.Kind == "brief" || revision.Kind == "context" {
+		if !validBriefTitle(revision.Identifier) {
+			return errors.New("invalid Brief title")
+		}
+		title := revision.Identifier
+		revision.Identifier = activeBriefID(s.project, title)
+		if revision.Identifier == "" {
+			return s.importBriefLocked(BriefFile{Learn: false, Revisions: []BriefFileText{
+				{Number: revision.Version, Text: revision.Text},
+			}}, title, "")
+		}
 	}
 	return s.putStage(revision)
 }
@@ -267,7 +312,7 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,6 +328,12 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 	}
 	for _, c := range s.project.Runtime().BuiltinClasses() {
 		entry := ClassRevision{Class: c.Name(), Builtin: true, CanSubclass: c.CanSubclass(), Methods: c.BuiltinMethods()}
+		if entry.Class == "Object" {
+			entry.Methods = append(entry.Methods,
+				object.MethodReference{Protocol: "project roots", Selector: "assignRoot:", Header: "assignRoot: aSymbol", Owner: "Object", Description: "Bind the receiver once under a project root name. Read it by name in Smalltalk source."},
+				object.MethodReference{Protocol: "project roots", Selector: "rootAt:", Header: "rootAt: aSymbol", Owner: "Object class", Description: "Explicitly look up a project root by name."},
+			)
+		}
 		if parent := c.Superclass(); parent != nil {
 			entry.Superclass = parent.Name()
 		}
@@ -357,7 +408,7 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			classes = append(classes, entry)
 		}
 	}
-	return classes, nil
+	return append(classes, uiClassReferences()...), nil
 }
 
 const deletedClassRevision = "smalltalk-ai/deleted-class/v1"
@@ -471,14 +522,21 @@ func sameStrings(a, b []string) bool {
 
 // Revision returns an immutable definition value only while service ownership holds.
 //
-// Implements: J-05@1/AC-04, J-05@1/AC-07.
+// Implements: J-05@1/AC-04, J-05@1/AC-07, J-14@1/AC-03.
 func (s *Service) Revision(kind, identifier string, version int) (project.Revision, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return project.Revision{}, false, err
 	}
-	revision, exists := s.project.Revision(kind, identifier, version)
+	id := identifier
+	if (kind == "brief" || kind == "context") && !strings.HasPrefix(identifier, importedBriefPrefix) {
+		id = activeBriefID(s.project, identifier)
+	}
+	revision, exists := s.project.Revision(kind, id, version)
+	if exists {
+		revision.Identifier = identifier
+	}
 	return revision, exists, nil
 }
 
@@ -501,7 +559,7 @@ func (s *Service) Save() error {
 
 // Close releases the project without saving and requires explicit staged discard.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07.
 func (s *Service) Close(discard bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,6 +575,7 @@ func (s *Service) Close(discard bool) error {
 	s.learningName, s.learningState, s.pendingLearned = "", "", nil
 	err := s.project.Close()
 	s.project = nil
+	s.panel = nil
 	s.savedExecutions = nil
 	s.run = nil
 	s.clearSourceObservation()
@@ -528,7 +587,7 @@ func (s *Service) Close(discard bool) error {
 // The service supplies the project handle; callers supply only exact definitions
 // and trusted callbacks. No source text is interpreted.
 //
-// Implements: J-05@1/AC-07, J-10@1/AC-05.
+// Implements: J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07.
 func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference, task agent.Task, verify agent.Verifier) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -545,6 +604,7 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 		runner.Shutdown()
 		return nil, err
 	}
+	s.panel = nil
 	s.clearSourceObservation()
 	s.run = run
 	s.modelRun = false
@@ -637,7 +697,7 @@ func (s *Service) StartSourceWithBriefs(agentRef, queryRef agent.Reference, sele
 
 // startSource submits a staged workspace expression or entry method under the service lock.
 //
-// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07.
 func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
@@ -690,6 +750,7 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 	}
 	rollback := s.project.SourceRollback()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	s.panel = nil
 	s.clearSourceObservation()
 	directory, projectPath := s.state.DataDirectory, s.state.Path
 	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
@@ -703,11 +764,11 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		}
 		files, closeFiles := s.runFiles(directory, projectPath)
 		defer closeFiles()
+		edits := newBriefEdits(inv.Project)
 		selected := make([]smalltalk.BriefInput, 0, len(inv.Briefs))
 		for _, revision := range inv.Briefs {
-			selected = append(selected, promptBriefInput(revision))
+			selected = append(selected, edits.briefInput(revision))
 		}
-		edits := newBriefEdits(inv.Project)
 		recordCompletion := func(handle object.ModelHandle, references []object.PromptBrief) {
 			if handle.Connection == "" {
 				handle = object.ModelHandle{Connection: "environment", Model: s.model}
@@ -728,7 +789,7 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		}
 		var learning *learningInput
 		access := smalltalk.PromptBriefAccess{
-			Project: projectSource(inv.Project), Resolve: edits.resolve, Stage: edits.stage, OnCompletion: recordCompletion,
+			Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
 			OnReply: func(model object.ModelHandle, refs []object.PromptBrief, prompt, reply string) {
 				if learning == nil {
 					learning = learningCandidate(edits, model, refs, prompt, reply)
@@ -974,7 +1035,7 @@ func (s *Service) AcceptExecution(label string, runID uint64) (string, error) {
 
 // acceptResult stages a verified result under the requested storage key.
 //
-// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09.
+// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09, J-14@1/AC-07.
 func (s *Service) acceptResult(root, label string, generated, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -999,6 +1060,9 @@ func (s *Service) acceptResult(root, label string, generated, replace bool, runI
 	s.observation.Unlock()
 	if result == nil || !s.project.Runtime().Owns(result) {
 		return errors.New("verified result is no longer available")
+	}
+	if _, ok := object.PanelView(result); ok {
+		return errors.New("live interfaces cannot be saved as execution results")
 	}
 	if _, err := s.project.Runtime().Capture(map[string]*object.Object{root: result}); errors.Is(err, object.ErrFileCapability) {
 		return fmt.Errorf("verified result cannot be saved: %w", err)
@@ -1174,7 +1238,7 @@ func (s *Service) Release() error {
 // Shutdown joins the runner and closes storage without implicitly saving.
 // Concurrent callers serialize; uncooperative native callbacks can delay return.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-07.
+// Implements: J-05@1/AC-01, J-05@1/AC-07, J-14@1/AC-07.
 func (s *Service) Shutdown() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1188,6 +1252,7 @@ func (s *Service) Shutdown() error {
 	if s.project != nil {
 		err = errors.Join(err, s.project.Close())
 		s.project = nil
+		s.panel = nil
 	}
 	s.savedExecutions = nil
 	s.state = State{Closed: true}

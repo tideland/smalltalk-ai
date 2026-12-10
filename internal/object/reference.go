@@ -41,6 +41,26 @@ var builtinReference = map[string]MethodReference{
 	"ifTrue:":                     {Protocol: "controlling", Header: "ifTrue: aBlock", Description: "Evaluate the block and return its result when the receiver is true. Otherwise return nil."},
 	"ifFalse:":                    {Protocol: "controlling", Header: "ifFalse: aBlock", Description: "Evaluate the block and return its result when the receiver is false. Otherwise return nil."},
 	"ifTrue:ifFalse:":             {Protocol: "controlling", Header: "ifTrue: trueBlock ifFalse: falseBlock", Description: "Evaluate only the selected block and return its result."},
+	"Decimal/+":                   {Protocol: "arithmetic", Header: "+ aNumber", Description: "Add exactly while preserving the larger scale."},
+	"Decimal/-":                   {Protocol: "arithmetic", Header: "- aNumber", Description: "Subtract exactly while preserving the larger scale."},
+	"Decimal/*":                   {Protocol: "arithmetic", Header: "* aNumber", Description: "Multiply exactly and add the operand scales."},
+	"Decimal/asString":            {Protocol: "converting", Header: "asString", Description: "Format in fixed-point with the stored number of fractional places."},
+	"divideBy:scale:rounding:":    {Protocol: "arithmetic", Header: "divideBy: aNumber scale: places rounding: mode", Description: "Divide to the requested scale using a rounding Symbol."},
+	"roundToScale:rounding:":      {Protocol: "arithmetic", Header: "roundToScale: places rounding: mode", Description: "Return the requested scale using a rounding Symbol."},
+	"normalized":                  {Protocol: "converting", Header: "normalized", Description: "Remove trailing fractional zeros."},
+	"scale":                       {Protocol: "accessing", Header: "scale", Description: "Return the number of stored fractional places."},
+	"precision":                   {Protocol: "accessing", Header: "precision", Description: "Count the digits of the integer coefficient."},
+	"asIntegerExact":              {Protocol: "converting", Header: "asIntegerExact", Description: "Convert to an Integer only when the value is integral."},
+	"abs":                         {Protocol: "arithmetic", Header: "abs", Description: "Return the absolute value."},
+	"negated":                     {Protocol: "arithmetic", Header: "negated", Description: "Return the additive inverse."},
+	"isZero":                      {Protocol: "testing", Header: "isZero", Description: "Test whether the value is zero."},
+	"isPositive":                  {Protocol: "testing", Header: "isPositive", Description: "Test whether the value is strictly positive."},
+	"isNegative":                  {Protocol: "testing", Header: "isNegative", Description: "Test whether the value is strictly negative."},
+	"setUp":                       {Protocol: "fixtures", Header: "setUp", Description: "Prepare a fresh test fixture. The default does nothing."},
+	"tearDown":                    {Protocol: "fixtures", Header: "tearDown", Description: "Clean up a test fixture. The default does nothing."},
+	"assert:":                     {Protocol: "asserting", Header: "assert: aBoolean", Description: "Fail the test unless the argument is true."},
+	"deny:":                       {Protocol: "asserting", Header: "deny: aBoolean", Description: "Fail the test unless the argument is false."},
+	"assert:equals:":              {Protocol: "asserting", Header: "assert: actual equals: expected", Description: "Fail the test when the values differ."},
 	"Integer/+":                   {Protocol: "arithmetic", Header: "+ anInteger", Description: "Add two Integers."},
 	"Integer/-":                   {Protocol: "arithmetic", Header: "- anInteger", Description: "Subtract the argument from the receiver."},
 	"Integer/*":                   {Protocol: "arithmetic", Header: "* anInteger", Description: "Multiply two Integers."},
@@ -58,11 +78,11 @@ var builtinReference = map[string]MethodReference{
 	"String/trimBoth":             {Protocol: "converting", Header: "trimBoth", Description: "Remove leading and trailing Unicode whitespace."},
 	"String/asUppercase":          {Protocol: "converting", Header: "asUppercase", Description: "Return the Unicode uppercase form."},
 	"String/asLowercase":          {Protocol: "converting", Header: "asLowercase", Description: "Return the Unicode lowercase form."},
-	"String/asInteger":            {Protocol: "converting", Header: "asInteger", Description: "Parse a signed decimal 64-bit Integer."},
-	"<":                           {Protocol: "comparing", Header: "< anObject", Description: "Test whether the receiver is less than an argument of the same scalar class."},
-	"<=":                          {Protocol: "comparing", Header: "<= anObject", Description: "Test whether the receiver is less than or equal to an argument of the same scalar class."},
-	">":                           {Protocol: "comparing", Header: "> anObject", Description: "Test whether the receiver is greater than an argument of the same scalar class."},
-	">=":                          {Protocol: "comparing", Header: ">= anObject", Description: "Test whether the receiver is greater than or equal to an argument of the same scalar class."},
+	"String/asInteger":            {Protocol: "converting", Header: "asInteger", Description: "Parse a signed decimal Integer of either size."},
+	"<":                           {Protocol: "comparing", Header: "< anObject", Description: "Test whether the receiver is less than a compatible scalar argument."},
+	"<=":                          {Protocol: "comparing", Header: "<= anObject", Description: "Test whether the receiver is less than or equal to a compatible scalar argument."},
+	">":                           {Protocol: "comparing", Header: "> anObject", Description: "Test whether the receiver is greater than a compatible scalar argument."},
+	">=":                          {Protocol: "comparing", Header: ">= anObject", Description: "Test whether the receiver is greater than or equal to a compatible scalar argument."},
 }
 
 // BuiltinMethods returns detached descriptions for effective kernel methods and constructors.
@@ -96,6 +116,12 @@ func (c *Class) BuiltinMethods() []MethodReference {
 	if c.name == "Array" {
 		refs = append(refs, MethodReference{Protocol: "instance creation", Selector: "new:", Header: "new: aSize", Owner: "Array class",
 			Description: "Create a fixed-size array whose elements are initialized to nil."})
+	}
+	if c.name == "Decimal" {
+		refs = append(refs,
+			MethodReference{Protocol: "instance creation", Selector: "fromString:", Header: "fromString: aString", Owner: "Decimal class", Description: "Parse fixed-point decimal text exactly."},
+			MethodReference{Protocol: "instance creation", Selector: "fromInteger:", Header: "fromInteger: anInteger", Owner: "Decimal class", Description: "Construct a scale-zero Decimal from an Integer."},
+		)
 	}
 	slices.SortFunc(refs, func(a, b MethodReference) int {
 		if result := strings.Compare(a.Protocol, b.Protocol); result != 0 {

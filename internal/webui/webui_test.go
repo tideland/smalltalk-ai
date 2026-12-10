@@ -252,8 +252,12 @@ func TestRunCancellation(t *testing.T) {
 	if err := Run(ctx, t.TempDir(), -1, &output, io.Discard); err == nil {
 		t.Fatal("invalid port accepted")
 	}
-	if err := Run(ctx, filepath.Join(t.TempDir(), "missing"), 0, &output, io.Discard); err == nil {
-		t.Fatal("missing directory accepted")
+	invalidDataDir := filepath.Join(t.TempDir(), "data-file")
+	if err := os.WriteFile(invalidDataDir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, invalidDataDir, 0, &output, io.Discard); err == nil {
+		t.Fatal("regular file accepted as data directory")
 	}
 	// Verify cancelled request briefs terminate streams without closing the service.
 	app := fixture(t)

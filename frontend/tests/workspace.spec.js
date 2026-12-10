@@ -8,7 +8,7 @@ test.beforeEach(async({}, testInfo)=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
  const configured = testInfo.tags.includes('@configured-model');
  const env = {...process.env, OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
- child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--projects',directory],{stdio:['ignore','pipe','pipe'],env});
+ child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
  });
@@ -367,7 +367,6 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await expect(picker).toHaveValue('OrderedCollection');
  await expect(picker.locator('option[value="Array"]')).toBeDisabled();
  await dialog.getByLabel('Class name').fill('SpecialCollection');
- await dialog.getByLabel('Identifier (optional)').fill('special-collection');
  await dialog.getByRole('button', {name: 'Create Class', exact: true}).click();
  await classes.getByRole('button', {name: 'Expand OrderedCollection', exact: true}).click();
  await expect(classes.getByRole('button', {name: 'SpecialCollection', exact: true})).toBeVisible();
@@ -455,7 +454,7 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
  await expect(lists.nth(1)).toHaveAccessibleName('Executors');
  await expect(lists.nth(2)).toHaveAccessibleName('Briefs');
  await expect(lists.nth(3)).toHaveAccessibleName('Executions');
- await expect(lists.nth(0).getByRole('button',{name:'review-notes',exact:true})).toBeVisible();
+ await expect(lists.nth(0).getByRole('button',{name:'ReviewNotes',exact:true})).toBeVisible();
 
  await classBrowser(page).click();
  const classes = page.locator('#classes');
@@ -500,16 +499,16 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
 
  const tree = page.locator('#tree');
  const leaf = name => tree.getByRole('button',{name,exact:true});
- await expect(leaf('review-notes')).toBeVisible();
- await expect(leaf('review-notes-model')).toBeVisible();
- await expect(leaf('review-notes-model-risks')).toBeVisible();
- await expect(leaf('review-notes-model-follow-ups')).toBeVisible();
+ await expect(leaf('ReviewNotes')).toBeVisible();
+ await expect(leaf('ModelReviewNotes')).toBeVisible();
+ await expect(leaf('ModelRiskReviewNotes')).toBeVisible();
+ await expect(leaf('ModelFollowUpReviewNotes')).toBeVisible();
  await expect(leaf('local-smalltalk')).toBeVisible();
  await leaf('openai-smalltalk').press('Enter');
  await expect(page.locator('#agent-definition')).toHaveText(/openai-smalltalk@1.*smalltalk\/openai-executor\/v1/s);
  await expect(page.locator('#run')).toHaveText('No source execution yet.');
 
- await leaf('review-notes').click();
+ await leaf('ReviewNotes').click();
  await settings(page,'Run Status');
  await page.getByLabel('Entry point').selectOption({label:'ReviewNotes run'});
  await page.locator('#run-source').click();
@@ -519,7 +518,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.getByRole('tab',{name:'Evaluations',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.locator('#run')).toContainText('"Identifier": "review-notes"');
  await expect(page.locator('#run')).toContainText('"Outcome"');
- await leaf('review-notes-model').click();
+ await leaf('ModelReviewNotes').click();
  await expect(page.locator('#message')).toContainText('A run is holding the project open.');
  await settings(page,'Models');
  await expect(page.locator('#project-title')).toHaveText('Models');
@@ -535,7 +534,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.locator('#message')).toHaveText('Project saved.');
 
  await project(page,'Project View');
- await leaf('review-notes').click();
+ await leaf('ReviewNotes').click();
  const dialog = page.locator('#workbench-dialog');
  await page.locator('#new-protocol').click();
  await dialog.getByLabel('Protocol name').fill('navigation test');
@@ -544,10 +543,10 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await dialog.getByLabel('Method header').fill('draftMethod');
  await dialog.getByRole('button',{name:'Create Method',exact:true}).click();
  await expect(page.locator('#method-path')).toHaveText('ReviewNotes › navigation test › draftMethod');
- await leaf('review-notes-model').click();
+ await leaf('ModelReviewNotes').click();
  await dialog.getByRole('button',{name:'Switch Class',exact:true}).click();
  await expect(page.locator('#method-path')).toContainText('ModelReviewNotes');
- await leaf('review-notes').click();
+ await leaf('ReviewNotes').click();
  await expect(page.locator('#method-path')).toHaveText('ReviewNotes › navigation test › draftMethod');
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes revision 3 staged');
@@ -565,7 +564,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await expect(page.locator('#run')).toContainText('review-notes@2');
  await expect(page.locator('#run')).toContainText('"Verdict": "passed"');
  await expect(page.locator('#run')).toContainText('"Outcome"');
- await leaf('review-notes').click();
+ await leaf('ReviewNotes').click();
  await expect(page.locator('#version')).toHaveValue('3');
  await expect(page.locator('#method-path')).toHaveText('ReviewNotes › execution › run');
  await expect(page.locator('#kind')).toHaveCount(0);
@@ -666,7 +665,7 @@ test('J-13 Settings and run feedback show the active run and failure diagnostic'
  await create(page);
  const menu = page.locator('#settings-menu');
  await menu.locator('summary').click();
- await expect(menu.getByRole('button')).toHaveText(['Demo', 'Data Sources']);
+ await expect(menu.getByRole('button')).toHaveText(['Demo']);
  await menu.locator('summary').click();
  await page.getByRole('tab',{name:'Run Status',exact:true}).click();
  await page.evaluate(() => {
@@ -689,4 +688,46 @@ test('J-13 Settings and run feedback show the active run and failure diagnostic'
  await expect(page.locator('#run-state')).toContainText('failed');
  await expect(page.locator('#run-guidance')).toContainText('The result must contain a risks list');
  await expect(page.locator('#accept-result')).toBeDisabled();
+});
+
+test('J-14 opens the Traffic Signal game from Workspace and Run Status',async({page})=>{
+ await ready(page);
+ await create(page);
+ await settings(page,'Demo');
+ await page.getByRole('button',{name:'Create Traffic Signal game'}).click();
+ const game = page.getByRole('button',{name:'TrafficSignalGame',exact:true});
+ await game.click();
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
+ await page.getByRole('button',{name:'Open interface',exact:true}).click();
+ const dialog = page.getByRole('dialog',{name:'Traffic Signal'});
+ await expect(dialog).toBeVisible();
+ for (const [index,label] of ['Stop','Go','Wait'].entries()) {
+  await dialog.getByRole('button',{name:label,exact:true}).click();
+  await expect(dialog.getByRole('progressbar')).toHaveAttribute('value',String(index+1));
+ }
+ await expect(dialog.getByRole('status')).toHaveText('You matched all three signals.');
+ await expect(dialog.getByRole('progressbar')).toHaveAttribute('value','3');
+ await dialog.getByRole('button',{name:'Close interface'}).click();
+ await expect(dialog).toBeHidden();
+ await settings(page,'Run Status');
+ await page.locator('#entry-point').selectOption({label:'TrafficSignalGame run'});
+ await page.locator('#run-source').click();
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('progressbar')).toHaveAttribute('value','0');
+ await page.keyboard.press('Escape');
+ await expect(dialog).toBeHidden();
+});
+
+test('runs staged numeric TestCases from Run Status',async({page})=>{
+ await ready(page);
+ await create(page);
+ await settings(page,'Demo');
+ await page.getByRole('button',{name:'Stage numeric tests',exact:true}).click();
+ await expect(page.getByLabel('Technical tests')).toBeEnabled();
+ await page.getByLabel('Technical tests').selectOption({label:'ExactNumbersTest'});
+ await page.getByRole('button',{name:'Run tests',exact:true}).click();
+ const results = page.locator('#technical-results');
+ await expect(results).toBeVisible();
+ await expect(results.getByRole('listitem')).toHaveCount(3);
+ await expect(results).toContainText('passed · ExactNumbersTest » testDecimalRounding');
 });

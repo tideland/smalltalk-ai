@@ -15,7 +15,7 @@ func TestLegacyCollectionSnapshot(t *testing.T) {
 	firstProjectID := classState(t, &s, "Parent").ID
 	s.Classes = slices.DeleteFunc(s.Classes, func(c ClassState) bool {
 		switch c.Name {
-		case "Array", "Interval", "Collection", "SequenceableCollection", "Markdown", "Symbol":
+		case "Array", "Interval", "Collection", "SequenceableCollection", "Markdown", "Symbol", "Decimal", "LargeInteger", "TestCase":
 			return true
 		}
 		return false
@@ -23,12 +23,12 @@ func TestLegacyCollectionSnapshot(t *testing.T) {
 	for _, name := range []string{"Dictionary", "Set", "OrderedCollection"} {
 		classState(t, &s, name).Super = objectID
 	}
-	// Close the six-ID gap left by removing the new built-ins so old objects and
+	// Close the nine-ID gap left by removing the new built-ins so old objects and
 	// classes occupy the same IDs as the provisional new kernel classes.
 
 	rebase := func(id ID) ID {
 		if id >= firstProjectID {
-			return id - 6
+			return id - 9
 		}
 		return id
 	}

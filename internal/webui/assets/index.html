@@ -1,7 +1,12 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Smalltalk AI</title><link rel="stylesheet" href="/assets/app.css"></head>
-<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details id="settings-menu"><summary>Settings</summary><div><button data-view="demo">Demo</button><button data-view="data">Data Sources</button></div></details><span></span><span id="active-run" role="status" hidden></span><button id="header-cancel" hidden>Cancel run</button><button id="reset">Reset layout</button></header>
+<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details id="settings-menu"><summary>Settings</summary><div><button data-view="demo">Demo</button></div></details><span></span><span id="active-run" role="status" hidden></span><button id="header-cancel" hidden>Cancel run</button><button id="reset">Reset layout</button></header>
 <div id="message" role="alert">Connecting…</div><div id="workspace"></div>
+<dialog id="interaction-dialog" aria-labelledby="interaction-title">
+<div class="interaction-titlebar"><h2 id="interaction-title"></h2><button type="button" aria-label="Close interface" autofocus>×</button></div>
+<div class="interaction-grid"></div>
+<p role="alert"></p>
+</dialog>
 <dialog class="app-dialog" id="project-manager-dialog" aria-labelledby="project-manager-title">
 <form method="dialog">
 <h2 id="project-manager-title">Project Manager</h2>
@@ -14,7 +19,7 @@
 <label>Project filename <input name="filename" placeholder="project.db"></label>
 <p data-error role="alert" hidden></p>
 <div class="project-manager-actions">
-<button value="create">Create</button><button value="cancel" autofocus>Cancel</button>
+<button value="create">Create</button><button value="copy-project">Create from Selected</button><button value="cancel" autofocus>Cancel</button>
 </div>
 </form>
 </dialog>

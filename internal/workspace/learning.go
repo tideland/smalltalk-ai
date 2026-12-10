@@ -19,7 +19,7 @@ const learnedRootPrefix = "__context-learned/"
 
 // BriefLearning describes learning controls and evidence for a Brief revision.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-14@1/AC-03.
 type BriefLearning struct {
 	Enabled, Active bool
 	State, Origin   string
@@ -89,13 +89,14 @@ func briefLearns(p *project.Project, name string) bool {
 
 // SetBriefLearn stages the selected Brief's persistent learning setting.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-14@1/AC-03.
 func (s *Service) SetBriefLearn(name string, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return err
 	}
+	name = activeBriefID(s.project, name)
 	if _, err := newBriefEdits(s.project).resolve(object.PromptBrief{Name: name}); err != nil {
 		return err
 	}
@@ -111,13 +112,14 @@ func (s *Service) SetBriefLearn(name string, enabled bool) error {
 
 // BriefLearning returns copied status and the producing run for an exact Brief revision.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-14@1/AC-03.
 func (s *Service) BriefLearning(ref agent.Reference) (BriefLearning, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return BriefLearning{}, err
 	}
+	ref.Identifier = activeBriefID(s.project, ref.Identifier)
 	result := BriefLearning{Enabled: briefLearns(s.project, ref.Identifier)}
 	if s.learningName == ref.Identifier {
 		result.State = s.learningState
@@ -131,11 +133,11 @@ func (s *Service) BriefLearning(ref agent.Reference) (BriefLearning, error) {
 
 // CancelBriefLearning stops background work without changing the saved Learn switch.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-14@1/AC-03.
 func (s *Service) CancelBriefLearning(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.learningName == name && s.learningCancel != nil {
+	if s.project != nil && s.learningName == activeBriefID(s.project, name) && s.learningCancel != nil {
 		s.learningCancel()
 	}
 }
@@ -261,14 +263,14 @@ type learnedRevision struct {
 
 // applyLearned stages a proposal only if the original revision still permits learning.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-14@1/AC-03.
 func (s *Service) applyLearned(proposal *learnedRevision) {
 	if proposal == nil {
 		return
 	}
 	input := proposal.input
 	edits := newBriefEdits(s.project)
-	if !briefLearns(s.project, input.ref.Name) || edits.latest[input.ref.Name] != input.ref.Version {
+	if briefTitle(s.project, activeBriefTitles(s.project), input.ref.Name) == "" || !briefLearns(s.project, input.ref.Name) || edits.latest[input.ref.Name] != input.ref.Version {
 		s.learningState = "Learning skipped because the Brief changed."
 		return
 	}

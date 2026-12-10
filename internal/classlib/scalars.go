@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -14,56 +13,105 @@ import (
 // maxExpandedStringBytes bounds allocation from text operations that amplify their input.
 const maxExpandedStringBytes = 1 << 20
 
-// installIntegerProtocol registers checked arithmetic, ordering and conversion.
-//
-// Implements: J-10@3/AC-11.
+// installIntegerProtocol registers exact arithmetic and conversion for both integer representations.
 func installIntegerProtocol(r *object.Runtime) {
-	for selector, operation := range map[string]func(*big.Int, *big.Int, *big.Int) *big.Int{
-		"+": (*big.Int).Add, "-": (*big.Int).Sub, "*": (*big.Int).Mul,
-	} {
+	for _, selector := range []string{"+", "-", "*", "//", `\\`} {
 		r.InstallLibraryMethod("Integer", selector, 1, func(a *object.Activation) (*object.Object, error) {
 			argument, _ := a.Argument(0)
-			right, ok := argument.Integer()
+			left, smallLeft := a.Self().Integer()
+			right, smallRight := argument.Integer()
+			if smallLeft && smallRight {
+				if result, ok := smallIntegerOperation(selector, left, right); ok {
+					return r.Integer(result), nil
+				}
+			}
+			x, _ := a.Self().ExactInteger()
+			y, ok := argument.ExactInteger()
 			if !ok {
+				if argument.Class().Name() == "Decimal" && (selector == "+" || selector == "-" || selector == "*") {
+					decimal, err := r.DecimalFromInteger(a.Self())
+					if err != nil {
+						return nil, err
+					}
+					return r.SendContext(a.Context(), decimal, selector, argument)
+				}
 				return nil, fmt.Errorf("%w: %s requires an Integer", object.ErrType, selector)
 			}
-			left, _ := a.Self().Integer()
-			result := operation(new(big.Int), big.NewInt(left), big.NewInt(right))
-			if !result.IsInt64() {
-				return nil, fmt.Errorf("Integer overflow in %s", selector)
+			result := new(big.Int)
+			switch selector {
+			case "+":
+				result.Add(x, y)
+			case "-":
+				result.Sub(x, y)
+			case "*":
+				result.Mul(x, y)
+			default:
+				if y.Sign() == 0 {
+					return nil, fmt.Errorf("Integer division by zero")
+				}
+				remainder := new(big.Int)
+				result.QuoRem(x, y, remainder)
+				if remainder.Sign() != 0 && remainder.Sign() != y.Sign() {
+					result.Sub(result, big.NewInt(1))
+					remainder.Add(remainder, y)
+				}
+				if selector != "//" {
+					result = remainder
+				}
 			}
-			return r.Integer(result.Int64()), nil
+			return r.ExactInteger(result)
 		})
 	}
-	for _, selector := range []string{"//", `\\`} {
-		r.InstallLibraryMethod("Integer", selector, 1, func(a *object.Activation) (*object.Object, error) {
-			left, _ := a.Self().Integer()
-			argument, _ := a.Argument(0)
-			right, ok := argument.Integer()
-			if !ok {
-				return nil, fmt.Errorf("%w: %s requires an Integer", object.ErrType, selector)
+	for _, selector := range []string{"asString", "abs", "negated", "isZero", "isPositive", "isNegative"} {
+		r.InstallLibraryMethod("Integer", selector, 0, func(a *object.Activation) (*object.Object, error) {
+			value, _ := a.Self().ExactInteger()
+			switch selector {
+			case "asString":
+				return r.String(value.Text(10)), nil
+			case "abs":
+				return r.ExactInteger(value.Abs(value))
+			case "negated":
+				return r.ExactInteger(value.Neg(value))
+			case "isZero":
+				return r.Boolean(value.Sign() == 0), nil
+			case "isPositive":
+				return r.Boolean(value.Sign() > 0), nil
+			default:
+				return r.Boolean(value.Sign() < 0), nil
 			}
-			if right == 0 {
-				return nil, fmt.Errorf("Integer division by zero")
-			}
-			if left == math.MinInt64 && right == -1 && selector == "//" {
-				return nil, fmt.Errorf("Integer overflow in //")
-			}
-			quotient, remainder := left/right, left%right
-			if remainder != 0 && (remainder < 0) != (right < 0) {
-				quotient--
-				remainder += right
-			}
-			if selector == "//" {
-				return r.Integer(quotient), nil
-			}
-			return r.Integer(remainder), nil
 		})
 	}
-	r.InstallLibraryMethod("Integer", "asString", 0, func(a *object.Activation) (*object.Object, error) {
-		value, _ := a.Self().Integer()
-		return r.String(strconv.FormatInt(value, 10)), nil
-	})
+}
+
+// smallIntegerOperation computes a result without allocating when it fits in int64.
+func smallIntegerOperation(selector string, x, y int64) (int64, bool) {
+	switch selector {
+	case "+":
+		result := x + y
+		return result, (x^result)&(y^result) >= 0
+	case "-":
+		result := x - y
+		return result, (x^y)&(x^result) >= 0
+	case "*":
+		result := x * y
+		if x == 0 || y == 0 {
+			return 0, true
+		}
+		return result, !(x == -1 && y == math.MinInt64) && result/x == y
+	default:
+		if y == 0 || x == math.MinInt64 && y == -1 {
+			return 0, false
+		}
+		q, rem := x/y, x%y
+		if rem != 0 && (rem < 0) != (y < 0) {
+			q--
+			rem += y
+		}
+		if selector == "//" {
+			return q, true
+		}
+		return rem, true
+	}
 }
 
 // installScalarOrdering registers the standard ordering messages on a scalar class.
@@ -99,11 +147,7 @@ func installStringProtocol(r *object.Runtime) {
 		})
 	}
 	r.InstallLibraryMethod("String", "asInteger", 0, func(a *object.Activation) (*object.Object, error) {
-		value, err := strconv.ParseInt(stringValue(a.Self()), 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("String asInteger requires a signed decimal Integer in the 64-bit range")
-		}
-		return r.Integer(value), nil
+		return r.ParseInteger(stringValue(a.Self()))
 	})
 	r.InstallLibraryMethod("String", "size", 0, func(a *object.Activation) (*object.Object, error) {
 		return r.Integer(int64(utf8.RuneCountInString(stringValue(a.Self())))), nil

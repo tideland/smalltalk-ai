@@ -224,3 +224,10 @@ staged changes. Failure or cancellation restores the pre-run project state.
 Filesystem operations stay inside the configured project data directory.
 A run can propose a single file or directory mutation for separate owner
 approval after verification.
+
+[J-14](plan/J-14.md) defines a fixed daemon data directory for project and
+Brief exchange files, active Brief titles backed by immutable histories,
+and independent copies of saved projects. Smalltalk programs can return a
+transient modal grid interface with callbacks that run through project
+ownership and verification. The job includes a Traffic Signal game to
+exercise both launch paths.

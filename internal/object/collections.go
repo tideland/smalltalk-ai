@@ -1,6 +1,9 @@
 package object
 
-import "fmt"
+import (
+	"fmt"
+	"math/big"
+)
 
 // valueKey is the fixed kernel equality key for an object.
 // Primitive values compare by class and value; all other objects compare by ID.
@@ -22,6 +25,21 @@ func key(o *Object) valueKey {
 	switch value := o.payload.(type) {
 	case int64:
 		k.integer = value
+	case *big.Int:
+		k.text = value.Text(10)
+	case decimal:
+		canonical := value.normalized()
+		if canonical.scale == 0 {
+			if canonical.coefficient.IsInt64() {
+				k.class = o.runtime.classes["Integer"]
+				k.integer = canonical.coefficient.Int64()
+			} else {
+				k.class = o.runtime.classes["LargeInteger"]
+				k.text = canonical.coefficient.Text(10)
+			}
+		} else {
+			k.text = canonical.text()
+		}
 	case string:
 		k.text = value
 	case bool:
