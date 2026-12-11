@@ -10,8 +10,9 @@ import (
 
 // PromptBriefAccess provides the run's isolated view of project Briefs.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07, J-15@1/AC-05.
 type PromptBriefAccess struct {
+	MCP          MCPResolver
 	Project      ProjectSource
 	Resolve      BriefResolver
 	Stage        func(object.PromptBrief, string) error

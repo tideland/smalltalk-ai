@@ -19,7 +19,8 @@ evidence. Original input versions remain in their established directories.
 | [J-11](J-11.md) | Use project contexts and structured documents in model workflows | Implemented; Go and asset checks passed; browser verification pending |
 | [J-12](J-12.md) | UTF-8, streaming, and Workbench UI | Closed and committed at `2008357`; verification limits recorded |
 | [J-13](J-13.md) | Extend Smalltalk applications and workbench feedback | Committed at `caf8634`; Go race and asset checks passed; browser verification incomplete |
-| [J-14](J-14.md) | Share Briefs, copy projects, and build interactive tools | Implemented and uncommitted; Go race and frontend asset checks passed; browser verification blocked |
+| [J-14](J-14.md) | Share Briefs, copy projects, and build interactive tools | Committed at `5dbc9ff`; Go race and frontend asset checks passed; browser verification blocked |
+| [J-15](J-15.md) | Add Workbench modes and external capabilities | Implemented and uncommitted; in-process MCP checks passed; browser verification blocked |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 
 The six titles are recovered from the original roadmap summary retained in the

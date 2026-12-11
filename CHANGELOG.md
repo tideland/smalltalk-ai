@@ -4,9 +4,13 @@
 
 ### Added
 
+- Manage project MCP connections, inspect tools, and call them from Smalltalk.
+  Stage the Daily Plan example with the bundled reference server. The demo
+  supplies a local Planning connection when the project has none.
+
 - Run staged Smalltalk `TestCase` methods individually, by class, or as a
   project suite. See technical test results in Evaluations, and try the
-  bundled numeric suite from the Demo menu.
+  bundled numeric suite from the Demos menu.
 - Promote out-of-range integers to `LargeInteger` and support exact Decimal
   arithmetic, seven rounding modes, and persistence for both numeric types.
 - Refer to project roots directly by name in Smalltalk source. Find
@@ -23,6 +27,11 @@
 
 ### Changed
 
+- Build, install, and launch the IDE as `stai`.
+- Switch the left Workbench tabs between Classes, AI, and Run. The top bar shows
+  the active project and keeps Project Manager available in every mode.
+- Stage examples directly from the Demos dropdown.
+
 - Start the IDE with `--data-dir`, which contains `projects/` and `briefs/`.
   Remove Data Sources from Settings.
 - Show project classes by name and inheritance in Project View. Generate
@@ -32,6 +41,8 @@
   Workbench, AI, internal UI, unit testing, and bundled demos.
 
 ### Fixed
+
+- Match internal Smalltalk dialogs to the Workbench’s Nord styling.
 
 - Improve the modal close button's contrast and use white labels by default
   on interactive buttons.

@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Smalltalk AI</title><link rel="stylesheet" href="/assets/app.css"></head>
-<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details id="settings-menu"><summary>Settings</summary><div><button data-view="demo">Demo</button></div></details><span></span><span id="active-run" role="status" hidden></span><button id="header-cancel" hidden>Cancel run</button><button id="reset">Reset layout</button></header>
+<body><header><strong>Smalltalk AI</strong><button id="project-manager">Project Manager</button><details class="header-menu" id="workbench-mode"><summary>Mode</summary><div><button data-mode="Classes" aria-pressed="true">Classes</button><button data-mode="AI" aria-pressed="false">AI</button><button data-mode="Run" aria-pressed="false">Run</button></div></details><details class="header-menu" id="demos-menu"><summary>Demos</summary><div><button id="example">Stage ReviewNotes example</button><button id="model-example">Stage OpenAI ReviewNotes example</button><button id="markdown-example">Stage Markdown review example</button><button id="numeric-tests">Stage numeric tests</button><button id="daily-plan">Stage Daily Plan example</button><button id="ui-game">Stage Traffic Signal game</button></div></details><span id="active-project"></span><span id="active-run" role="status" hidden></span><button id="header-cancel" hidden>Cancel run</button><button id="reset">Reset layout</button></header>
 <div id="message" role="alert">Connecting…</div><div id="workspace"></div>
-<dialog id="interaction-dialog" aria-labelledby="interaction-title">
+<dialog class="app-dialog" id="interaction-dialog" aria-labelledby="interaction-title">
 <div class="interaction-titlebar"><h2 id="interaction-title"></h2><button type="button" aria-label="Close interface" autofocus>×</button></div>
 <div class="interaction-grid"></div>
 <p role="alert"></p>

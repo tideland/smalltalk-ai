@@ -13,7 +13,7 @@ import (
 
 // layout validates the application's bucket layout and schema before reading or writing state.
 //
-// Implements: J-03@1/AC-08.
+// Implements: J-03@1/AC-08, J-15@1/AC-03.
 func layout(tx *bolt.Tx) (*bolt.Bucket, *bolt.Bucket, error) {
 	meta, revisions := tx.Bucket([]byte("project")), tx.Bucket([]byte("revisions"))
 	if meta == nil || revisions == nil {
@@ -42,13 +42,14 @@ func layout(tx *bolt.Tx) (*bolt.Bucket, *bolt.Bucket, error) {
 	err = meta.ForEach(func(key, value []byte) error {
 		switch string(key) {
 		case "format", "schema", "scope", "generation", "snapshot":
+			count++
+		case "mcp-connections":
 		default:
 			return fmt.Errorf("%w: unknown metadata field %q", ErrData, key)
 		}
 		if value == nil {
 			return fmt.Errorf("%w: metadata field %q is a bucket", ErrData, key)
 		}
-		count++
 		return nil
 	})
 	if err != nil {

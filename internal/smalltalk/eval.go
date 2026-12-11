@@ -117,12 +117,13 @@ type budgetKey struct{}
 
 // executionBudget shares step, depth, bounded trace, and model allowance across source calls.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-15@1/AC-05.
 type executionBudget struct {
 	uiEvent      bool
 	paths        map[*object.Object]string
 	streams      map[*object.Object]*fileStream
 	files        TextFiles
+	mcp          map[*object.Object]MCPCall
 	briefs       []BriefInput
 	document     *object.Object
 	complete     TextCompletion
@@ -241,7 +242,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -319,6 +320,8 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok {
 			if _, shadowed := f.rt.Class(name); !shadowed {
 				switch {
+				case name == "MCP" && e.text == "connectionNamed:":
+					return f.mcpConnection(e.args[1], depth)
 				case (name == "Briefs" || name == "Contexts") && (e.text == "add:contents:" || e.text == "update:content:"):
 					return f.editBrief(e, depth)
 				case name == "Prompt" && e.text == "documentJSON":
@@ -430,6 +433,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+		if call, ok := f.budget.mcp[recv]; ok && e.text == "callTool:arguments:" {
+			return f.callMCP(call, args)
 		}
 		if path, ok := f.budget.paths[recv]; ok {
 			return f.pathMessage(path, e.text, args)

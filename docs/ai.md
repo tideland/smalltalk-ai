@@ -106,3 +106,38 @@ is limited to whole numbers in the signed 64-bit range.
 
 See the [Smalltalk source reference](../internal/smalltalk/README.md#json-documents)
 for JSON paths, iteration, and conversion methods.
+
+
+## MCP connections
+
+Open a project, choose **AI** mode, and open **MCP**. Add a named connection
+with a Streamable HTTP endpoint. Remote endpoints use HTTPS. HTTP is available
+for loopback endpoints such as the [Daily Plan fixture](demos.md#daily-plan).
+Test the connection and inspect its advertised tools before using it in source.
+
+For an unauthenticated server, leave the bearer token field empty. For a server
+that accepts an externally provisioned bearer token, supply its environment
+variable name. If the name is `PLANNING_TOKEN`, set `PLANNING_TOKEN` to the
+token in the environment that launches `stai`, and set
+`PLANNING_TOKEN_ENDPOINT` to the exact endpoint URL. The endpoint binding
+keeps a copied or edited project definition from redirecting the credential.
+Saving or copying a project preserves the endpoint and variable name.
+The daemon reads the token only from its environment.
+
+An explicit Smalltalk call sends the named capability the supplied Dictionary
+and returns a JSONDocument representing the tool result. Use String keys for
+arguments and inspect the server's input schema for the required fields.
+
+```smalltalk
+| connection arguments reply |
+connection := MCP connectionNamed: 'Planning'.
+arguments := Dictionary new.
+arguments at: 'date' put: '2026-12-11'.
+reply := connection callTool: 'calendar_list' arguments: arguments.
+reply at: 'structuredContent/items'
+```
+
+Connection handles are transient. Tool calls use staged connection definitions
+and the current source run's cancellation. Tool discovery reads the server's
+advertised descriptions and schemas. Run only the tools your Smalltalk program
+explicitly selects.

@@ -231,3 +231,12 @@ and independent copies of saved projects. Smalltalk programs can return a
 transient modal grid interface with callbacks that run through project
 ownership and verification. The job includes a Traffic Signal game to
 exercise both launch paths.
+
+
+[J-15](plan/J-15.md) names the executable `stai` and uses three Workbench
+modes to control the left tab group without recreating the editors.
+MCP connection definitions are staged in project memory and committed with
+the bbolt snapshot transaction. The workspace passes a detached view of those
+definitions to the source runner. Explicit Smalltalk sends invoke a
+Streamable HTTP client. Bearer credentials come from the daemon environment
+and are bound there to an endpoint. Daily Plan uses a separate fixture server.

@@ -697,7 +697,7 @@ func (s *Service) StartSourceWithBriefs(agentRef, queryRef agent.Reference, sele
 
 // startSource submits a staged workspace expression or entry method under the service lock.
 //
-// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07.
+// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05.
 func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
@@ -788,8 +788,10 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 			}
 		}
 		var learning *learningInput
+		resolveMCP, closeMCP := sourceMCP(inv.Project)
+		defer closeMCP(runCtx)
 		access := smalltalk.PromptBriefAccess{
-			Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
+			MCP: resolveMCP, Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
 			OnReply: func(model object.ModelHandle, refs []object.PromptBrief, prompt, reply string) {
 				if learning == nil {
 					learning = learningCandidate(edits, model, refs, prompt, reply)

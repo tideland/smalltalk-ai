@@ -1,10 +1,10 @@
 # Getting started
 
 Start the installed IDE binary. This example assumes it is available as
-`ide` on your PATH.
+`stai` on your PATH.
 
 ```sh
-ide --web --data-dir ./smalltalk-data
+stai --web --data-dir ./smalltalk-data
 ```
 
 Open the full **Workspace** URL printed in the terminal. The IDE creates
@@ -33,7 +33,7 @@ Open the full **Workspace** URL printed in the terminal. The IDE creates
        ^ greeting
    ```
 
-5. Click **Stage class changes**. In **Run Status**, select **HelloWorld run**
+5. Click **Stage class changes**. Switch to **Run** mode, select **HelloWorld run**
    and click **Run**. Open the **Transcript** tab to see `Hello, world!`.
 6. Click **Finish run**, then **Project Manager → Save** to keep the project.
 

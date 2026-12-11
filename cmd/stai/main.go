@@ -14,9 +14,9 @@ import (
 
 const version = "dev"
 
-// main runs the ide command and exits with its status code.
+// main runs the stai command and exits with its status code.
 //
-// Implements: J-01@1/AC-02.
+// Implements: J-01@1/AC-02, J-15@1/AC-01.
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -25,9 +25,9 @@ func main() {
 // the process exit code: 0 for success or help, 1 for server failure, and 2 for
 // invalid arguments.
 //
-// Implements: J-01@1/AC-02, J-05@1/AC-01, J-10@9/AC-26, J-14@1/AC-01.
+// Implements: J-01@1/AC-02, J-05@1/AC-01, J-10@9/AC-26, J-14@1/AC-01, J-15@1/AC-01.
 func run(args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("ide", flag.ContinueOnError)
+	flags := flag.NewFlagSet("stai", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	web := flags.Bool("web", false, "serve the local Web UI")
 	directory := flags.String("data-dir", ".", "daemon data directory containing projects/ and briefs/")
@@ -45,7 +45,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *showVersion {
-		fmt.Fprintf(stdout, "ide %s\n", version)
+		fmt.Fprintf(stdout, "stai %s\n", version)
 		return 0
 	}
 	if *web {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tideland/smalltalk-ai/internal/classlib"
+	"github.com/tideland/smalltalk-ai/internal/mcp"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	bolt "go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
@@ -64,15 +65,16 @@ type revisionKey struct {
 // Close releases storage; Save is the only operation committing in-memory edits.
 // All project and runtime operations require serialized use by one owner.
 //
-// Implements: J-03@1.
+// Implements: J-03@1, J-15@1/AC-03.
 type Project struct {
-	db         *bolt.DB
-	runtime    *object.Runtime
-	roots      map[string]*object.Object
-	revisions  map[revisionKey]Revision
-	bindings   object.Bindings
-	builder    BindingBuilder
-	generation uint64
+	db             *bolt.DB
+	runtime        *object.Runtime
+	roots          map[string]*object.Object
+	revisions      map[revisionKey]Revision
+	bindings       object.Bindings
+	builder        BindingBuilder
+	generation     uint64
+	mcpConnections []mcp.Definition
 }
 
 // Create exclusively creates a project at an explicit path and commits an empty runtime.
@@ -227,7 +229,7 @@ func OpenWithBindingBuilder(path string, bindings object.Bindings, builder Bindi
 
 // load reads one consistent transaction and validates metadata, graph state, and revisions.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-08, J-11@5/AC-17.
+// Implements: J-03@1/AC-01, J-03@1/AC-08, J-11@5/AC-17, J-15@1/AC-03.
 func (p *Project) load() error {
 	return p.db.View(func(tx *bolt.Tx) error {
 		meta, revisions, err := layout(tx)
@@ -271,6 +273,9 @@ func (p *Project) load() error {
 		r, roots, err := classlib.Restore(snapshot, registry)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrData, err)
+		}
+		if err := p.loadMCP(meta); err != nil {
+			return err
 		}
 		p.runtime, p.roots, p.generation = r, roots, generation
 		return nil
@@ -393,7 +398,7 @@ func (p *Project) Revisions() []Revision {
 // Save atomically commits the graph, roots, high-water mark, and all revisions.
 // Failures roll back database writes; unsaved in-memory edits remain available.
 //
-// Implements: J-03@1/AC-05, J-03@1/AC-07, J-11@5/AC-17.
+// Implements: J-03@1/AC-05, J-03@1/AC-07, J-11@5/AC-17, J-15@1/AC-03.
 func (p *Project) Save() error {
 	if p.db == nil {
 		return ErrClosed
@@ -429,6 +434,9 @@ func (p *Project) Save() error {
 			return fmt.Errorf("%w: project metadata differs from its owner", ErrConflict)
 		}
 		if err := writeState(meta, p.ID(), generation+1, data); err != nil {
+			return err
+		}
+		if err := p.saveMCP(meta); err != nil {
 			return err
 		}
 		for _, revision := range p.revisions {

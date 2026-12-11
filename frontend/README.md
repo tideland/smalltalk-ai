@@ -16,7 +16,7 @@ npm test
 
 `npm test` builds a temporary Go executable, starts isolated projects per test,
 and runs real Chromium, Firefox and WebKit interactions. It requires permission
-to listen on loopback and launch browsers. Set IDE_BINARY to an existing binary
+to listen on loopback and launch browsers. Set STAI_BINARY to an existing binary
 to skip its build. Standard Go cache variables may be supplied when necessary.
 No browser pass is implied by `npm run check` or test enumeration.
 

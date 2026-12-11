@@ -4,6 +4,18 @@ The Workbench keeps project editing and execution in the same browser
 window. The left panels select what you work on. The right panels provide
 the editor and the views for checking a run.
 
+## Workbench modes
+
+Use the top-bar **Mode** menu to choose the left-hand tabs. The right-hand
+panels, active project, and editor drafts stay available as you switch.
+The top bar always shows **Project Manager** and the open project name.
+
+| Mode | Tabs |
+| --- | --- |
+| AI | Models, Briefs, MCP |
+| Classes (default) | Project, Classes, Details |
+| Run | Run Status |
+
 ## Project and configuration panels
 
 ### Project
@@ -56,6 +68,15 @@ JSON. On an import name collision, choose **Overwrite**, **Import as…**,
 or **Cancel**. Saved executions keep their original Brief references after
 overwrite or deletion. **Merge Briefs** opens a proposal in the editor for
 you to review and stage. See the [AI guide](ai.md#briefs).
+
+### MCP
+
+In **AI → MCP**, select a connection to view its endpoint and authentication
+reference. Add, edit, or remove connections to stage the changes in the opened
+project. **Test Connection** initializes the selected connection and
+**Inspect Tools** lists its advertised tools and input schemas. Use
+**Project Manager → Save** to persist staged changes. See
+[MCP connections](ai.md#mcp-connections) for authentication and Smalltalk usage.
 
 ### Run Status
 

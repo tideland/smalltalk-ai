@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
+	"github.com/tideland/smalltalk-ai/internal/mcp"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/openai"
 	"github.com/tideland/smalltalk-ai/internal/project"
@@ -212,8 +213,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // command carries one explicit lifecycle or definition operation.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06.
 type command struct {
+	MCP        *mcp.Definition
 	Panel      object.ID
 	Control    object.ID
 	Values     map[object.ID]string
@@ -260,7 +262,7 @@ func (s *Server) path(name string) (string, error) {
 
 // execute routes commands exclusively through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
 	case "technical-tests", "run-technical-tests", "stage-numeric-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "create-ui-game", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
@@ -350,6 +352,16 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "cancel-brief-learning":
 		s.Service.CancelBriefLearning(c.Name)
 		return nil, nil
+	case "stage-daily-plan":
+		return nil, s.Service.StageDailyPlan(c.ProjectID, c.Name)
+	case "mcp-connections":
+		return s.Service.MCPConnections(c.ProjectID)
+	case "edit-mcp":
+		return nil, s.Service.EditMCP(c.ProjectID, c.Name, c.MCP)
+	case "test-mcp", "inspect-mcp":
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return s.Service.InspectMCP(ctx, c.ProjectID, c.Name, c.Action == "inspect-mcp")
 	case "providers":
 		return s.Service.Providers(), nil
 	case "register-provider":

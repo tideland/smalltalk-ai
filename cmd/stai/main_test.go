@@ -8,7 +8,7 @@ import (
 
 // TestRun verifies command output and exit codes for supported and invalid arguments.
 //
-// Verifies: J-01@1/AC-02.
+// Verifies: J-01@1/AC-02, J-15@1/AC-01.
 func TestRun(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -17,9 +17,9 @@ func TestRun(t *testing.T) {
 		wantStdout string
 		wantStderr string
 	}{
-		{name: "version", args: []string{"--version"}, wantStdout: "ide dev\n"},
-		{name: "usage", wantStderr: "Usage of ide:"},
-		{name: "help", args: []string{"--help"}, wantStderr: "Usage of ide:"},
+		{name: "version", args: []string{"--version"}, wantStdout: "stai dev\n"},
+		{name: "usage", wantStderr: "Usage of stai:"},
+		{name: "help", args: []string{"--help"}, wantStderr: "Usage of stai:"},
 		{name: "unknown flag", args: []string{"--unknown"}, wantCode: 2, wantStderr: "flag provided but not defined"},
 		{name: "unexpected argument", args: []string{"extra"}, wantCode: 2, wantStderr: "unexpected argument: extra"},
 	}

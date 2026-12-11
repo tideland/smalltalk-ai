@@ -8,7 +8,7 @@ test.beforeEach(async({}, testInfo)=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
  const configured = testInfo.tags.includes('@configured-model');
  const env = {...process.env, OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
- child=spawn(process.env.IDE_BINARY || '/tmp/smalltalk-ai-j05-ide',['--web','--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
+ child=spawn(process.env.STAI_BINARY || '/tmp/smalltalk-ai-stai',['--web','--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
  });
@@ -19,13 +19,20 @@ async function menu(page, menuID, name) {
  await page.locator(`#${menuID} summary`).click();
  await page.locator(`#${menuID}`).getByRole('button',{name,exact:true}).click();
 }
-const settings = (page, name) => ['Run Status','Models'].includes(name)
- ? page.getByRole('tab',{name,exact:true}).click()
- : menu(page, 'settings-menu', name);
+const mode = (page, name) => menu(page,'workbench-mode',name);
+async function settings(page, name) {
+ if (name==='Run Status' || name==='Models') {
+  await mode(page,name==='Run Status' ? 'Run' : 'AI');
+  await page.getByRole('tab',{name,exact:true}).click();
+ } else {
+  await page.locator('#demos-menu summary').click();
+ }
+}
 const classBrowser = page => page.getByRole('tab',{name:'Classes',exact:true});
 const projectDialog = page => page.locator('#project-manager-dialog');
 async function project(page, name) {
  if (name==='Project View') {
+  await mode(page,'Classes');
   await page.getByRole('tab',{name:'Project',exact:true}).click();
   return;
  }
@@ -71,6 +78,7 @@ test('Project Manager keeps existing projects visible during creation', async ({
  await filename.press('Enter');
  await expect(projectDialog(page).getByRole('alert')).toContainText('already exists');
  await projectDialog(page).getByRole('button',{name:'Cancel',exact:true}).click();
+ await mode(page,'Classes');
  await classBrowser(page).click();
  for (const name of ['Class Definition','Brief']) {
   await page.locator('#classes').getByRole('button',{name,exact:true}).click();
@@ -128,11 +136,14 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
   const position=selector=>document.querySelector(selector).closest('.panel').getBoundingClientRect();
   const project=position('#tree'), editor=position('#editor');
   return project.left<editor.left && editor.width>project.width
-   && panel('project').group.panels.map(p=>p.id).join(',')==='project,browser,properties,provider,contexts,run-status' && panel('project').group===panel('browser').group
+   && panel('project').group.panels.map(p=>p.id).join(',')==='project,browser,properties,provider,contexts,mcp,run-status' && panel('project').group===panel('browser').group
    && panel('editor').group.panels.findIndex(p=>p.id==='transcript')===panel('editor').group.panels.findIndex(p=>p.id==='workspace')+1
    && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
  for (const name of ['Project','Briefs','Models','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+  if (['Briefs','Models'].includes(name)) await mode(page,'AI');
+  if (name==='Run Status') await mode(page,'Run');
+  if (['Project','Classes','Details'].includes(name)) await mode(page,'Classes');
   const tab=page.getByRole('tab',{name,exact:true});
   await expect(tab).toHaveCount(1);
   await expect(tab.getByRole('button',{name:/close/i})).toHaveCount(0);
@@ -159,7 +170,7 @@ test('layout restoration, reset protection, corrupt fallback and draft recovery'
  const groups=await page.evaluate(()=>workspaceUI.dock.groups.length);
  await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  page.once('dialog',dialog=>dialog.accept());await page.reload();await page.evaluate(()=>workspaceUI.dock.getPanel('editor').api.setActive());await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');expect(await page.evaluate(()=>workspaceUI.dock.groups.length)).toBe(groups);
- await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(13);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
+ await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(14);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  await page.addInitScript(()=>localStorage.setItem('smalltalk-ai.layout.v1','{broken'));
  page.once('dialog',dialog=>dialog.accept());await page.reload();await expect(page.locator('#message')).toContainText('Invalid or incompatible layout');await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
 });
@@ -196,7 +207,7 @@ test('J-12 migrates the two legacy left groups and keeps the right active tab', 
    right:dock.getPanel('editor').group.activePanel.id,
   };
  });
- expect(result).toEqual({version:13,left:6,right:'workspace'});
+ expect(result).toEqual({version:14,left:7,right:'workspace'});
 });
 
 test('ReviewNotes runs, verifies, previews, accepts, saves, reopens and reruns',async({page})=>{
@@ -208,6 +219,7 @@ test('ReviewNotes runs, verifies, previews, accepts, saves, reopens and reruns',
  await page.locator('#release').click();await page.locator('#accept-result').click();await project(page,'Save Project');
  await expect.poll(async()=>{const state=await projectState(page);return Boolean(state.ID)&&!state.Dirty;}).toBe(true);
  await project(page,'Close Project');await openProject(page);
+ await mode(page,'Classes');
  await classBrowser(page).click();
  await page.locator('#classes').getByRole('button',{name:'ReviewNotes',exact:true}).click();
  await expect(page.locator('#editor .cm-content')).toContainText('initialize');
@@ -225,6 +237,7 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
   await dialog.getByRole('button',{name:'Create Class',exact:true}).click();
   await expect(page.locator('#method-path')).toHaveText(name);
  };
+ await mode(page,'Classes');
  await classBrowser(page).click();
  await newClass('Review','Object');
  const tab = name => page.getByRole('tab',{name,exact:true});
@@ -258,6 +271,7 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
  await project(page,'Save Project');
  await project(page,'Close Project');
  await openProject(page);
+ await mode(page,'Classes');
  await classBrowser(page).click();
  await expect(page.locator('#classes .navigation-row:not([data-builtin])')).toHaveText(['Review','DetailedReview']);
  await page.locator('#classes').getByRole('button',{name:'Review',exact:true}).click();
@@ -341,12 +355,14 @@ test('scrolling to either end of a workbench area keeps the page in place', asyn
 test('shows built-in classes and offers eligible superclasses', async ({page}) => {
  await ready(page);
  await create(page);
+ await mode(page,'Classes');
  await classBrowser(page).click();
  const classes = page.locator('#classes');
  await expect(classes.getByRole('button', {name: 'Object', exact: true})).toHaveAttribute('data-builtin', 'true');
  await project(page,'Project View');
  const projectTree = page.locator('#tree');
  await expect(projectTree.getByRole('list',{name:'Class Definitions',exact:true})).toBeVisible();
+ await mode(page,'Classes');
  await classBrowser(page).click();
 
  await expect(classes.getByRole('button', {name: 'Dictionary', exact: true})).toBeHidden();
@@ -383,14 +399,14 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  const tree = page.locator('#tree');
  await expect(title).toHaveText('Project');
  await expect(tree).toBeVisible();
- await expect(page.getByRole('tab', {name:/^(Project|Structure|Settings)$/})).toHaveCount(0);
+ await expect(page.getByRole('tab', {name:/^(Structure|Settings)$/})).toHaveCount(0);
  await expect(page.locator('#example')).toBeHidden();
  await expect(page.locator('#run-state')).toBeHidden();
 
  await create(page);
  await settings(page,'Demo');
- await expect(title).toHaveText('Demo');
- await expect(tree).toBeHidden();
+ await expect(title).toHaveText('Project: project.db');
+ await expect(tree).toBeVisible();
  await page.locator('#example').click();
  await expect(page.locator('#message')).toContainText('ReviewNotes');
  await expect(page.getByRole('tab',{name:'Project',exact:true})).toHaveAttribute('aria-selected','true');
@@ -423,6 +439,7 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(page.locator('#run-guidance')).toContainText('Waiting for the local worker');
  await settings(page,'Demo');
  await expect(page.locator('#example')).toBeDisabled();
+ await page.locator('#demos-menu summary').click();
  await project(page,'Project View');
  await expect(title).toHaveText('Project: project.db');
  await expect(tree.getByText('Executions',{exact:true})).toBeVisible();
@@ -456,6 +473,7 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
  await expect(lists.nth(3)).toHaveAccessibleName('Executions');
  await expect(lists.nth(0).getByRole('button',{name:'ReviewNotes',exact:true})).toBeVisible();
 
+ await mode(page,'Classes');
  await classBrowser(page).click();
  const classes = page.locator('#classes');
  const collection = classes.getByRole('button',{name:'Expand Collection',exact:true});
@@ -493,6 +511,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await settings(page,'Demo');
  await page.locator('#model-example').click();
  await expect(page.locator('#message')).toContainText('OpenAI ReviewNotes');
+ await settings(page,'Demo');
  await page.locator('#example').click();
  await expect(page.locator('#message')).toContainText('Local ReviewNotes');
  await project(page,'Project View');
@@ -663,11 +682,11 @@ test('J-11 Brief revisions remain editable and independently selectable after re
 test('J-13 Settings and run feedback show the active run and failure diagnostic', async ({page}) => {
  await ready(page);
  await create(page);
- const menu = page.locator('#settings-menu');
+ const menu = page.locator('#demos-menu');
  await menu.locator('summary').click();
- await expect(menu.getByRole('button')).toHaveText(['Demo']);
+ await expect(menu.getByRole('button')).toHaveText(['Stage ReviewNotes example','Stage OpenAI ReviewNotes example','Stage Markdown review example','Stage numeric tests','Stage Daily Plan example','Stage Traffic Signal game']);
  await menu.locator('summary').click();
- await page.getByRole('tab',{name:'Run Status',exact:true}).click();
+ await settings(page,'Run Status');
  await page.evaluate(() => {
   workspaceUI.source.close();
   const data = JSON.stringify({state:{...workspaceUI.state,Borrowed:true},run:{
@@ -694,7 +713,7 @@ test('J-14 opens the Traffic Signal game from Workspace and Run Status',async({p
  await ready(page);
  await create(page);
  await settings(page,'Demo');
- await page.getByRole('button',{name:'Create Traffic Signal game'}).click();
+ await page.getByRole('button',{name:'Stage Traffic Signal game'}).click();
  const game = page.getByRole('button',{name:'TrafficSignalGame',exact:true});
  await game.click();
  await page.getByRole('tab',{name:'Workspace',exact:true}).click();
@@ -730,4 +749,37 @@ test('runs staged numeric TestCases from Run Status',async({page})=>{
  await expect(results).toBeVisible();
  await expect(results.getByRole('listitem')).toHaveCount(3);
  await expect(results).toContainText('passed · ExactNumbersTest » testDecimalRounding');
+});
+
+
+test('J-15 modes preserve the active project and editor drafts',async({page})=>{
+ await ready(page);
+ await create(page);
+ await expect(page.locator('body > header > :nth-child(-n+4)')).toHaveText([
+  'Smalltalk AI', 'Project Manager', /Mode/, /Demos/
+ ]);
+ const picker = page.locator('#workbench-mode');
+ await picker.locator('summary').click();
+ await expect(picker.getByRole('button')).toHaveText(['Classes','AI','Run']);
+ await expect(picker.getByRole('button',{name:'Classes',pressed:true})).toBeVisible();
+ await picker.locator('summary').click();
+ const left = page.locator('.dv-tabs-container').filter({has:page.locator('.workspace-tab[data-mode]')}).getByRole('tab');
+ await expect(left).toHaveText(['Project','Classes','Details']);
+ await expect(page.locator('#active-project')).toHaveText('project.db');
+ await type(page,'mode draft');
+ await mode(page,'AI');
+ await expect(left).toHaveText(['Models','Briefs','MCP']);
+ await page.getByRole('tab',{name:'MCP',exact:true}).click();
+ await page.getByRole('button',{name:'Add Connection'}).click();
+ const dialog = page.locator('#workbench-dialog');
+ await dialog.getByLabel('Connection name').fill('Planning');
+ await dialog.getByLabel('Streamable HTTP endpoint').fill('http://127.0.0.1:8091/mcp');
+ await dialog.getByRole('button',{name:'Stage Connection'}).click();
+ await expect(page.locator('#mcp-details')).toContainText('http://127.0.0.1:8091/mcp');
+ await mode(page,'Run');
+ await expect(left).toHaveText(['Run Status']);
+ await expect(page.getByRole('button',{name:'Project Manager'})).toBeVisible();
+ await mode(page,'Classes');
+ await expect(page.locator('#active-project')).toHaveText('project.db');
+ await expect(page.locator('#editor .cm-content')).toHaveText('mode draft');
 });

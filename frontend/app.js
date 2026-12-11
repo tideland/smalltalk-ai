@@ -743,7 +743,8 @@ function renderEvaluation() {
  const output = activityContent.querySelector('#run');
  const title = saved ? `Saved execution · ${inspectedExecution.Label || saved}` : 'Current execution';
  const text = details ? JSON.stringify(details,null,2) : 'No source execution yet.';
- if (heading.textContent !== title) heading.textContent = title;
+ if (heading.textContent !== title) document.querySelector('#active-project').textContent = filename ?? '';
+ heading.textContent = title;
  if (output.textContent !== text) output.textContent = text;
  const links = activityContent.querySelector('#historical-briefs');
  const refs = saved ? [...(details.Briefs ?? []),...(details.Completions ?? []).flatMap(item=>item.Briefs ?? [])] : [];
@@ -928,7 +929,9 @@ async function refresh() {
 
 }
 function renderState(next, recover = true) {
- if (state.ID !== next.ID) {
+ const projectChanged = state.ID !== next.ID;
+ const accessChanged = state.Borrowed !== next.Borrowed;
+ if (projectChanged) {
   branchExpansion.clear();
   classes = [];
   technicalTests = [];
@@ -938,7 +941,7 @@ function renderState(next, recover = true) {
   briefDraft = cancellingRun = pendingFileWrite = undefined;
   showBriefEditor(false);
   briefEditor?.setState(makeState('',false,()=>{}));
-  if (projectView === "brief") selectProjectView("tree");
+  clearMCP();
   renderTranscript("");
   latestRun = latestOutcome = inspectedExecution = inspectedAgent = selectedBuiltin = undefined;
   modelOutputText = "";
@@ -947,6 +950,10 @@ function renderState(next, recover = true) {
   renderInspector();
  }
  state = next;
+ if (projectView === 'mcp' && (projectChanged || accessChanged)) {
+  renderMCP();
+  if (next.ID && !next.Borrowed) void refreshMCP().catch(error=>report(error.message,true));
+ }
  renderProjectTitle();
  renderNavigation();
  renderRunStatus();
@@ -1034,7 +1041,7 @@ async function closeProject(destination, beforeClose) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', demo:'Demo', run:'Run Status', model:'Models', context:'Briefs'};
+const projectViewTitles = {tree:'Project', run:'Run Status', model:'Models', brief:'Briefs', mcp:'MCP'};
 let projectView = 'tree';
 
 function renderProjectTitle() {
@@ -1181,8 +1188,8 @@ function renderRunStatus() {
  picker.disabled = !available || !options.length;
  projectContent.querySelector('#run-source').disabled = picker.disabled;
  projectContent.querySelector('#no-entry-point').hidden = options.length>0;
- for (const id of ['example','model-example','markdown-example','ui-game','numeric-tests']) {
-  projectContent.querySelector('#'+id).disabled = !available;
+ for (const button of document.querySelectorAll('#demos-menu button')) {
+  button.disabled = !available;
  }
  projectContent.querySelector('#cancel').disabled = !active || stopping;
  projectContent.querySelector('#release').disabled = !state.Borrowed || active;
@@ -1224,13 +1231,6 @@ function projectPanel() {
   <p id="brief-origin"></p>
   <button id="restore-brief" hidden>Restore this revision</button>
  </section>
- <section class="project-settings" data-project-view="demo" hidden>
-  <button id="example">Create ReviewNotes example</button>
-  <button id="model-example">Create OpenAI ReviewNotes example</button>
-  <button id="markdown-example">Create Markdown review example</button>
-  <button id="numeric-tests">Stage numeric tests</button>
-  <button id="ui-game">Create Traffic Signal game</button>
- </section>
  <section class="project-settings" data-project-view="model" hidden>
   <label>Providers <select id="model-providers" size="4"></select></label>
   <label>Models <select id="provider-models" size="4"></select></label>
@@ -1241,6 +1241,17 @@ function projectPanel() {
    <button>Register or update connection</button>
   </form>
   <p id="model-configuration" role="status"></p>
+ </section>
+ <section class="project-settings" data-project-view="mcp" hidden>
+  <label>Connections <select id="mcp-connections" size="5"></select></label>
+  <pre id="mcp-details"></pre>
+  <button id="mcp-add">Add Connection</button>
+  <button id="mcp-edit">Edit Connection</button>
+  <button id="mcp-remove">Remove Connection</button>
+  <button id="mcp-test">Test Connection</button>
+  <button id="mcp-inspect">Inspect Tools</button>
+  <p id="mcp-status" role="status"></p>
+  <pre id="mcp-tools" aria-label="MCP tools"></pre>
  </section>
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
@@ -1287,6 +1298,12 @@ function projectPanel() {
    button.disabled = !providerConnections.find(item=>item.ID===projectContent.querySelector('#model-providers').value)?.Configured;
   }
  };
+ on('mcp-add',()=>editMCP(false));
+ on('mcp-edit',()=>editMCP(true));
+ on('mcp-remove',removeMCP);
+ on('mcp-test',()=>inspectMCP(false));
+ on('mcp-inspect',()=>inspectMCP(true));
+ projectContent.querySelector('#mcp-connections').onchange = ()=>renderMCP();
  on('apply-file-write',async()=>{
   const write = pendingFileWrite;
   if (!write) throw Error('There is no verified file write to apply.');
@@ -1311,25 +1328,7 @@ function projectPanel() {
  on('brief-export',exportBrief);
  on('brief-delete',deleteBrief);
  on('brief-merge',mergeBrief);
- on('ui-game',async()=>{
-  await api('create-ui-game');
-  await refresh();
-  selectProjectView('tree');
-  report('Staged TrafficSignalGame. Open it in Project View or select it in Run Status.');
- });
  on('release',async()=>{await api('release');report('Project access restored. You can accept the verified result or run another query.');});
- for (const [id,command] of [['example','create-example'],['model-example','create-model-example']]) {
-  on(id,async()=>{
-   if (!await protect('Create example?')) return;
-   const value = await api(command);
-   setBuffer(value.query);
-   documentProject = state.ID;
-   selectProjectView('tree');
-   report(id === 'model-example'
-    ? 'OpenAI ReviewNotes summary, risk review, follow-up queries, and shared agent were staged. Save explicitly for durability.'
-    : 'Local ReviewNotes and its agent were staged. Save explicitly for durability.');
-  });
- }
  projectContent.querySelector('#brief-history').onchange = event=>action(async()=>{
   const history = event.target;
   await openBrief({Identifier:briefDraft.Identifier,Version:Number(history.value)});
@@ -1362,21 +1361,8 @@ function projectPanel() {
   if (ref) await openBrief(ref);
   renderBriefOptions();
  });
- on('markdown-example',async()=>{
-  if (!await protect('Create Markdown example?')) return;
-  const value = await api('create-markdown-example');
-  setBuffer(value.query);
-  documentProject = state.ID;
-  selectProjectView('tree');
-  report('Staged Markdown entry points and Briefs.');
- });
  on('run-source',runEntry);
  on('run-technical-tests',runTechnicalTests);
- on('numeric-tests',async()=>{
-  await api('stage-numeric-tests');
-  selectProjectView('run');
-  report('Staged ExactNumbersTest. Run it from Run Status.');
- });
  on('accept-result',async()=>{
   if (!latestRun) throw Error('There is no run to accept.');
   await api('accept-execution',{RunID:latestRun.ID});
@@ -1785,15 +1771,83 @@ function debuggerPanel() {
  const content = element('<p>Stepping and breakpoints are unavailable. See Evaluations for the execution trace.</p>');
  return {element:content,init(){},dispose(){}};
 }
+let mcpConnections = [];
+let mcpReload = 0;
+const mcpField = id=>projectContent.querySelector('#mcp-'+id);
+function clearMCP() {
+ mcpReload++;
+ mcpConnections = [];
+ mcpField('connections').replaceChildren();
+ renderMCP();
+}
+function renderMCP() {
+ const selected = mcpConnections.find(item=>item.Name===mcpField('connections').value);
+ mcpField('details').textContent = selected
+  ? selected.Endpoint + (selected.TokenEnv ? '\nBearer token: '+selected.TokenEnv : '\nAuthentication: None')
+  : '';
+ mcpField('status').textContent = '';
+ mcpField('tools').textContent = '';
+ mcpField('add').disabled = !state.ID || state.Borrowed;
+ for (const id of ['edit','remove','test','inspect']) mcpField(id).disabled = !selected || state.Borrowed;
+}
+async function refreshMCP(preferred = mcpField('connections').value) {
+ const revision = ++mcpReload;
+ const projectID = state.ID;
+ if (!projectID || state.Borrowed) { clearMCP(); return; }
+ const connections = await api('mcp-connections');
+ if (revision !== mcpReload || projectID !== state.ID) return;
+ mcpConnections = connections;
+ const list = mcpField('connections');
+ list.replaceChildren(...connections.map(item=>new Option(item.Name,item.Name)));
+ list.value = connections.some(item=>item.Name===preferred) ? preferred : connections[0]?.Name ?? '';
+ renderMCP();
+}
+async function editMCP(editing) {
+ const ProjectID = state.ID;
+ const previous = editing ? mcpConnections.find(item=>item.Name===mcpField('connections').value) : undefined;
+ const values = await ask({title:editing ? 'Edit MCP connection' : 'Add MCP connection',inputs:[
+  {name:'Name',label:'Connection name',value:previous?.Name},
+  {name:'Endpoint',label:'Streamable HTTP endpoint',value:previous?.Endpoint},
+  {name:'TokenEnv',label:'Bearer token environment variable',value:previous?.TokenEnv,required:false}
+ ],confirmLabel:'Stage Connection'});
+ if (!values) return;
+ await api('edit-mcp',{ProjectID,Name:previous?.Name ?? '',MCP:values});
+ if (state.ID===ProjectID) await refreshMCP(values.Name);
+}
+async function removeMCP() {
+ const ProjectID = state.ID;
+ const Name = mcpField('connections').value;
+ if (!await ask({title:`Remove ${Name}?`,confirmLabel:'Stage Removal'})) return;
+ await api('edit-mcp',{ProjectID,Name});
+ if (state.ID===ProjectID) await refreshMCP();
+}
+async function inspectMCP(tools) {
+ const revision = mcpReload;
+ const Name = mcpField('connections').value;
+ mcpField('status').textContent = 'Connecting…';
+ mcpField('tools').textContent = '';
+ const stillSelected = ()=>revision===mcpReload && mcpField('connections').value===Name;
+ try {
+  const result = await api(tools ? 'inspect-mcp' : 'test-mcp',{Name});
+  if (!stillSelected()) return;
+  mcpField('status').textContent = tools ? `${result.length} advertised tools` : 'Connection initialized.';
+  if (tools) mcpField('tools').textContent = result.map(tool=>[
+   tool.name, tool.description, JSON.stringify(tool.inputSchema,null,2)
+  ].filter(Boolean).join('\n')).join('\n\n');
+ } catch (error) {
+  if (stillSelected()) mcpField('status').textContent = error.message;
+ }
+}
 const projectTabs = [
  ['project','Project','tree'],
  ['contexts','Briefs','brief'],
  ['provider','Models','model'],
  ['run-status','Run Status','run'],
+ ['mcp','MCP','mcp'],
 ];
 const leftTabs = [
  projectTabs[0],['browser','Classes'],['properties','Details'],
- projectTabs[2],projectTabs[1],projectTabs[3],
+ projectTabs[2],projectTabs[1],projectTabs[4],projectTabs[3],
 ];
 let providerConnections = [];
 const projectHosts = new Map();
@@ -1824,9 +1878,37 @@ function classDetailsPanel() {
 const components = {...Object.fromEntries(projectTabs.map(([id])=>[id,()=>projectTab(id)])),
  browser:browserPanel,properties:classDetailsPanel,
  editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,'run-output':runOutputPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
-const layoutVersion = 13;
+const layoutVersion = 14;
 const permanentTab = 'permanent';
 const workbench = document.querySelector('#workspace');
+const modeMenu = document.querySelector('#workbench-mode');
+const modeTabs = {
+ AI:['provider','contexts','mcp'],
+ Classes:['project','browser','properties'],
+ Run:['run-status']
+};
+const modeFor = id=>Object.keys(modeTabs).find(mode=>modeTabs[mode].includes(id));
+const tabMode = title=>modeFor(leftTabs.find(([,label])=>label===title)?.[0]);
+function setMode(mode) {
+ for (const button of modeMenu.querySelectorAll("button[data-mode]")) {
+  button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+ }
+ workbench.dataset.mode = mode;
+}
+function switchMode(mode) {
+ setMode(mode);
+ const target = dock.getPanel(modeTabs[mode][0]);
+ target.api.setActive();
+ if (target.id==='project') activateProjectTab(target.id,'tree');
+}
+setMode('Classes');
+modeMenu.addEventListener('click', event => {
+ const mode = event.target.closest('button[data-mode]')?.dataset.mode;
+ if (!mode) return;
+ modeMenu.open = false;
+ modeMenu.querySelector('summary').focus();
+ switchMode(mode);
+});
 
 // Dockview closes focused tabs on Delete and Backspace, even with a custom renderer.
 workbench.addEventListener('keydown', event => {
@@ -1845,7 +1927,11 @@ const dock = createDockview(workbench,{
  createTabComponent:()=>{
   const element = document.createElement('span');
   element.className = 'workspace-tab';
-  return {element,init({title}){element.textContent = title;}};
+  return {element,init({title}) {
+   element.textContent = title;
+   const mode = tabMode(title);
+   if (mode) element.dataset.mode = mode;
+  }};
  },
  createComponent:({name})=>{
   if (!Object.hasOwn(components,name)) throw Error('Unknown panel');
@@ -1863,7 +1949,7 @@ function configureProjectGroup() {
 
 function defaults() {
  for (const [index,[id,title]] of leftTabs.entries()) {
-  dock.addPanel({id,component:id,title,renderer:'always',minimumWidth:230,
+  dock.addPanel({id,component:id,title,renderer:'always',minimumWidth:230,inactive:index>0,
    position:id==='project' ? undefined : {referencePanel:'project',direction:'within',index}});
  }
  configureProjectGroup();
@@ -1915,7 +2001,8 @@ function migrateLayout(saved) {
 }
 
 function updateWorkbenchTabs(layout) {
- const ids = leftTabs.map(([id])=>id);
+ const legacyTabs = leftTabs.filter(([id])=>id!=='mcp');
+ const ids = legacyTabs.map(([id])=>id);
  function reorder(node) {
   if (node.type==='branch') {
    node.data.forEach(reorder);
@@ -1924,7 +2011,7 @@ function updateWorkbenchTabs(layout) {
    node.data.views = ids;
   }
  }
- for (const [id,title] of leftTabs) layout.panels[id].title = title;
+ for (const [id,title] of legacyTabs) layout.panels[id].title = title;
  reorder(layout.grid.root);
  return layout;
 }
@@ -1950,17 +2037,21 @@ function restore() {
   const saved=JSON.parse(raw);
   let data=saved.layout;
   if(!data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
-  const migrate=[5,6,7,8,9,10,11,12].includes(saved.version);
+  const migrate=[5,6,7,8,9,10,11,12,13].includes(saved.version);
   if(saved.version===10) data=updateWorkbenchTabs(data);
   else if(saved.version<10 && migrate) data=migrateLayout(saved);
   else if(!migrate && saved.version!==layoutVersion)throw Error();
   if(migrate && saved.version<12) insertSavedTab(data,'workspace','transcript','Transcript');
-  if(migrate) insertSavedTab(data,'transcript','run-output','Run Output');
+  if(migrate && saved.version<13) insertSavedTab(data,'transcript','run-output','Run Output');
+  if(migrate && !data.panels.mcp) insertSavedTab(data,'contexts','mcp','MCP');
   const entries=Object.entries(data.panels ?? {});
   if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>Object.hasOwn(components,id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
   dock.fromJSON(data);
   dock.getPanel('contexts').api.setTitle('Briefs');
   configureProjectGroup();
+  const left = dock.getPanel('project').group;
+  if (modeFor(left.activePanel?.id) !== 'Classes') dock.getPanel('project').api.setActive();
+  setMode('Classes');
   if(dock.panels.length!==Object.keys(components).length)throw Error();
   if(migrate) storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
  }catch {dock.clear();defaults();storage.remove(layoutKey);report('Invalid or incompatible layout reset.',true);}
@@ -1977,7 +2068,7 @@ async function resetLayout() {
  // Layout reset is intentional disposal. Preserve the current document and undo history.
 	const saved=editor.state, savedWorkspace=workspaceEditor.state, identity=buffer(), base=baseline;
  const inspection = inspectorContent.querySelector('#object-preview').textContent;
- suppress=true;dock.clear();defaults();suppress=false;
+ suppress=true;dock.clear();defaults();setMode('Classes');suppress=false;
  inspectorContent.querySelector('#object-preview').textContent = inspection;
 	fields.identifier.value=identity.Identifier;fields.version.value=identity.Version;
 	if(sourceDefinition){fields.className.value=sourceDefinition.class;fields.superclass.value=sourceDefinition.superclass;fields.slots.value=sourceDefinition.slots.join(' ');}
@@ -1996,14 +2087,20 @@ function activateProjectTab(id, view) {
   showProjectView(view ?? entry[2]);
  }
  if (id==='contexts') { renderBriefOptions(); void refreshBriefLearning(); }
+ if (id==='mcp') void refreshMCP().catch(error=>report(error.message,true));
  if (id==='provider' && modelConfiguration === undefined) loadModelConfiguration();
 }
 function selectProjectView(view) {
  const id = projectTabs.find(([, ,defaultView])=>defaultView===view)?.[0] ?? 'project';
+ setMode(modeFor(id));
  activateProjectTab(id,view);
  dock.getPanel(id).api.setActive();
 }
-subscriptions.push(dock.onDidActivePanelChange(({panel})=>activateProjectTab(panel?.id)));
+subscriptions.push(dock.onDidActivePanelChange(({panel})=>{
+ const mode = modeFor(panel?.id);
+ if (mode) setMode(mode);
+ activateProjectTab(panel?.id);
+}));
 
 async function switchProject(command, Name, Source) {
  if (command==='open' && state.Path?.split(/[\\/]/).pop()===Name) {
@@ -2107,7 +2204,7 @@ async function manageProjects() {
  }
 }
 document.querySelector('#project-manager').onclick = ()=>action(manageProjects);
-const settingsMenu = document.querySelector('#settings-menu');
+
 function renderModelConfiguration(preferred) {
  const providers = projectContent.querySelector('#model-providers');
  const selection = preferred ?? providers.value;
@@ -2148,12 +2245,54 @@ function loadModelConfiguration() {
   report(error.message,true);
  }).finally(()=>{modelConfigurationPending = false;});
 }
-settingsMenu.addEventListener('click',event=>{
- const view = event.target.dataset.view;
- if (!view) return;
- settingsMenu.open = false;
- selectProjectView(view);
+const demosMenu = document.querySelector('#demos-menu');
+const onDemo = (id, handler) => {
+ demosMenu.querySelector('#'+id).onclick = ()=>{
+  demosMenu.open = false;
+  demosMenu.querySelector('summary').focus();
+  action(handler);
+ };
+};
+onDemo('daily-plan',async()=>{
+ const values = await ask({title:'Stage Daily Plan', inputs:[
+  {name:'date',label:'Planning date (YYYY-MM-DD)',value:'2026-12-11'}
+ ],confirmLabel:'Stage Daily Plan'});
+ if (!values) return;
+ await api('stage-daily-plan',{Name:values.date});
+ selectProjectView('run');
+ report('Daily Plan staged. Start the MCP server configured for Planning, then run DailyPlan.');
 });
+onDemo('ui-game',async()=>{
+ await api('create-ui-game');
+ await refresh();
+ selectProjectView('tree');
+ report('Staged TrafficSignalGame. Open it in Project View or select it in Run Status.');
+});
+onDemo('markdown-example',async()=>{
+ if (!await protect('Create Markdown example?')) return;
+ const value = await api('create-markdown-example');
+ setBuffer(value.query);
+ documentProject = state.ID;
+ selectProjectView('tree');
+ report('Staged Markdown entry points and Briefs.');
+});
+onDemo('numeric-tests',async()=>{
+ await api('stage-numeric-tests');
+ selectProjectView('run');
+ report('Staged ExactNumbersTest. Run it from Run Status.');
+});
+for (const [id,command] of [['example','create-example'],['model-example','create-model-example']]) {
+ onDemo(id,async()=>{
+  if (!await protect('Stage example?')) return;
+  const value = await api(command);
+  setBuffer(value.query);
+  documentProject = state.ID;
+  selectProjectView('tree');
+  report(id === 'model-example'
+   ? 'OpenAI ReviewNotes summary, risk review, follow-up queries, and shared agent were staged. Save explicitly for durability.'
+   : 'Local ReviewNotes and its agent were staged. Save explicitly for durability.');
+ });
+}
 window.addEventListener('beforeunload',event=>{if(dirty() || workspaceChanged() || state.Dirty){event.preventDefault();event.returnValue='';}});
 const learningStatusTimer = setInterval(()=>{
  if (projectViewHost==='contexts' && !state.Borrowed && briefDraft?.Identifier) {

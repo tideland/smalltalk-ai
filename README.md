@@ -1,7 +1,7 @@
 # smalltalk-ai
 
 An incremental Go implementation of the Smalltalk AI IDE.
-The `cmd/ide` entry point provides a local Web UI, version output, and help. The object core under
+The `cmd/stai` entry point provides a local Web UI, version output, and help. The object core under
 `internal/object` supports native methods, class inheritance, private instance
 slots, and Dictionary, Set, and OrderedCollection objects. `internal/project`
 saves and reopens local projects in bbolt databases.
@@ -14,20 +14,21 @@ in pure Go; no database executable, native database library, or CGO is required.
 ```sh
 go test ./...
 go vet ./...
-go build -o ide ./cmd/ide
-./ide --version
-./ide --help
+go build -o stai ./cmd/stai
+./stai --version
+./stai --help
 ```
 
 For the full development test run, including Chromium, use `make test` after
 [setting up Playwright](frontend/README.md#standard-repository-test-run).
 
-The current version output is `ide dev`. Running without arguments displays help.
+Install `stai` into your Go binary directory with `go install ./cmd/stai`.
+The current version output is `stai dev`. Running without arguments displays help.
 
 Start the local workspace with a data directory:
 
 ```sh
-./ide --web --data-dir ./smalltalk-data --port 8080
+./stai --web --data-dir ./smalltalk-data --port 8080
 ```
 
 Open the complete capability URL printed by the executable. It binds only to
@@ -41,13 +42,17 @@ Start with [HelloWorld](docs/getting-started.md), then see the
 [Workbench](docs/workbench.md), [AI](docs/ai.md), [internal UI](docs/internal-ui.md),
 [unit testing](docs/unit-testing.md), and [demo](docs/demos.md) guides.
 
-The left Workbench group has six tabs. Use **Project Manager** to see existing projects, create or open a project,
-save it, or close it. The **Project** tab shows
-Class Definitions, Executors, Briefs, and Executions. **Briefs** manages Brief
-revisions and Learn. **Models** registers OpenAI connections and refreshes
-model catalogs. **Run Status** sets up runs, streams model replies, and accepts
-verified results. **Classes** shows the class tree, protocols, and
-methods. **Details** shows the selected class and all its methods.
+Use **Mode** in the top bar to switch among **Classes**, **AI**, and **Run**.
+**Classes** is the default. **Project Manager** and the active project name
+are available in every mode. Switch modes without closing the project or
+discarding editor drafts.
+
+| Mode | Left-hand tabs |
+| --- | --- |
+| AI | Models, Briefs, [MCP](docs/ai.md#mcp-connections) |
+| Classes | Project, Classes, Details |
+| Run | Run Status |
+
 The right group has **Editor**, **Workspace**, **Inspector**,
 **Debugger**, and **Evaluations**. **Transcript** and **Run Output** follow **Workspace**.
 The Class Browser groups references under Object, SmalltalkAI, and AI.
@@ -75,7 +80,7 @@ Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
 to move keyboard focus out of an editor.
 
 For the deterministic example, open a project, choose
-**Create ReviewNotes example** in **Settings → Demo**, and save the project.
+**Stage ReviewNotes example** in **Demos**, and save the project.
 Select **ReviewNotes run** in **Run Status** and click **Run**. This invokes
 `ReviewNotes new run` from the exact staged definition through the bounded Smalltalk
 interpreter and mandatory owned-result verifier without a model provider or key.

@@ -1,12 +1,13 @@
 # Workbench demos
 
-Open or create a project, then use **Settings → Demo**. The chosen demo stages its definitions in the open project. Use **Project Manager → Save** to keep them across restarts.
+Open or create a project, then use **Demos**. The chosen demo stages its definitions in the open project. Use **Project Manager → Save** to keep them across restarts.
 
 - [ReviewNotes](#reviewnotes)
 - [OpenAI ReviewNotes](#openai-reviewnotes)
 - [Markdown review](#markdown-review)
 - [Traffic Signal](#traffic-signal)
 - [Numeric tests](#numeric-tests)
+- [Daily Plan](#daily-plan)
 
 ## ReviewNotes
 
@@ -25,7 +26,7 @@ In the editor, compare `addFinding:`, which changes the receiver, with `copyFind
 The local demo collects release-review findings, copies them using a block,
 and builds a report Dictionary.
 
-1. Choose **Create ReviewNotes example**.
+1. Choose **Stage ReviewNotes example**.
 2. In **Run Status**, select **ReviewNotes run**, then click **Run**.
 3. In **Inspector**, look for the `release` count of `2` and the
    `firstFinding` text, “Check the backup procedure.”
@@ -54,7 +55,7 @@ It shows the difference between displaying a model reply and processing it
 as structured data.
 
 1. Configure a model as described in [Summarize review notes with OpenAI](ai.md#models).
-2. Choose **Create OpenAI ReviewNotes example**.
+2. Choose **Stage OpenAI ReviewNotes example**.
 3. In **Run Status**, try **ModelReviewNotes run** for a short summary,
    **ModelFollowUpReviewNotes run** for a checklist, or **ModelRiskReviewNotes run**
    for risks and mitigations. Finish each run before starting the next.
@@ -84,7 +85,7 @@ For a clear comparison, add a specific rule to the policy, such as asking the re
 The preprocessor turns a Markdown document into a structure the program can
 inspect. The reviewer applies a separately versioned editorial policy.
 
-1. Configure a model using the [AI guide](ai.md#models). Choose **Create Markdown review example**. **Project** now shows the five class definitions. **Briefs** shows `MarkdownStructure` and `EditorialPolicy`.
+1. Configure a model using the [AI guide](ai.md#models). Choose **Stage Markdown review example**. **Project** now shows the five class definitions. **Briefs** shows `MarkdownStructure` and `EditorialPolicy`.
 2. Run **MarkdownPreprocessor run**. Open **Evaluations** while the model works. After completion, look for `MarkdownStructure` in the completion records, the generated table of contents in **Transcript**, and the serialized document in **Inspector**. Choose **Finish run**.
 3. Run **MarkdownReviewer run**. The fixture contains the sentence “Use the blacklist to restrict inbound traffic.” The original policy asks the model to replace `blacklist` with `blocklist`. Watch **Run Output** for that recommendation. In **Evaluations**, look for `EditorialPolicy` and its revision. Finish the run.
 4. In **Briefs**, select **EditorialPolicy**, then **Edit Brief**. Replace the text with the following and click **Stage Brief revision** in the Editor.
@@ -118,7 +119,7 @@ A wrong answer changes the feedback but leaves the expected answer and progress 
 
 This demo uses a modal grid to show how Smalltalk callbacks update controls.
 
-1. Choose **Create Traffic Signal game**. Run **TrafficSignalGame run** from
+1. Choose **Stage Traffic Signal game**. Run **TrafficSignalGame run** from
    **Run Status**, or open the class's Workspace and choose **Open interface**.
 2. Try **Go** while the light is red. The game asks you to try again, and the
    progress bar stays at its current value.
@@ -177,3 +178,37 @@ test isolation.
 | **Error** | An operation raised an error before the test could finish. Fixture code can also raise an error. | In the example, inspect the zero divisor and the phase and source location reported in Evaluations. |
 
 The suite continues with the remaining tests after a failure or error.
+
+
+## Daily Plan
+
+Daily Plan demonstrates how Smalltalk can combine data from two external MCP
+tools into an agenda. The bundled reference server serves fixed sample data on
+any supported platform, including macOS. It does not read Apple Calendar or
+Notes. To use a real calendar or notes service, configure its MCP endpoint and
+adapt the Smalltalk methods to the service's tool names, arguments, and response
+structure. See [MCP connections](ai.md#mcp-connections) for supported transports
+and authentication.
+
+Start the read-only reference server in a separate terminal from the repository:
+
+```sh
+go run ./cmd/mcp-planning-fixture
+```
+
+1. In an open project, choose **Demos → Stage Daily Plan example**. Use
+   `2026-12-11`, the date with fixture data.
+2. The demo stages `Planning` with `http://127.0.0.1:8091/mcp` if that
+   connection is missing. It uses the project's existing `Planning` connection
+   when one is already configured.
+3. Under **AI → MCP**, use **Test Connection** to check the endpoint and
+   **Inspect Tools** to see `calendar_list` and `notes_search`.
+4. In **Run → Run Status**, select **DailyPlan run** and click **Run**. Open
+   **Run Output** to see the Markdown agenda.
+
+The example calls both tools from Smalltalk, keeps meetings on the selected
+date and open notes tagged `work` for that date, and orders them by start and
+due time. The fixture yields Team sync at 09:00 and Review release at 13:00,
+followed by Check deployment logs at 10:30 and Draft release notes at 16:00
+in the Tasks section. Other dates have empty sections. Use
+**Project Manager → Save** to keep the staged example and connection definition.
