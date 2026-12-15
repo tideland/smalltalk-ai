@@ -14,12 +14,12 @@ import (
 // TestMarkdownBriefWorkflow verifies scoped prompts, JSON text round trips,
 // and review of the same accepted input with two immutable policy revisions.
 //
-// Verifies: J-12@1/AC-05, J-11@1/AC-01, J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-18, J-11@6/AC-19, J-11@6/AC-20.
+// Verifies: J-12@1/AC-05, J-11@1/AC-01, J-11@1/AC-02, J-11@1/AC-03, J-11@1/AC-04, J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-18, J-11@6/AC-19, J-11@6/AC-20, J-16@1/AC-08.
 func TestMarkdownBriefWorkflow(t *testing.T) {
 	prompts := make(chan string, 3)
 	service := NewWithModelExecution(nil, "fake", func(_ context.Context, prompt string) (string, error) {
 		prompts <- prompt
-		if strings.HasPrefix(prompt, "Return only") {
+		if strings.HasPrefix(prompt, "Task: Return only") {
 			return `{"sections":[{"number":"1","title":"Deployment","children":[{"number":"1.1","title":"Rollback","children":[]}]}]}`, nil
 		}
 		return "Review completed.", nil
@@ -101,8 +101,8 @@ func TestMarkdownBriefWorkflow(t *testing.T) {
 	if first.Brief != review || second.Brief.Version != 2 || !strings.Contains(p1, "Replace blacklist with blocklist.") || !strings.Contains(p2, "Keep blacklist in quoted source.") {
 		t.Fatalf("unexpected revisions or prompts: %v %v %q %q", first.Brief, second.Brief, p1, p2)
 	}
-	_, doc1, _ := strings.Cut(p1, "\nMarkdown:\n")
-	_, doc2, _ := strings.Cut(p2, "\nMarkdown:\n")
+	_, doc1, _ := strings.Cut(p1, "\nInput Markdown: ")
+	_, doc2, _ := strings.Cut(p2, "\nInput Markdown: ")
 	doc1, _, _ = strings.Cut(doc1, "\n\nProject Brief (")
 	doc2, _, _ = strings.Cut(doc2, "\n\nProject Brief (")
 	if doc1 != markdownFixture || doc2 != markdownFixture || len(prompts) != 0 {
@@ -126,5 +126,42 @@ func TestMarkdownBriefWorkflow(t *testing.T) {
 		if err != nil || saved.Brief != want || len(saved.Briefs) != 2 || saved.Briefs[1] != terminology || saved.Label == "" {
 			t.Fatalf("saved provenance %+v: %v", saved, err)
 		}
+	}
+}
+
+// TestPreparedReview checks preparation on first use and document reuse after reopening.
+//
+// Verifies: J-16@2/AC-09.
+func TestPreparedReview(t *testing.T) {
+	preparations, reviews := 0, 0
+	s := NewWithModelExecution(nil, "fixture", func(_ context.Context, prompt string) (string, error) {
+		if strings.Contains(prompt, "MarkdownStructure@") {
+			preparations++
+			return `{"sections":[]}`, nil
+		}
+		reviews++
+		if !strings.Contains(prompt, markdownFixture) {
+			t.Error("missing original Markdown")
+		}
+		return "Reviewed", nil
+	})
+	defer s.Shutdown()
+	path := filepath.Join(t.TempDir(), "markdown.db")
+	check(t, s.Open(path, true))
+	_, err := s.StageMarkdownExample()
+	check(t, err)
+	for i := range 2 {
+		if i == 1 {
+			check(t, s.Save())
+			check(t, s.Close(false))
+			check(t, s.Open(path, false))
+		}
+		run, err := s.StartEntry(agent.Reference{Identifier: markdownReview, Version: markdownReviewRevision})
+		check(t, err)
+		waitModelRun(t, s, run, agent.Succeeded)
+		check(t, s.Release())
+	}
+	if preparations != 1 || reviews != 2 {
+		t.Fatalf("prepared %d times, reviewed %d", preparations, reviews)
 	}
 }

@@ -36,5 +36,4 @@ model or file access.
 | **Error** | The runtime raised an error during loading, setup, the test method, or cleanup. Read the reported phase and diagnostic. |
 
 **Evaluations** lists the results. Select a failure or error to open its
-source. The [numeric demo](demos.md#numeric-tests) shows one passing suite
-and how to add both an assertion failure and a division-by-zero error.
+source. To compare outcomes, try an incorrect expected value, then a division by zero.

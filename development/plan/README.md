@@ -20,7 +20,9 @@ evidence. Original input versions remain in their established directories.
 | [J-12](J-12.md) | UTF-8, streaming, and Workbench UI | Closed and committed at `2008357`; verification limits recorded |
 | [J-13](J-13.md) | Extend Smalltalk applications and workbench feedback | Committed at `caf8634`; Go race and asset checks passed; browser verification incomplete |
 | [J-14](J-14.md) | Share Briefs, copy projects, and build interactive tools | Committed at `5dbc9ff`; Go race and frontend asset checks passed; browser verification blocked |
-| [J-15](J-15.md) | Add Workbench modes and external capabilities | Implemented and uncommitted; in-process MCP checks passed; browser verification blocked |
+| [J-15](J-15.md) | Add Workbench modes and external capabilities | Committed as `580c938` |
+| [J-16](J-16.md) | Add structured prompts, live model and ACP configuration, sessions, exact fractions and typed stream reads | Implemented for review, USD DemoBank, dated multi-currency conversion and live Kiwi test passed, browser walkthrough and local TCP passed, Chrome automation deferred |
+| [J-17](J-17.md) | Generate Smalltalk templates, format stream output and add a table calculator demo | Handover prepared, specification open |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 
 The six titles are recovered from the original roadmap summary retained in the

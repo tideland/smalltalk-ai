@@ -172,7 +172,7 @@ func TestSourceAcceptanceAndRestore(t *testing.T) {
 	t.Cleanup(func() { _ = s.Shutdown() })
 	path := filepath.Join(t.TempDir(), "source.db")
 	check(t, s.Open(path, true))
-	query, localAgent, err := ExampleDefinition()
+	query, localAgent, err := reviewFixture()
 	check(t, err)
 	check(t, s.Stage(query))
 	check(t, s.Stage(localAgent))
@@ -277,7 +277,7 @@ func TestSourceProcessRestore(t *testing.T) {
 	if err := s.Open(path, true); err != nil {
 		t.Fatal(err)
 	}
-	query, localAgent, err := ExampleDefinition()
+	query, localAgent, err := reviewFixture()
 	check(t, err)
 	check(t, s.Stage(query))
 	check(t, s.Stage(localAgent))
@@ -321,7 +321,7 @@ func TestCorruptSourceDescriptor(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "damaged-source.db")
 	s := NewWithSourceExecution(nil)
 	check(t, s.Open(path, true))
-	query, _, err := ExampleDefinition()
+	query, _, err := reviewFixture()
 	check(t, err)
 	check(t, s.Stage(query))
 	_, err = smalltalk.Activate(s.project.Runtime(), sourceRevision(query))

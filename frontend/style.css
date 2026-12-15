@@ -309,3 +309,16 @@ header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
 #workspace[data-mode="Run"] .dv-tab:has(> .workspace-tab[data-mode]:not([data-mode="Run"])) {
  display: none;
 }
+
+.interaction-cell.interaction-output {
+ display: block;
+ padding: 1rem;
+ line-height: 1.55;
+ background: #2e3440;
+ color: #eceff4;
+ font-variant-numeric: tabular-nums;
+}
+
+.ai-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:5px }
+.ai-actions button { min-width:0; white-space:normal }
+.app-dialog p, #model-default { overflow-wrap:anywhere }

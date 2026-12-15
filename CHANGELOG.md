@@ -4,13 +4,42 @@
 
 ### Added
 
+- Divide exact numbers with `/` and work with reduced Fractions. Float
+  fraction conversions now return numbers. Use `numerator` and `denominator`
+  in place of collection indices. Division and reciprocals reject zero.
+- Parse individual numbers and calendar values from a String-backed
+  ReadStream or FileStream. Failed reads leave the cursor unchanged.
+
+- Share numeric operations through Number. Square integers and decimals
+  directly, raise them to nonnegative integer powers and use square roots
+  and trigonometry across numeric types.
+
+- Configure providers and ACP agents in AI → Models without restarting STAI.
+  Discover compatible models, choose defaults and remove registrations.
+  Provider keys entered in the Workbench stay in memory.
+
+- Explore 120 dollar bookings and $1,860 in savings. Ask for one of
+  160 other currencies using historical rates for each booking date.
+  Search Kiwi.com via MCP and compare USD fares locally with savings.
+- Find Agent, Agents, AgentSession and MCP in the Classes tree under AI.
+
+- Configure local ACP agents alongside direct models. Send a Prompt with
+  `Agent complete:` or reuse a session in a run or across panel callbacks.
+  Inspect configured aliases in AI → Models.
+- Explore a synthetic bank statement in DemoBank with MCP, editable Briefs,
+  progress updates, JSON extraction and follow-up questions.
+- Find the JSON classes under Encoding.
+
+- Use binary64 Float, counted Bag collections and UTC Date, DateTime, Time
+  and Duration values. Save them with the project.
+- Declare shared class variables in Details or source. Explore their
+  lifetime in the [shared counter walkthrough](docs/workbench.md#shared-counter).
+- Send HTTP requests and handle a single loopback request from Smalltalk.
+
 - Manage project MCP connections, inspect tools, and call them from Smalltalk.
-  Stage the Daily Plan example with the bundled reference server. The demo
-  supplies a local Planning connection when the project has none.
 
 - Run staged Smalltalk `TestCase` methods individually, by class, or as a
-  project suite. See technical test results in Evaluations, and try the
-  bundled numeric suite from the Demos menu.
+  project suite. See technical test results in Evaluations.
 - Promote out-of-range integers to `LargeInteger` and support exact Decimal
   arithmetic, seven rounding modes, and persistence for both numeric types.
 - Refer to project roots directly by name in Smalltalk source. Find
@@ -22,10 +51,19 @@
   The merge prompt requests an uppercase `UNRESOLVED ISSUES` heading
   followed by a blank line when issues remain.
 - Build modal Smalltalk interfaces with a grid, inputs, buttons, lists,
-  indicators, and progress. Run the bundled Traffic Signal game from
-  Workspace or Run Status.
+  indicators, and progress.
 
 ### Changed
+
+- Pre-beta projects require the current kernel hierarchy. Start a fresh
+  project for DemoBank, the only bundled demo. The standalone Daily Plan
+  fixture server has been retired. Re-register providers if an older
+  settings file contains only a list of IDs.
+- Replace Prompt text assembly with `Prompt new task:`, `input:text:`,
+  `brief:`, `rule:` and `output:`. Update existing Prompt source using the
+  [migration guide](docs/ai.md#updating-existing-source).
+- Use JSONEncoder and JSONDecoder alongside JSONDocument under Encoding.
+  Replace sends to the retired top-level `JSON` receiver.
 
 - Build, install, and launch the IDE as `stai`.
 - Switch the left Workbench tabs between Classes, AI, and Run. The top bar shows
@@ -41,6 +79,15 @@
   Workbench, AI, internal UI, unit testing, and bundled demos.
 
 ### Fixed
+
+- Show specific ACP registration errors in the wizard and retain the
+  current step for corrections. Check the executable before launch settings.
+
+- Identify authentication failures by ACP agent name. DemoBank keeps the
+  statement open and offers separate agent and model flight searches.
+
+- Keep DemoBank open when flight tool discovery fails. Explain HTTP 403
+  browser challenges and allow another search without fetching the statement.
 
 - Match internal Smalltalk dialogs to the Workbench’s Nord styling.
 

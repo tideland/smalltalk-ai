@@ -16,7 +16,7 @@ type token struct {
 
 // lex scans bounded source text into tokens with original byte offsets.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-06, J-07@1/AC-01, J-13@1/AC-05.
+// Implements: J-06@1/AC-01, J-06@1/AC-06, J-07@1/AC-01, J-13@1/AC-05, J-16@1/AC-02.
 func lex(src, doc, revision string) ([]token, error) {
 	if !utf8.ValidString(src) {
 		return nil, &Diagnostic{Document: doc, Revision: revision, Line: 1, Column: 1, Message: "source is not UTF-8"}
@@ -122,6 +122,25 @@ func lex(src, doc, revision string) ([]token, error) {
 					break
 				}
 				i += nn
+			}
+			digit := func(i int) bool { return i < len(src) && src[i] >= '0' && src[i] <= '9' }
+			if i < len(src) && src[i] == '.' && digit(i+1) {
+				i++
+				for digit(i) {
+					i++
+				}
+			}
+			if i < len(src) && (src[i] == 'e' || src[i] == 'E') {
+				j := i + 1
+				if j < len(src) && (src[j] == '+' || src[j] == '-') {
+					j++
+				}
+				if digit(j) {
+					i = j
+					for digit(i) {
+						i++
+					}
+				}
 			}
 			out = append(out, token{"int", src[start:i], start})
 			continue

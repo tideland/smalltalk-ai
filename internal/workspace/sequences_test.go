@@ -28,7 +28,7 @@ func TestCollectionSubclassWorkflow(t *testing.T) {
 		!ordered.Builtin || !ordered.CanSubclass || array.Superclass != "SequenceableCollection" {
 		t.Fatalf("unexpected built-in catalog: %v", catalog)
 	}
-	_, localAgent, err := ExampleDefinition()
+	_, localAgent, err := reviewFixture()
 	check(t, err)
 	check(t, s.Stage(localAgent))
 	source := `| result list array range |

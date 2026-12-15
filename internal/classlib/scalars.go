@@ -14,6 +14,8 @@ import (
 const maxExpandedStringBytes = 1 << 20
 
 // installIntegerProtocol registers exact arithmetic and conversion for both integer representations.
+//
+// Implements: J-16@12/AC-43.
 func installIntegerProtocol(r *object.Runtime) {
 	for _, selector := range []string{"+", "-", "*", "//", `\\`} {
 		r.InstallLibraryMethod("Integer", selector, 1, func(a *object.Activation) (*object.Object, error) {
@@ -62,25 +64,10 @@ func installIntegerProtocol(r *object.Runtime) {
 			return r.ExactInteger(result)
 		})
 	}
-	for _, selector := range []string{"asString", "abs", "negated", "isZero", "isPositive", "isNegative"} {
-		r.InstallLibraryMethod("Integer", selector, 0, func(a *object.Activation) (*object.Object, error) {
-			value, _ := a.Self().ExactInteger()
-			switch selector {
-			case "asString":
-				return r.String(value.Text(10)), nil
-			case "abs":
-				return r.ExactInteger(value.Abs(value))
-			case "negated":
-				return r.ExactInteger(value.Neg(value))
-			case "isZero":
-				return r.Boolean(value.Sign() == 0), nil
-			case "isPositive":
-				return r.Boolean(value.Sign() > 0), nil
-			default:
-				return r.Boolean(value.Sign() < 0), nil
-			}
-		})
-	}
+	r.InstallLibraryMethod("Integer", "asString", 0, func(a *object.Activation) (*object.Object, error) {
+		value, _ := a.Self().ExactInteger()
+		return r.String(value.Text(10)), nil
+	})
 }
 
 // smallIntegerOperation computes a result without allocating when it fits in int64.

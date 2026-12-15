@@ -19,11 +19,11 @@ import (
 
 // TestDocumentedBlockWorkflow stages and runs the local ReviewNotes snippets across reopen.
 //
-// Verifies: J-07@1/AC-04, J-07@1/AC-06, J-07@1/AC-07, J-08@3/AC-06, J-08@3/AC-07.
+// Verifies: J-07@1/AC-04, J-07@1/AC-06, J-07@1/AC-07, J-08@3/AC-06, J-08@3/AC-07, J-16@1/AC-08.
 func TestDocumentedBlockWorkflow(t *testing.T) {
-	guide, err := os.ReadFile("../../docs/getting-started.md")
+	guide, err := os.ReadFile("testdata/review-notes.md")
 	check(t, err)
-	localGuide, _, _ := strings.Cut(string(guide), "\n## 5. Summarize review notes with OpenAI\n")
+	localGuide := string(guide)
 	snippets := strings.Split(localGuide, "```smalltalk\n")
 	if len(snippets) != 10 {
 		t.Fatalf("expected nine Smalltalk snippets, got %d", len(snippets)-1)
@@ -50,7 +50,7 @@ func TestDocumentedBlockWorkflow(t *testing.T) {
 	t.Cleanup(func() { _ = s.Shutdown() })
 	path := filepath.Join(t.TempDir(), "review-notes.db")
 	check(t, s.Open(path, true))
-	example, localAgent, err := ExampleDefinition()
+	example, localAgent, err := reviewFixture()
 	check(t, err)
 	actual, ok, err := smalltalk.Decode(example.Text)
 	check(t, err)
@@ -151,7 +151,7 @@ func TestLiveClosureSave(t *testing.T) {
 			t.Cleanup(func() { _ = s.Shutdown() })
 			path := filepath.Join(t.TempDir(), "closures.db")
 			check(t, s.Open(path, true))
-			_, localAgent, err := ExampleDefinition()
+			_, localAgent, err := reviewFixture()
 			check(t, err)
 			check(t, s.Stage(localAgent))
 			text, err := smalltalk.Encode(smalltalk.Definition{

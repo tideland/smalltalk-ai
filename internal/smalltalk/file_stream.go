@@ -112,7 +112,7 @@ func (f *frame) pathMessage(name, selector string, args []*object.Object) (*obje
 
 // streamMessage dispatches bounded text I/O and stages completed writes.
 //
-// Implements: J-13@1/AC-09.
+// Implements: J-13@1/AC-09, J-16@14/AC-50.
 func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector string, args []*object.Object) (*object.Object, error) {
 	if selector == "close" {
 		if !stream.closed && stream.write {
@@ -125,7 +125,7 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		return value, nil
 	}
 	if stream.closed {
-		return nil, errors.New("FileStream is closed")
+		return nil, errors.New(value.Class().Name() + " is closed")
 	}
 	switch selector {
 	case "position":
@@ -141,6 +141,26 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		}
 		stream.pos = int(position)
 		return value, nil
+	case "peek":
+		if stream.pos == len(stream.text) {
+			return f.rt.Nil(), nil
+		}
+		return f.rt.String(string(stream.text[stream.pos])), nil
+	case "upTo:":
+		delimiter, ok := args[0].Text()
+		if !ok || args[0].Class().Name() != "String" || len([]rune(delimiter)) != 1 {
+			return nil, errors.New("upTo: requires one character")
+		}
+		ch := []rune(delimiter)[0]
+		start := stream.pos
+		for stream.pos < len(stream.text) && stream.text[stream.pos] != ch {
+			stream.pos++
+		}
+		text := string(stream.text[start:stream.pos])
+		if stream.pos < len(stream.text) {
+			stream.pos++
+		}
+		return f.rt.String(text), nil
 	case "atEnd":
 		return f.rt.Boolean(stream.pos == len(stream.text)), nil
 	case "contents":
@@ -168,7 +188,7 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		return f.rt.String(text), nil
 	case "nextPut:", "nextPutAll:":
 		if !stream.write {
-			return nil, errors.New("FileStream is read-only")
+			return nil, errors.New(value.Class().Name() + " is read-only")
 		}
 		text, ok := args[0].Text()
 		if !ok || args[0].Class().Name() != "String" || len(text) > maxFileText {

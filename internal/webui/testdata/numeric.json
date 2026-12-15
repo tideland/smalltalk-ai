@@ -1,0 +1,26 @@
+[
+  {
+    "Kind": "query",
+    "Identifier": "NumericCounter",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"NumericCounter\",\"superclass\":\"Object\",\"classVariables\":[\"Count\"],\"slots\":null,\"methods\":null,\"workspace\":\"NumericCounter new\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "CounterIncrement",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"CounterIncrement\",\"superclass\":\"NumericCounter\",\"slots\":null,\"methods\":[{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    (Count = nil) ifTrue: [ Count := 0 ].\\n    Count := Count + 1.\\n    ^ Count\"}],\"workspace\":\"CounterIncrement new\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "CounterRead",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"CounterRead\",\"superclass\":\"NumericCounter\",\"slots\":null,\"methods\":[{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    ^ Count\"}],\"workspace\":\"CounterRead new\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "exact-numbers-test",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ExactNumbersTest\",\"superclass\":\"TestCase\",\"slots\":null,\"methods\":[{\"protocol\":\"tests\",\"selector\":\"testIntegerPromotion\",\"source\":\"testIntegerPromotion\\n    self assert: (9223372036854775807 + 1) asString equals: '9223372036854775808'\"},{\"protocol\":\"tests\",\"selector\":\"testFloorDivision\",\"source\":\"testFloorDivision\\n    self assert: (-9223372036854775809 // 2) equals: -4611686018427387905\"},{\"protocol\":\"tests\",\"selector\":\"testDecimalRounding\",\"source\":\"testDecimalRounding\\n    | amount |\\n    amount := Decimal fromString: '2.5'.\\n    self assert: (amount roundToScale: 0 rounding: #halfEven) asString equals: '2'\"}],\"workspace\":\"ExactNumbersTest new\"}"
+  }
+]

@@ -13,7 +13,7 @@ import (
 
 // TestRunEntry verifies that staged run methods own execution and completion selection.
 //
-// Verifies: J-12@1/AC-04, J-12@1/AC-05, J-12@1/AC-10.
+// Verifies: J-12@1/AC-04, J-12@1/AC-05, J-12@1/AC-10, J-16@1/AC-01.
 func TestRunEntry(t *testing.T) {
 	for _, withModel := range []bool{false, true} {
 		var prompts []string
@@ -29,7 +29,7 @@ func TestRunEntry(t *testing.T) {
 		source := "run\n ^ 'local'"
 		if withModel {
 			result = "response"
-			source = "run\n | prompt | prompt := Prompt new: 'instruction'. prompt addBrief: 'Policy'. Model complete: prompt. ^ Model complete: (Prompt new: 'separate instruction')"
+			source = "run\n | prompt | prompt := Prompt new task: 'instruction'. prompt brief: 'Policy'. Model complete: prompt. ^ Model complete: (Prompt new task: 'separate instruction')"
 			check(t, service.Stage(project.Revision{Kind: "brief", Identifier: "Policy", Version: 1, Text: "Use plain language."}))
 		}
 		def := smalltalk.Definition{Schema: smalltalk.Schema, Class: "Application", Superclass: "Object", Workspace: "1 unknownMessage"}
@@ -50,7 +50,7 @@ func TestRunEntry(t *testing.T) {
 		if preview == nil || preview.Value != result {
 			t.Fatalf("entry result: %+v", preview)
 		}
-		if withModel && (len(prompts) != 2 || !strings.Contains(prompts[0], "Policy@1") || prompts[1] != "separate instruction") {
+		if withModel && (len(prompts) != 2 || !strings.Contains(prompts[0], "Policy@1") || prompts[1] != "Task: separate instruction") {
 			t.Fatalf("entry prompts: %v", prompts)
 		}
 		if !withModel && len(prompts) != 0 {
@@ -63,17 +63,17 @@ func TestRunEntry(t *testing.T) {
 
 // TestBundledEntryPoints verifies the staged demo entry points can actually launch.
 //
-// Verifies: J-12@1/AC-10.
+// Verifies: J-12@1/AC-10, J-16@1/AC-01.
 func TestBundledEntryPoints(t *testing.T) {
 	s := NewWithModelExecution(nil, "fixture", func(_ context.Context, prompt string) (string, error) {
-		if strings.HasPrefix(prompt, "Return only") {
+		if strings.HasPrefix(prompt, "Task: Return only") {
 			return `{"sections":[]}`, nil
 		}
 		return "reply", nil
 	})
 	t.Cleanup(func() { _ = s.Shutdown() })
 	check(t, s.Open(filepath.Join(t.TempDir(), "demos.db"), true))
-	local, _, err := ExampleDefinition()
+	local, _, err := reviewFixture()
 	check(t, err)
 	local, err = WithDemoEntry(local)
 	check(t, err)

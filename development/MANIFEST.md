@@ -173,8 +173,7 @@ and verification evidence. Product changes are tracked in the root
 [J-08](plan/J-08.md) introduces an inspectable built-in class hierarchy,
 shared collection transformations and source-defined OrderedCollection
 subclasses. The object snapshot advances to version 2 within the same bbolt
-layout. Version 1 snapshots are upgraded in memory while preserving existing
-identities. See [J-08-01](runs/J-08-01.md).
+layout. The version 1 upgrade was retired in J-16. See [J-08-01](runs/J-08-01.md).
 
 [J-09](plan/J-09.md) implements the first model-backed query. The ReviewNotes
 example uses an explicit `Model complete:` send, with OpenAI behind a Go adapter
@@ -240,3 +239,71 @@ the bbolt snapshot transaction. The workspace passes a detached view of those
 definitions to the source runner. Explicit Smalltalk sends invoke a
 Streamable HTTP client. Bearer credentials come from the daemon environment
 and are bound there to an endpoint. Daily Plan uses a separate fixture server.
+
+[J-16](plan/J-16.md) renders structured Prompt fields before resolving
+per-completion Briefs. Class variables are graph roots owned by the
+declaring class and included in runtime checkpoints and snapshots.
+Encoding and Net are transient service hierarchies. HTTP blocks execute
+on the owning interpreter thread. Listener shutdown precedes return to
+the caller. Project rollback cannot undo external requests.
+
+[J-16@2](jobs/J-16@2.md) adds an embedded synthetic MCP bank and
+progress snapshots for bounded, serialized UI callbacks. The open panel
+owns the temporary interaction after the entry run completes.
+
+[J-16@3](jobs/J-16@3.md) leaves DemoBank as the sole bundled demo. Earlier workflows survive as test fixtures and saved project source.
+
+[J-16@4](jobs/J-16@4.md) adds an optional ACP v1 stdio client. The daemon
+owns an ordered allowlist of adapters. The interpreter shares Prompt and
+Brief composition with direct completions. A run or panel owns transient
+sessions. Persist only answers and completion metadata. Tool permissions
+are denied, and project MCP definitions stay in STAI. External processes
+require host trust. Template generation stays in J-17.
+
+[J-16@5](jobs/J-16@5.md) separates DemoBankUI from the application and
+services. DemoTravel uses a fresh agent session for itinerary translation
+and fare extraction. Smalltalk controls the search tool, retains the
+ledger and compares prices in Decimal.
+
+[J-16@6](jobs/J-16@6.md) adds live provider discovery and ACP registration
+in AI → Models. The STAI data directory owns defaults and launch settings.
+Session keys remain in memory. Active sessions retain process ownership.
+
+[J-16@7](jobs/J-16@7.md) makes schema discovery recovery explicit in
+Smalltalk. DemoTravel handles refusal before invoking an agent and keeps
+the bank panel usable. Remote availability remains provider-controlled.
+
+[J-16@8](jobs/J-16@8.md) switches the staged bank to USD and flight
+search to Kiwi. A frozen ECB series supplies historical USD per EUR.
+The travel agent translates itinerary text. Smalltalk reads structured
+offers and compares fares locally. Older bank calls retain their EUR default.
+
+[J-16@9](jobs/J-16@9.md) supersedes the fixed euro report. The model
+selects the target from the question. DemoBank supplies historical units
+per USD and DemoAnalyst converts each row before requesting the answer.
+
+[J-16@10](jobs/J-16@10.md) distinguishes ACP authentication failures
+from flight provider errors. The bank retains the loaded statement and
+offers an explicit choice of agent or direct model for itinerary translation.
+
+[J-16@11](jobs/J-16@11.md) shares adapter validation between the
+registration wizard and final save. Checking an executable never runs it.
+
+[J-16@12](jobs/J-16@12.md) places Integer, Float and Decimal below the
+abstract Number class. LargeInteger remains an Integer subclass. Shared
+squaring dispatches multiplication to the original receiver. Snapshot
+restore requires the current hierarchy.
+
+## Pre-beta compatibility
+
+Class hierarchy and method changes may break earlier projects until beta.
+Keep bundled demos, examples and documentation current. Verify save and
+reopen within the current version. Add migrations or legacy compatibility
+only when explicitly requested.
+This supersedes earlier upgrade requirements under [J-16@13](jobs/J-16@13.md).
+
+[J-16@14](jobs/J-16@14.md) adds Fraction under Number. Reduced ratios
+use immutable big.Rat values and canonical text in snapshots. ReadStream
+and FileStream share run-local Unicode cursors. Typed reads advance after
+conversion succeeds. Pharo provides selector ideas. STAI defines the
+behavior and its tests independently.

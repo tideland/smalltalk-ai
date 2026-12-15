@@ -12,7 +12,6 @@ import (
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/mcp"
-	"github.com/tideland/smalltalk-ai/internal/mcpfixture"
 )
 
 // fixtureTransport passes client HTTP requests to a reference server in process.
@@ -46,7 +45,7 @@ func TestDailyPlan(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		mcpfixture.ServeHTTP(w, r)
+		servePlanningFixture(w, r)
 	})}
 	s := NewWithSourceExecution(nil)
 	defer s.Shutdown()
@@ -124,7 +123,7 @@ func TestMCPHTTPFixture(t *testing.T) {
 	if err != nil {
 		t.Skipf("loopback listener unavailable: %v", err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(mcpfixture.ServeHTTP)}
+	server := &http.Server{Handler: http.HandlerFunc(servePlanningFixture)}
 	go func() { _ = server.Serve(listener) }()
 	defer server.Close()
 	session, err := mcp.Open(context.Background(), mcp.Definition{Name: "Planning", Endpoint: "http://" + listener.Addr().String()})

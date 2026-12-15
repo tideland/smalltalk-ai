@@ -30,7 +30,7 @@ func TestExecutionNavigation(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "navigation.db")
 	must(s.Open(path, true))
-	localQuery, localAgent, err := ExampleDefinition()
+	localQuery, localAgent, err := reviewFixture()
 	must(err)
 	modelQuery, modelAgent, err := ModelExampleDefinition()
 	must(err)
@@ -56,7 +56,7 @@ func TestExecutionNavigation(t *testing.T) {
 	if _, err := s.SavedExecution("report"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("borrowed inspection returned %v", err)
 	}
-	if got := s.ModelConfiguration(); got != (ModelConfiguration{Provider: "OpenAI", Model: "fake-model"}) {
+	if got := s.ModelConfiguration(); got.Provider != "OpenAI" || got.Model != "fake-model" {
 		t.Fatalf("model configuration = %+v", got)
 	}
 	first := waitModelRun(t, s, run, agent.Succeeded)

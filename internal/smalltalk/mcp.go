@@ -11,17 +11,17 @@ import (
 
 // MCPResolver selects a connection from the execution's staged project.
 //
-// Implements: J-15@1/AC-05.
+// Implements: J-15@1/AC-05, J-16@5/AC-22.
 type MCPResolver func(string) (MCPCall, error)
 
-// MCPCall invokes a tool with JSON arguments and returns a JSON result.
+// MCPCall invokes a tool with JSON arguments or returns its schema for nil arguments.
 //
-// Implements: J-15@1/AC-05.
+// Implements: J-15@1/AC-05, J-16@5/AC-22.
 type MCPCall func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 
 // mcpConnection creates a transient receiver scoped to the current execution.
 //
-// Implements: J-15@1/AC-05.
+// Implements: J-15@1/AC-05, J-16@5/AC-22.
 func (f *frame) mcpConnection(arg expr, depth int) (*object.Object, error) {
 	resolve := f.budget.briefAccess.MCP
 	if resolve == nil {
@@ -49,7 +49,7 @@ func (f *frame) mcpConnection(arg expr, depth int) (*object.Object, error) {
 
 // callMCP encodes a Dictionary and decodes the response within source limits.
 //
-// Implements: J-15@1/AC-05.
+// Implements: J-15@1/AC-05, J-16@5/AC-22.
 func (f *frame) callMCP(call MCPCall, args []*object.Object) (*object.Object, error) {
 	tool, ok := args[0].Text()
 	if !ok || args[0].Class().Name() != "String" || tool == "" || args[1].Class().Name() != "Dictionary" {

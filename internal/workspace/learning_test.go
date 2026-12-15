@@ -14,7 +14,7 @@ import (
 
 // TestVerifiedBriefEditsAndLearning exercises private revisions, verified staging, and learned provenance.
 //
-// Verifies: J-12@1/AC-05, J-12@1/AC-06, J-12@1/AC-07.
+// Verifies: J-12@1/AC-05, J-12@1/AC-06, J-12@1/AC-07, J-16@1/AC-01.
 func TestVerifiedBriefEditsAndLearning(t *testing.T) {
 	requests := make(chan string, 4)
 	service := NewWithModelExecution(nil, "fake", func(_ context.Context, prompt string) (string, error) {
@@ -53,7 +53,7 @@ func TestVerifiedBriefEditsAndLearning(t *testing.T) {
 
 	run(2, "| p | Contexts add: 'Style' contents: 'Plain.'."+
 		" Contexts update: 'Style' content: [:text | text , ' Concise.']."+
-		" p := Prompt new: 'Review'. p addContext: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
+		" p := Prompt new task: 'Review'. p brief: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
 	select {
 	case prompt := <-requests:
 		if !strings.Contains(prompt, "(Style@2):\nPlain. Concise.") || strings.Contains(prompt, "Keep useful rules") {
@@ -69,7 +69,7 @@ func TestVerifiedBriefEditsAndLearning(t *testing.T) {
 		t.Fatal("a new Brief learned with Learn off")
 	}
 	check(t, service.SetBriefLearn("Style", true))
-	run(3, "| p | p := Prompt new: 'Review'. p addBrief: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
+	run(3, "| p | p := Prompt new task: 'Review'. p brief: 'Style' improving: 'Keep useful rules'. Model complete: p", agent.Succeeded)
 	<-requests // The completed foreground request.
 	select {
 	case request := <-requests:

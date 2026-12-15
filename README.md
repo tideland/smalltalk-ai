@@ -1,12 +1,34 @@
 # smalltalk-ai
 
 An incremental Go implementation of the Smalltalk AI IDE.
+
+**Pre-beta projects** can break across builds when classes or methods change.
+Save and reopen projects with the same build. Start a fresh project for
+the current demo. If STAI reports invalid provider settings after an update,
+move the old `.providers.json` out of the data directory and register providers again.
+
+Try [DemoBank](docs/demos.md#demobank) to fetch a fictional statement over
+MCP, extract 120 bookings with two Briefs and ask questions in a Workbench dialog.
+Ask about dollar bookings, then try “Show in GBP” to use the rate on each booking date.
+Use your model or an ACP agent to [compare Kiwi.com flights against savings](docs/demos.md#search-for-flights).
+
 The `cmd/stai` entry point provides a local Web UI, version output, and help. The object core under
 `internal/object` supports native methods, class inheritance, private instance
-slots, and Dictionary, Set, and OrderedCollection objects. `internal/project`
+slots, shared class variables, and Dictionary, Set, Bag, and OrderedCollection objects. `internal/project`
 saves and reopens local projects in bbolt databases.
 `internal/agent` executes bounded, cancellable native tasks with mandatory result
 verification and inspectable in-memory run records.
+
+Use [ACP agents](docs/ai.md#acp-agents) for one-shot requests or multi-turn
+sessions through trusted local adapters. Direct model access remains available.
+
+Build [structured prompts](docs/ai.md#prompts) with named inputs, rules,
+Briefs and an output format. See the [API migration guide](docs/ai.md#updating-existing-source)
+for saved queries. Try the [shared counter](docs/workbench.md#shared-counter)
+or explore [Number, Float, calendar values and local HTTP](internal/smalltalk/README.md#number).
+Read model or MCP text one value at a time with [ReadStream](internal/smalltalk/README.md#typed-text-reads).
+Use [Fraction](internal/smalltalk/README.md#fraction) for exact ratios such as `1 / 3`.
+Use `42 squared` for exact integer arithmetic and `42 sqrt` for a Float result.
 
 Requires Go 1.27 or later. Project storage uses pinned `go.etcd.io/bbolt v1.5.0`
 in pure Go; no database executable, native database library, or CGO is required.
@@ -79,24 +101,18 @@ record optional Web UI logs in a file.
 Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
 to move keyboard focus out of an editor.
 
-For the deterministic example, open a project, choose
-**Stage ReviewNotes example** in **Demos**, and save the project.
-Select **ReviewNotes run** in **Run Status** and click **Run**. This invokes
-`ReviewNotes new run` from the exact staged definition through the bounded Smalltalk
-interpreter and mandatory owned-result verifier without a model provider or key.
-The copied Inspector preview and Evaluations show the run result. Failed or
-cancelled source runs return project ownership automatically and keep their
-diagnostics in Evaluations. Use **Finish run** in **Run Status** after a successful
-run. **Accept verified result** stages the object and its execution record with a generated name.
-**Save Project** commits both.
-After reopening, load and run the exact source revision again. Run never saves or
-uses a dirty browser buffer. Replacing a named root requires confirmation.
+In **AI → Models**, choose [Add provider](docs/ai.md#models), enter a session
+key, retrieve the catalog and choose **Use model**. Choose **Add agent** to
+register a trusted local ACP adapter. These settings apply across projects.
+Re-enter provider keys after restarting STAI.
 
-The OpenAI ReviewNotes example uses an explicit `Model complete:` send to get a
-summary. Configure `OPENAI_API_KEY` and `OPENAI_MODEL` in the host environment
-before starting the IDE and confirm the request in the Workbench. The
-[OpenAI example in the guide](docs/demos.md#openai-reviewnotes)
-covers the default-model demo. For an explicit model, register a named
+To run [DemoBank](docs/demos.md), select a model there or configure
+`OPENAI_API_KEY` and `OPENAI_MODEL` at startup. Open a project, choose **Demos →
+Stage DemoBank**, select **DemoApplication run** in **Run Status** and
+click **Run**. Choose **Fetch** in the dialog. Save the project to keep
+its staged classes, Briefs and MCP connection.
+
+For an explicit model, register a named
 connection and choose it by connection ID and exact model ID in Smalltalk.
 See [model selection and Prompt composition](internal/smalltalk/README.md#run-inputs-and-json-object-mapping).
 

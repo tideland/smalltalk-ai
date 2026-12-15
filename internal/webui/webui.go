@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/acp"
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/mcp"
 	"github.com/tideland/smalltalk-ai/internal/object"
@@ -196,6 +197,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.commands.Lock()
 		defer s.commands.Unlock()
 	}
+	if command.Action == "ui-event" && r.Header.Get("Accept") == "application/x-ndjson" {
+		if command.ProjectID == "" || s.Service.Snapshot().ID != command.ProjectID {
+			http.Error(w, "project changed", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		encoder := json.NewEncoder(w)
+		publish := func(view object.UIView) error {
+			if err := encoder.Encode(map[string]any{"progress": view}); err != nil {
+				return err
+			}
+			return http.NewResponseController(w).Flush()
+		}
+		view, err := s.Service.DispatchUIProgress(r.Context(), command.Panel, command.Control, command.Name, command.Values, publish)
+		if err != nil {
+			_ = encoder.Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = encoder.Encode(map[string]any{"result": view})
+		return
+	}
 	result, err := s.execute(r.Context(), command)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -215,6 +237,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //
 // Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06.
 type command struct {
+	Base       string
+	Adapter    acp.Adapter
 	MCP        *mcp.Definition
 	Panel      object.ID
 	Control    object.ID
@@ -265,7 +289,7 @@ func (s *Server) path(name string) (string, error) {
 // Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
-	case "technical-tests", "run-technical-tests", "stage-numeric-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "create-ui-game", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "create-example", "create-model-example", "create-markdown-example", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
@@ -281,8 +305,6 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		return s.Service.TechnicalTests()
 	case "run-technical-tests":
 		return s.Service.RunTechnicalTests(ctx, c.Name, c.Source)
-	case "stage-numeric-tests":
-		return nil, s.Service.StageNumericTests()
 	case "historical-brief":
 		return s.Service.HistoricalBrief(c.Name, c.Brief)
 	case "launch-ui":
@@ -294,8 +316,6 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "close-ui":
 		s.Service.CloseUI(c.Panel)
 		return nil, nil
-	case "create-ui-game":
-		return nil, s.Service.StageUIGame()
 	case "brief-files":
 		entries, err := os.ReadDir(s.briefs)
 		if err != nil {
@@ -352,8 +372,8 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "cancel-brief-learning":
 		s.Service.CancelBriefLearning(c.Name)
 		return nil, nil
-	case "stage-daily-plan":
-		return nil, s.Service.StageDailyPlan(c.ProjectID, c.Name)
+	case "stage-bank":
+		return nil, s.Service.StageBank(c.ProjectID)
 	case "mcp-connections":
 		return s.Service.MCPConnections(c.ProjectID)
 	case "edit-mcp":
@@ -365,7 +385,20 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "providers":
 		return s.Service.Providers(), nil
 	case "register-provider":
-		return nil, s.Service.RegisterProvider(c.Name, c.Credential)
+		if c.Base == "" {
+			return nil, s.Service.RegisterProvider(c.Name, c.Credential)
+		}
+		return nil, s.Service.RegisterEndpoint(c.Name, c.Base, c.Credential)
+	case "default-model":
+		return nil, s.Service.SetDefaultModel(c.Name, c.Model)
+	case "remove-provider":
+		return nil, s.Service.RemoveProvider(c.Name)
+	case "check-agent":
+		return nil, s.Service.CheckAgent(c.Adapter)
+	case "add-agent":
+		return nil, s.Service.AddAgent(c.Adapter)
+	case "default-agent", "remove-agent":
+		return nil, s.Service.ChooseAgent(c.Name, c.Action == "remove-agent")
 	case "refresh-models":
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -449,39 +482,6 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		}
 		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
 		return nil, nil
-	case "create-markdown-example":
-		query, err := s.Service.StageMarkdownExample()
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"query": query}, nil
-	case "create-model-example":
-		query, executionAgent, err := s.Service.StageModelExample()
-		if err != nil {
-			return nil, err
-		}
-		s.logAction("staged OpenAI ReviewNotes queries and agent", query.Identifier)
-		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
-	case "create-example":
-		query, executionAgent, err := workspace.ExampleDefinition()
-		if err != nil {
-			return nil, err
-		}
-		if err = s.Service.Stage(query); err != nil {
-			return nil, err
-		}
-		if err = s.Service.Stage(executionAgent); err != nil {
-			return nil, err
-		}
-		entry, err := workspace.WithDemoEntry(query)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.Service.Stage(entry); err != nil {
-			return nil, err
-		}
-		s.logAction("staged example class and agent", query.Identifier)
-		return map[string]any{"query": query, "agent": executionAgent, "state": s.Service.Snapshot()}, nil
 	case "run-entry", "run":
 		selections := c.Briefs
 		if len(selections) == 0 && c.Brief != (agent.Reference{}) {
@@ -665,7 +665,7 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 		missing = append(missing, "OPENAI_MODEL")
 	}
 	if len(missing) > 0 {
-		app.logAction("OpenAI disabled; missing or blank in IDE process", strings.Join(missing, ", "))
+		app.logAction("No startup model configured, missing or blank in IDE process", strings.Join(missing, ", "))
 	}
 	server := &http.Server{Handler: app, ErrorLog: app.logger, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)

@@ -32,8 +32,9 @@ type ID uint64
 // Class describes a named class with an immutable superclass and slot layout.
 // Its zero value is invalid; create classes through Runtime.NewClass.
 //
-// Implements: J-02@1/AC-06, J-08@1/AC-01, J-14@1/AC-07.
+// Implements: J-02@1/AC-06, J-08@1/AC-01, J-14@1/AC-07, J-16@1.
 type Class struct {
+	shared     map[string]*Object
 	runtime    *Runtime
 	id         ID
 	name       string
@@ -202,8 +203,9 @@ func (a *Activation) SetSlot(name string, value *Object) error {
 // Use NewRuntime to initialize it, and do not copy it after initialization.
 // Its operations are not concurrency-safe.
 //
-// Implements: J-02@1, J-03@1, J-07@1/AC-02, J-13@1/AC-05, J-13@1/AC-09.
+// Implements: J-02@1, J-03@1, J-07@1/AC-02, J-13@1/AC-05, J-13@1/AC-09, J-16@1, J-16@4/AC-16.
 type Runtime struct {
+	services                                          map[string]*Class
 	scope                                             string
 	next                                              ID
 	classes                                           map[string]*Class
@@ -212,6 +214,7 @@ type Runtime struct {
 	falseObject                                       *Object
 	blockClass                                        *Class
 	uiClasses                                         map[string]*Class
+	agentClass, sessionClass                          *Class
 	promptClass, modelHandleClass                     *Class
 	jsonClass                                         *Class
 	dataSourceClass, fileSystemClass, fileStreamClass *Class
@@ -219,7 +222,7 @@ type Runtime struct {
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@12/AC-42, J-16@14/AC-48.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -236,8 +239,12 @@ func NewRuntime() *Runtime {
 	r.installCollectionClasses(root)
 	r.installBlocks(root)
 	r.installPrompt(root)
+	r.agentClass = &Class{runtime: r, name: "Agent", superclass: root, sealed: true}
+	r.sessionClass = &Class{runtime: r, name: "AgentSession", superclass: root, sealed: true}
 	r.modelHandleClass = &Class{runtime: r, name: "Model", superclass: root, sealed: true}
-	r.installJSONDocument(root)
+	r.installServices(root)
+	r.installJSONDocument(r.services["Encoding"])
+	r.services["JSONDocument"] = r.jsonClass
 	r.installDataSources(root)
 	r.installUI(root)
 	r.installJSONMapping(root)
@@ -248,6 +255,11 @@ func NewRuntime() *Runtime {
 	r.newClass("LargeInteger", r.classes["Integer"], true)
 	r.newClass("Decimal", root, true)
 	r.installTestCase(root)
+	r.installFloat(root)
+	r.installBag()
+	r.installCalendar(root)
+	r.installNumber(root)
+	r.installFraction()
 	r.addNative(root, "error:", 1, func(a *Activation) (*Object, error) {
 		text, ok := a.args[0].Text()
 		if !ok || a.args[0].class != r.classes["String"] {
@@ -282,9 +294,12 @@ func (r *Runtime) newClass(name string, superclass *Class, sealed bool) *Class {
 
 // Class finds a registered class by its exact name.
 //
-// Implements: J-02@1/AC-06, J-11@3/AC-13, J-13@1/AC-09, J-14@1/AC-07.
+// Implements: J-02@1/AC-06, J-11@3/AC-13, J-13@1/AC-09, J-14@1/AC-07, J-16@1.
 func (r *Runtime) Class(name string) (*Class, bool) {
 	if c := r.classes[name]; c != nil {
+		return c, true
+	}
+	if c := r.services[name]; c != nil {
 		return c, true
 	}
 	if c := r.uiClasses[name]; c != nil {
@@ -323,7 +338,7 @@ func (r *Runtime) NewClass(name string, superclass *Class, slots ...string) (*Cl
 			return nil, fmt.Errorf("%w: slot %q", ErrDefinition, slot)
 		}
 		for c := superclass; c != nil; c = c.superclass {
-			if c.slots[slot] {
+			if c.slots[slot] || c.shared[slot] != nil {
 				return nil, fmt.Errorf("%w: inherited slot %q", ErrDefinition, slot)
 			}
 		}
@@ -375,13 +390,16 @@ func (r *Runtime) newObject(c *Class, payload any) *Object {
 
 // New allocates an ordinary object or an ordered collection with initialized storage.
 //
-// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03, J-14@1/AC-07.
+// Implements: J-02@1/AC-02, J-02@1/AC-06, J-08@1/AC-03, J-14@1/AC-07, J-16@1/AC-04.
 func (r *Runtime) New(c *Class) (*Object, error) {
 	if c != nil && r.uiClasses[c.name] == c && !c.abstract {
 		return r.newUI(c), nil
 	}
 	if err := r.checkClass(c); err != nil {
 		return nil, err
+	}
+	if c == r.classes["Bag"] {
+		return r.newObject(c, make(dictionary)), nil
 	}
 	if c.sealed || c.abstract {
 		return nil, fmt.Errorf("%w: %s does not support new", ErrClass, c.name)
@@ -475,7 +493,7 @@ func checkTextOperand(value *Object) error {
 // SendContext dispatches a message while making the supplied context available to methods.
 // It otherwise preserves Send ownership, arity, inheritance, and result checks.
 //
-// Implements: J-06@1/AC-02, J-06@1/AC-05, J-06@1/AC-06, J-12@1/AC-08.
+// Implements: J-06@1/AC-02, J-06@1/AC-05, J-06@1/AC-06, J-12@1/AC-08, J-16@1/AC-02, J-16@14/AC-48.
 func (r *Runtime) SendContext(ctx context.Context, receiver *Object, selector string, args ...*Object) (*Object, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrDefinition)
@@ -497,6 +515,17 @@ func (r *Runtime) SendContext(ctx context.Context, receiver *Object, selector st
 		for _, arg := range args {
 			if err := checkTextOperand(arg); err != nil {
 				return nil, err
+			}
+		}
+	}
+	if len(args) == 1 && strings.Contains(" + - * / // = ~= < <= > >= ", " "+selector+" ") {
+		switch receiver.class.name {
+		case "Integer", "LargeInteger", "Decimal":
+			switch args[0].class.name {
+			case "Fraction":
+				return r.ratioBinary(receiver, selector, args[0])
+			case "Float":
+				return r.floatBinary(receiver, selector, args[0])
 			}
 		}
 	}

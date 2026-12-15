@@ -7,7 +7,7 @@ import (
 
 // decodeJSON evaluates the argument and charges library parsing to the source run.
 //
-// Implements: J-10@5/AC-16, J-11@5/AC-17.
+// Implements: J-10@5/AC-16, J-11@5/AC-17, J-16@1/AC-06.
 func (f *frame) decodeJSON(argument expr, depth int) (*object.Object, error) {
 	value, err := f.eval(argument, depth)
 	if err != nil {

@@ -31,3 +31,23 @@ func TestProviderRegistration(t *testing.T) {
 		t.Fatalf("unexpected restored connection: %+v", connections)
 	}
 }
+
+// TestProviderSettingsFormat rejects obsolete settings without rewriting them.
+//
+// Verifies: J-16@13/AC-47.
+func TestProviderSettingsFormat(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".providers.json")
+	const old = `["team"]`
+	check(t, os.WriteFile(path, []byte(old), 0600))
+	s := NewWithSourceExecution(nil)
+	defer s.Shutdown()
+	if err := s.ConfigureProviders(root, ""); err == nil {
+		t.Fatal("accepted obsolete settings")
+	}
+	data, err := os.ReadFile(path)
+	check(t, err)
+	if string(data) != old {
+		t.Fatal("settings changed")
+	}
+}

@@ -186,6 +186,8 @@ func roundedQuotient(num, den *big.Int, mode string) (*big.Int, error) {
 }
 
 // InstallDecimalProtocol registers exact arithmetic and explicit rounding.
+//
+// Implements: J-16@12/AC-43.
 func (r *Runtime) InstallDecimalProtocol() {
 	for _, selector := range []string{"+", "-", "*", "<", "<=", ">", ">="} {
 		r.InstallLibraryMethod("Decimal", selector, 1, func(a *Activation) (*Object, error) {
@@ -217,7 +219,7 @@ func (r *Runtime) InstallDecimalProtocol() {
 			}
 		})
 	}
-	for _, selector := range []string{"asString", "scale", "precision", "normalized", "abs", "negated", "isZero", "isPositive", "isNegative", "asIntegerExact"} {
+	for _, selector := range []string{"asString", "scale", "precision", "normalized", "asIntegerExact"} {
 		r.InstallLibraryMethod("Decimal", selector, 0, func(a *Activation) (*Object, error) {
 			d := a.receiver.payload.(decimal)
 			switch selector {
@@ -229,16 +231,6 @@ func (r *Runtime) InstallDecimalProtocol() {
 				return r.Integer(int64(len(strings.TrimPrefix(d.coefficient.Text(10), "-")))), nil
 			case "normalized":
 				return r.newObject(a.receiver.class, d.normalized()), nil
-			case "abs":
-				return r.newDecimal(new(big.Int).Abs(d.coefficient), d.scale)
-			case "negated":
-				return r.newDecimal(new(big.Int).Neg(d.coefficient), d.scale)
-			case "isZero":
-				return r.Boolean(d.coefficient.Sign() == 0), nil
-			case "isPositive":
-				return r.Boolean(d.coefficient.Sign() > 0), nil
-			case "isNegative":
-				return r.Boolean(d.coefficient.Sign() < 0), nil
 			default:
 				d = d.normalized()
 				if d.scale != 0 {

@@ -205,11 +205,13 @@ func (s *Service) startLearning(input *learningInput, run agent.Record) {
 		model = object.ModelHandle{Connection: "environment", Model: s.model}
 	}
 	s.providers.mu.Lock()
+	base := s.providers.connections[model.Connection].Base
 	key := s.providers.keys[model.Connection]
 	s.providers.mu.Unlock()
 	var complete smalltalk.TextCompletion
 	if key != "" {
-		complete = openai.NewCompletion(key, model.Model)
+		send := openai.At(base, key, model.Model)
+		complete = func(ctx context.Context, prompt string) (string, error) { return send(ctx, prompt, nil) }
 	} else if input.handle.Connection == "" || input.handle.Connection == "environment" {
 		complete = s.complete
 	}

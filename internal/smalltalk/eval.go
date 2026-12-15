@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
@@ -175,7 +176,7 @@ func (f *frame) lexical(name string) *frame {
 
 // assign updates a captured temporary or defining-class slot and rejects argument writes.
 //
-// Implements: J-06@1/AC-02, J-07@1/AC-02.
+// Implements: J-06@1/AC-02, J-07@1/AC-02, J-16@1/AC-03.
 func (f *frame) assign(name string, value *object.Object) error {
 	if scope := f.lexical(name); scope != nil {
 		if scope.args[name] == nil {
@@ -184,6 +185,8 @@ func (f *frame) assign(name string, value *object.Object) error {
 		}
 	} else if f.activation != nil && f.slots[name] {
 		return f.activation.SetSlot(name, value)
+	} else if f.activation != nil && f.activation.Shared(name, value) != nil {
+		return nil
 	}
 	return fmt.Errorf("cannot assign to %s", name)
 }
@@ -242,7 +245,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -261,6 +264,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	case "string":
 		return f.rt.String(e.text), nil
 	case "int":
+		if strings.ContainsAny(e.text, ".eE") {
+			return f.rt.FloatClass("fromString:", f.rt.String(e.text))
+		}
 		return f.rt.ParseInteger(e.text)
 	case "symbol":
 		return f.rt.Symbol(e.text), nil
@@ -291,6 +297,11 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if f.activation != nil && f.slots[e.text] {
 			return f.activation.Slot(e.text)
 		}
+		if f.activation != nil {
+			if v := f.activation.Shared(e.text, nil); v != nil {
+				return v, nil
+			}
+		}
 		if _, exists := f.rt.Class(e.text); exists {
 			return nil, fmt.Errorf("class receiver is only valid for %s new", e.text)
 		}
@@ -300,6 +311,49 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		return nil, fmt.Errorf("unknown variable %s", e.text)
 	case "send":
 		if class, ok := f.className(e.args[0]); ok {
+			if class == "HTTPClient" || class == "HTTPServer" {
+				if c, _ := f.rt.Class(class); c.IsService() {
+					return f.httpMessage(class, e, depth)
+				}
+			}
+			if class == "ReadStream" && e.text == "on:" {
+				if c, _ := f.rt.Class(class); c.IsService() {
+					input, err := f.eval(e.args[1], depth)
+					if err != nil {
+						return nil, err
+					}
+					return f.openTextStream(input)
+				}
+			}
+			reading := e.text == "readFrom:" || e.text == "readFrom:ifFail:"
+			constructor := class == "Float" || class == "Date" || class == "Time" || class == "DateTime" || class == "Duration"
+			if constructor || (reading && tokenPatterns[class] != nil) || (class == "Fraction" && e.text == "fromString:") {
+				var args []*object.Object
+				for _, arg := range e.args[1:] {
+					v, err := f.eval(arg, depth)
+					if err != nil {
+						return nil, err
+					}
+					args = append(args, v)
+				}
+				if reading {
+					v, err := f.readToken(class, args[0])
+					if err != nil && len(args) == 2 {
+						return f.rt.SendContext(f.ctx, args[1], "value")
+					}
+					return v, err
+				}
+				if class == "Fraction" {
+					if args[0].Class().Name() != "String" {
+						return nil, errors.New("Fraction fromString: requires a String")
+					}
+					return f.readToken(class, args[0])
+				}
+				if class == "Float" {
+					return f.rt.FloatClass(e.text, args...)
+				}
+				return f.rt.Calendar(class, e.text, args...)
+			}
 			if value, handled, err := f.definitionMessage(class, e, depth); handled {
 				return value, err
 			}
@@ -320,6 +374,13 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if name, ok := f.className(e.args[0]); ok {
 			if _, shadowed := f.rt.Class(name); !shadowed {
 				switch {
+				case name == "Agent" && e.text == "isConfigured":
+					scope := f.budget.briefAccess.Agents
+					return f.rt.Boolean(scope != nil && scope.ConfigError == nil && len(scope.Adapters) > 0), nil
+				case name == "Agents" && e.text == "choose:":
+					return f.chooseAgent(e.args[1], depth)
+				case name == "Agent" && (e.text == "complete:" || e.text == "complete:ifUnavailable:" || e.text == "newSession"):
+					return f.agentMessage(nil, object.AgentHandle{}, e, depth)
 				case name == "MCP" && e.text == "connectionNamed:":
 					return f.mcpConnection(e.args[1], depth)
 				case (name == "Briefs" || name == "Contexts") && (e.text == "add:contents:" || e.text == "update:content:"):
@@ -342,22 +403,18 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 				return f.chooseModel(e, depth)
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "Prompt" && e.text == "new:" {
+		if name, ok := f.className(e.args[0]); ok && name == "Prompt" && e.text == "new" {
 			if _, exists := f.rt.Class(name); !exists {
-				text, err := f.eval(e.args[1], depth)
-				if err != nil {
-					return nil, err
-				}
-				return f.rt.NewPrompt(text, MaxPromptBytes)
+				return f.rt.NewPrompt(MaxPromptBytes)
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "decode:" {
-			if _, exists := f.rt.Class(name); !exists {
+		if name, ok := f.className(e.args[0]); ok && name == "JSONDecoder" && e.text == "decode:" {
+			if c, exists := f.rt.Class(name); !exists || c.IsService() {
 				return f.decodeJSON(e.args[1], depth)
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "JSON" && e.text == "encode:" {
-			if _, exists := f.rt.Class(name); !exists {
+		if name, ok := f.className(e.args[0]); ok && name == "JSONEncoder" && e.text == "encode:" {
+			if c, exists := f.rt.Class(name); !exists || c.IsService() {
 				value, err := f.eval(e.args[1], depth)
 				if err != nil {
 					return nil, err
@@ -424,6 +481,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		if err != nil {
 			return nil, err
 		}
+		if h, ok := recv.AgentHandle(); ok && (e.text == "newSession" || e.text == "complete:" || e.text == "close") {
+			return f.agentMessage(recv, h, e, depth)
+		}
 		if handle, ok := recv.ModelHandle(); ok && e.text == "complete:" {
 			return f.complete(e.args[1], depth, handle)
 		}
@@ -433,6 +493,58 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+		if recv.Class().Name() == "Float" {
+			switch e.text {
+			case "printOn:base:", "absPrintExactlyOn:base:", "absPrintInexactlyOn:base:", "absPrintOn:base:digitCount:":
+				base, _ := args[1].Integer()
+				var digits int64
+				if len(args) == 3 {
+					digits, _ = args[2].Integer()
+					if digits < 1 {
+						return nil, errors.New("expected positive digit count")
+					}
+				}
+				s, err := recv.FloatDigits(base, digits, e.text != "printOn:base:")
+				if err != nil {
+					return nil, err
+				}
+				text := f.rt.String(s)
+				if stream, ok := f.budget.streams[args[0]]; ok {
+					_, err = f.streamMessage(args[0], stream, "nextPutAll:", []*object.Object{text})
+				} else {
+					_, err = f.rt.SendContext(f.ctx, args[0], "nextPutAll:", text)
+				}
+				return recv, err
+			}
+		}
+		if e.text == "refresh" && f.budget.uiEvent {
+			if view, ok := object.PanelView(recv); ok {
+				if refresh := f.budget.briefAccess.Refresh; refresh != nil {
+					return recv, refresh(view)
+				}
+				return recv, nil
+			}
+		}
+		if call, ok := f.budget.mcp[recv]; ok && (e.text == "inputSchemaFor:" || e.text == "inputSchemaFor:ifUnavailable:") {
+			tool, valid := args[0].Text()
+			if !valid || args[0].Class().Name() != "String" || tool == "" {
+				return nil, errors.New("inputSchemaFor: requires a tool name String")
+			}
+			recoverable := e.text == "inputSchemaFor:ifUnavailable:"
+			if recoverable {
+				if err := f.rt.ValidateBlock(args[1], 1); err != nil {
+					return nil, err
+				}
+			}
+			schema, err := call(f.ctx, tool, nil)
+			if err != nil {
+				if recoverable && f.ctx.Err() == nil {
+					return f.rt.SendContext(f.ctx, args[1], "value:", f.rt.String(err.Error()))
+				}
+				return nil, err
+			}
+			return f.rt.String(string(schema)), nil
 		}
 		if call, ok := f.budget.mcp[recv]; ok && e.text == "callTool:arguments:" {
 			return f.callMCP(call, args)
@@ -457,9 +569,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 
 // className recognizes the syntactic class receiver form permitted by the subset.
 //
-// Implements: J-06@1/AC-01, J-07@1/AC-02.
+// Implements: J-06@1/AC-01, J-07@1/AC-02, J-16@1/AC-03.
 func (f *frame) className(e expr) (string, bool) {
-	if e.kind == "name" && f.lexical(e.text) == nil && !f.slots[e.text] {
+	if e.kind == "name" && f.lexical(e.text) == nil && !f.slots[e.text] && (f.activation == nil || f.activation.Shared(e.text, nil) == nil) {
 		if _, ok := f.namedRoot(e.text); ok {
 			return "", false
 		}

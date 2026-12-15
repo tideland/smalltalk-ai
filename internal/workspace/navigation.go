@@ -23,8 +23,9 @@ type Navigation struct {
 
 // CompletionReference identifies the model and exact Brief revisions sent in one call.
 //
-// Implements: J-12@1/AC-05.
+// Implements: J-12@1/AC-05, J-16@4/AC-16.
 type CompletionReference struct {
+	Provider          string `json:",omitempty"`
 	Connection, Model string
 	Briefs            []agent.Reference
 }
@@ -43,18 +44,32 @@ type SavedExecution struct {
 
 // ModelConfiguration identifies the supported provider and its configured model, if any.
 //
-// Implements: J-10@1/AC-06, J-10@2/AC-08.
+// Implements: J-10@1/AC-06, J-10@2/AC-08, J-16@4/AC-15.
 type ModelConfiguration struct {
+	Connection      string   `json:",omitempty"`
+	Agents          []string `json:",omitempty"`
+	AgentError      string   `json:",omitempty"`
 	Provider, Model string
 }
 
 // ModelConfiguration reports configured execution without contacting the provider.
 //
-// Implements: J-10@1/AC-06, J-10@2/AC-08.
+// Implements: J-10@1/AC-06, J-10@2/AC-08, J-16@4/AC-15.
 func (s *Service) ModelConfiguration() ModelConfiguration {
 	config := ModelConfiguration{Provider: "OpenAI"}
-	if s.complete != nil {
-		config.Model = strings.TrimSpace(s.model)
+	if s.adapterError != nil {
+		config.AgentError = s.adapterError.Error()
+	}
+	for _, a := range s.activeAgents() {
+		config.Agents = append(config.Agents, a.Name)
+	}
+	handle, complete, _ := s.defaultModel()
+	if complete != nil || handle.Connection != "environment" {
+		config.Model = strings.TrimSpace(handle.Model)
+	}
+	if handle.Provider != "" {
+		config.Connection = handle.Connection
+		config.Provider = handle.Provider
 	}
 	return config
 }

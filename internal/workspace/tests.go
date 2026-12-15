@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
-	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
@@ -158,22 +157,4 @@ func (s *Service) runTechnicalTest(ctx context.Context, test TechnicalTest, clas
 	}
 	record("tearDown", invoke("tearDown"))
 	return result
-}
-
-// StageNumericTests installs an example suite for integer promotion and decimal rounding.
-func (s *Service) StageNumericTests() error {
-	definition := smalltalk.Definition{
-		Schema: smalltalk.Schema, Class: "ExactNumbersTest", Superclass: "TestCase",
-		Workspace: "ExactNumbersTest new",
-		Methods: []smalltalk.Method{
-			{Protocol: "tests", Selector: "testIntegerPromotion", Source: "testIntegerPromotion\n    self assert: (9223372036854775807 + 1) asString equals: '9223372036854775808'"},
-			{Protocol: "tests", Selector: "testFloorDivision", Source: "testFloorDivision\n    self assert: (-9223372036854775809 // 2) equals: -4611686018427387905"},
-			{Protocol: "tests", Selector: "testDecimalRounding", Source: "testDecimalRounding\n    | amount |\n    amount := Decimal fromString: '2.5'.\n    self assert: (amount roundToScale: 0 rounding: #halfEven) asString equals: '2'"},
-		},
-	}
-	text, err := smalltalk.Encode(definition)
-	if err != nil {
-		return err
-	}
-	return s.Stage(project.Revision{Kind: "query", Identifier: "exact-numbers-test", Version: 1, Text: text})
 }

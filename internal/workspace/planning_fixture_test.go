@@ -1,5 +1,4 @@
-// Package mcpfixture provides a deterministic MCP server for the Daily Plan example.
-package mcpfixture
+package workspace
 
 import (
 	"encoding/json"
@@ -46,10 +45,10 @@ var notes = []item{
 	{"2026-12-12", "Review tomorrow's tasks", "09:00", 540, "work", false},
 }
 
-// ServeHTTP implements the stateless Streamable HTTP fixture protocol.
+// servePlanningFixture implements the stateless Streamable HTTP fixture protocol.
 //
 // Implements: J-15@1/AC-06.
-func ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func servePlanningFixture(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

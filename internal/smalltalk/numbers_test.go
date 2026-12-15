@@ -86,7 +86,9 @@ func TestDecimalRounding(t *testing.T) {
 	}
 }
 
-// TestExactNumbersReopen verifies both numeric representations through the project database.
+// TestExactNumbersReopen verifies exact numbers through the project database.
+//
+// Verifies: J-16@14/AC-48.
 func TestExactNumbersReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "numbers.db")
 	p, err := project.Create(path, nil)
@@ -95,7 +97,7 @@ func TestExactNumbersReopen(t *testing.T) {
 	}
 	defer p.Close()
 	for name, source := range map[string]string{
-		"integer": "9223372036854775807 + 1",
+		"fraction": "-6 / 8", "integer": "9223372036854775807 + 1",
 		"decimal": "Decimal fromString: '9223372036854775808.0300'",
 	} {
 		value, err := Execute(context.Background(), p.Runtime(), source, "numbers@1")
@@ -117,7 +119,7 @@ func TestExactNumbersReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	for name, want := range map[string]string{"integer": "9223372036854775808", "decimal": "9223372036854775808.0300"} {
+	for name, want := range map[string]string{"fraction": "-3/4", "integer": "9223372036854775808", "decimal": "9223372036854775808.0300"} {
 		value, ok := p.Root(name)
 		if !ok {
 			t.Fatalf("missing root %s", name)

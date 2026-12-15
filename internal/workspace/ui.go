@@ -7,20 +7,19 @@ import (
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
-	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
 // LaunchUI evaluates a Workspace expression and validates its project changes.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-16@4/AC-17.
 func (s *Service) LaunchUI(ctx context.Context, source string, ref agent.Reference) (object.UIView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return object.UIView{}, err
 	}
-	s.panel = nil
+	s.clearPanel()
 	rollback := s.project.SourceRollback()
 	if ref.Identifier != "" {
 		revision, ok := s.project.Revision("query", ref.Identifier, ref.Version)
@@ -83,12 +82,12 @@ func (s *Service) OpenRunUI(runID uint64) (object.UIView, error) {
 
 // CloseUI releases the matching interface and its callback bindings.
 //
-// Implements: J-14@1/AC-07.
+// Implements: J-14@1/AC-07, J-16@4/AC-17.
 func (s *Service) CloseUI(id object.ID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if view, ok := object.PanelView(s.panel); ok && view.ID == id {
-		s.panel = nil
+		s.clearPanel()
 	}
 }
 
@@ -96,6 +95,13 @@ func (s *Service) CloseUI(id object.ID) {
 //
 // Implements: J-14@1/AC-07.
 func (s *Service) DispatchUI(ctx context.Context, panel, control object.ID, selection string, values map[object.ID]string) (object.UIView, error) {
+	return s.DispatchUIProgress(ctx, panel, control, selection, values, nil)
+}
+
+// DispatchUIProgress publishes intermediate panel snapshots while retaining exclusive ownership.
+//
+// Implements: J-16@2/AC-11, J-16@4/AC-17.
+func (s *Service) DispatchUIProgress(ctx context.Context, panel, control object.ID, selection string, values map[object.ID]string, publish func(object.UIView) error) (object.UIView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
@@ -110,17 +116,44 @@ func (s *Service) DispatchUI(ctx context.Context, panel, control object.ID, sele
 	if err != nil {
 		return object.UIView{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	files, closeFiles := s.runFiles(s.state.DataDirectory, s.state.Path)
 	defer closeFiles()
 	rollback := s.project.SourceRollback()
 	previousWrite := s.fileWrite
 	edits := newBriefEdits(s.project)
-	_, err = smalltalk.InvokeUIBlock(ctx, rt, block, args, files, s.uiAccess(edits),
+	access := s.uiAccess(edits)
+	resolve, closeMCP := sourceMCP(s.project)
+	defer closeMCP(ctx)
+	access.MCP = resolve
+	if s.panelAgents == nil {
+		s.panelAgents = s.agentScope()
+	} else {
+		s.panelAgents.Adapters = s.activeAgents()
+	}
+	access.Agents = s.panelAgents
+	access.Refresh = func(v object.UIView) error {
+		if v.ID != panel {
+			return errors.New("cannot refresh a different panel")
+		}
+		if publish != nil {
+			return publish(v)
+		}
+		return nil
+	}
+	_, complete, _ := s.defaultModel()
+	access.SelectModel = func(h object.ModelHandle) (smalltalk.TextCompletion, error) {
+		stream, err := s.providerCompletion(h.Connection, h.Model)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, text string) (string, error) { return stream(ctx, text, nil) }, nil
+	}
+	_, err = smalltalk.InvokeUIBlock(ctx, rt, block, args, files, complete, access,
 		smalltalk.TranscriptOutput{Append: s.appendTranscript, Clear: s.clearTranscript})
 	if err = s.finishUI(edits, rollback, previousWrite, err); err != nil {
-		s.panel = nil
+		s.clearPanel()
 		return object.UIView{}, err
 	}
 	view, _ = object.PanelView(s.panel)
@@ -158,31 +191,15 @@ func (s *Service) finishUI(edits *briefEdits, rollback func(), previousWrite *fi
 	return nil
 }
 
-// StageUIGame stages the example with both Workspace and Run Status entry points.
-//
-// Implements: J-14@1/AC-08.
-func (s *Service) StageUIGame() error {
-	def := smalltalk.Definition{
-		Schema: smalltalk.Schema, Class: "TrafficSignalGame", Superclass: "Object",
-		Workspace: "TrafficSignalGame new run",
-		Methods:   []smalltalk.Method{{Protocol: "execution", Selector: "run", Source: trafficSignalGame}},
-	}
-	value, err := smalltalk.Encode(def)
-	if err != nil {
-		return err
-	}
-	return s.Stage(project.Revision{Kind: "query", Identifier: "traffic-signal-game", Version: 1, Text: value})
-}
-
 // uiClassReferences describes transient classes without adding them to snapshots.
 //
 // Implements: J-14@1/AC-07.
 func uiClassReferences() []ClassRevision {
 	return []ClassRevision{
 		{Class: "UI", Superclass: "Object", Builtin: true, Methods: fileReferences("UI",
-			[]string{"appearance", "text: label", "foreground: color", "background: color"})},
+			[]string{"appearance", "show", "hide", "text: label", "foreground: color", "background: color"})},
 		{Class: "UIPanel", Superclass: "UI", Builtin: true, Methods: fileReferences("UIPanel",
-			[]string{"layout", "paddingX: horizontal y: vertical", "columns: columns rows: rows", "add: control column: column row: row width: width height: height"})},
+			[]string{"layout", "refresh", "paddingX: horizontal y: vertical", "columns: columns rows: rows", "add: control column: column row: row width: width height: height"})},
 		{Class: "UITextInput", Superclass: "UI", Builtin: true, Methods: fileReferences("UITextInput",
 			[]string{"accessing", "value", "value: text"})},
 		{Class: "UIButton", Superclass: "UI", Builtin: true, Methods: fileReferences("UIButton",
@@ -196,53 +213,18 @@ func uiClassReferences() []ClassRevision {
 	}
 }
 
-const trafficSignalGame = `run
-    | panel light score output red amber green choose round expected |
-    panel := UIPanel new.
-    panel text: 'Traffic Signal'.
-    panel columns: 6 rows: 4.
-    light := UIIndicator new.
-    light text: 'Red'.
-    light background: '#b42318'.
-    light foreground: 'white'.
-    output := UITextOutput new.
-    output text: 'Choose the action that matches the signal.'.
-    score := UIProgressBar new.
-    score maximum: 3.
-    score text: 'Signals matched'.
-    round := 0.
-    expected := 'Stop'.
-    choose := [:guess |
-        round < 3 ifTrue: [
-            (guess = expected)
-                ifTrue: [
-                    round := round + 1.
-                    score progress: round.
-                    round = 1 ifTrue: [
-                        light text: 'Green'.
-                        light background: '#18713d'.
-                        expected := 'Go'.
-                        output text: 'Correct. Match the next signal.'].
-                    round = 2 ifTrue: [
-                        light text: 'Amber'.
-                        light background: '#a15c00'.
-                        expected := 'Wait'.
-                        output text: 'Correct. One signal left.'].
-                    round = 3 ifTrue: [output text: 'You matched all three signals.']]
-                ifFalse: [output text: 'Try again. Match the current signal.']]].
-    red := UIButton new.
-    red text: 'Stop'.
-    red onAction: [choose value: 'Stop'].
-    amber := UIButton new.
-    amber text: 'Wait'.
-    amber onAction: [choose value: 'Wait'].
-    green := UIButton new.
-    green text: 'Go'.
-    green onAction: [choose value: 'Go'].
-    panel add: light column: 1 row: 1 width: 6 height: 1.
-    panel add: red column: 1 row: 2 width: 2 height: 1.
-    panel add: amber column: 3 row: 2 width: 2 height: 1.
-    panel add: green column: 5 row: 2 width: 2 height: 1.
-    panel add: output column: 1 row: 3 width: 6 height: 1.
-    panel add: score column: 1 row: 4 width: 6 height: 1.
-    ^ panel`
+// agentScope allocates a private session registry for one owner.
+//
+// Implements: J-16@4/AC-17.
+func (s *Service) agentScope() *smalltalk.AgentScope {
+	return &smalltalk.AgentScope{Adapters: s.activeAgents(), ConfigError: s.adapterError}
+}
+
+// clearPanel disposes retained ACP sessions before dropping the panel.
+//
+// Implements: J-16@4/AC-17.
+func (s *Service) clearPanel() {
+	s.panelAgents.Close()
+	s.panelAgents = nil
+	s.panel = nil
+}

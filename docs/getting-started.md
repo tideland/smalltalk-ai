@@ -37,4 +37,4 @@ Open the full **Workspace** URL printed in the terminal. The IDE creates
    and click **Run**. Open the **Transcript** tab to see `Hello, world!`.
 6. Click **Finish run**, then **Project Manager → Save** to keep the project.
 
-Continue with the [Workbench guide](workbench.md) or try the [bundled demos](demos.md).
+Continue with the [Workbench guide](workbench.md) or try the [DemoBank walkthrough](demos.md).

@@ -71,14 +71,10 @@ func TestBriefExchangeCommands(t *testing.T) {
 // TestTechnicalTestCommands verifies the staged demo and filtered execution through HTTP.
 func TestTechnicalTestCommands(t *testing.T) {
 	app := fixture(t)
-	for _, c := range []command{
-		{Action: "create", Name: "tests.db"},
-		{Action: "stage-numeric-tests"},
-	} {
-		if response := request(t, app, c); response.Code != 200 {
-			t.Fatalf("%s: %s", c.Action, response.Body)
-		}
+	if r := request(t, app, command{Action: "create", Name: "tests.db"}); r.Code != 200 {
+		t.Fatal(r.Body)
 	}
+	stageFixture(t, app, "numeric")
 	response := request(t, app, command{Action: "technical-tests"})
 	var tests []struct{ Class, Selector string }
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &tests) != nil || len(tests) != 3 {

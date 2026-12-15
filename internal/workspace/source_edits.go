@@ -13,10 +13,10 @@ const applicationRootPrefix = "__application_"
 
 // projectSource resolves and stages source edits while the runner owns the project.
 //
-// Implements: J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-13@1/AC-05, J-13@1/AC-07, J-16@1/AC-03.
 func projectSource(p *project.Project) smalltalk.ProjectSource {
 	return smalltalk.ProjectSource{
-		Subclass: func(parent, name string, slots []string) error {
+		Subclass: func(parent, name string, slots, shared []string) error {
 			if _, exists := p.Runtime().Class(name); exists {
 				return fmt.Errorf("class %s already exists", name)
 			}
@@ -39,7 +39,7 @@ func projectSource(p *project.Project) smalltalk.ProjectSource {
 				}
 			}
 			return stageSourceEdit(p, "dynamic-"+name, 1, smalltalk.Definition{
-				Schema: smalltalk.Schema, Class: name, Superclass: parent, Slots: slots, Workspace: name + " new",
+				Schema: smalltalk.Schema, Class: name, Superclass: parent, Slots: slots, ClassVariables: shared, Workspace: name + " new",
 			})
 		},
 		Install: func(name string, method smalltalk.Method) error {

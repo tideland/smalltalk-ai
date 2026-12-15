@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tideland/smalltalk-ai/internal/mcpfixture"
 	"io"
 	"net"
 	"net/http"
@@ -101,6 +102,12 @@ func Open(ctx context.Context, d Definition) (*Session, error) {
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+	if d.Endpoint == mcpfixture.BankEndpoint {
+		if token != "" {
+			return nil, errors.New("DemoBank does not use credentials")
+		}
+		s.client.Transport = mcpfixture.BankTransport{}
+	}
 	result, err := s.post(ctx, "initialize", map[string]any{
 		"protocolVersion": "2025-11-25", "capabilities": map[string]any{},
 		"clientInfo": map[string]string{"name": "stai", "version": "1"},
@@ -212,7 +219,7 @@ func (s *Session) Call(ctx context.Context, name string, args json.RawMessage) (
 
 // post sends a JSON-RPC request and reads its matching JSON or SSE response.
 //
-// Implements: J-15@1/AC-04.
+// Implements: J-15@1/AC-04, J-16@7/AC-28.
 func (s *Session) post(ctx context.Context, method string, params any, notification bool) (json.RawMessage, error) {
 	message := map[string]any{"jsonrpc": "2.0", "method": method}
 	if params != nil {
@@ -243,6 +250,12 @@ func (s *Session) post(ctx context.Context, method string, params any, notificat
 	defer response.Body.Close()
 	if notification && response.StatusCode == http.StatusAccepted {
 		return nil, nil
+	}
+	if response.StatusCode == http.StatusForbidden {
+		if strings.EqualFold(response.Header.Get("Cf-Mitigated"), "challenge") {
+			return nil, fmt.Errorf("MCP %s returned HTTP 403. Cloudflare requires a browser challenge that the MCP client cannot complete.", method)
+		}
+		return nil, fmt.Errorf("MCP %s returned HTTP 403. The endpoint denied access.", method)
 	}
 	if response.StatusCode != http.StatusOK || notification {
 		return nil, fmt.Errorf("MCP %s returned HTTP %d", method, response.StatusCode)

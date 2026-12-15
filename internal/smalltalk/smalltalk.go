@@ -31,15 +31,16 @@ const (
 
 // Definition is the versioned JSON envelope stored in query revision text.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-04, J-11@1/AC-08.
+// Implements: J-06@1/AC-03, J-06@1/AC-04, J-11@1/AC-08, J-16@1/AC-03.
 type Definition struct {
-	Schema     string   `json:"schema"`
-	Class      string   `json:"class"`
-	Superclass string   `json:"superclass"`
-	Slots      []string `json:"slots"`
-	Imports    []string `json:"imports,omitempty"`
-	Methods    []Method `json:"methods"`
-	Workspace  string   `json:"workspace"`
+	Schema         string   `json:"schema"`
+	Class          string   `json:"class"`
+	Superclass     string   `json:"superclass"`
+	ClassVariables []string `json:"classVariables,omitempty"`
+	Slots          []string `json:"slots"`
+	Imports        []string `json:"imports,omitempty"`
+	Methods        []Method `json:"methods"`
+	Workspace      string   `json:"workspace"`
 }
 
 // Method records browsing protocol, dispatch selector, and exact source text.
@@ -150,7 +151,7 @@ func Decode(text string) (Definition, bool, error) {
 
 // Validate checks definition identity, source bounds, selector uniqueness, and method headers.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05.
+// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05, J-16@1/AC-03.
 func Validate(d Definition) error {
 	if d.Schema != Schema || !identifier(d.Class) || !identifier(d.Superclass) || d.Class == d.Superclass {
 		return errors.New("invalid source schema or class definition")
@@ -163,11 +164,11 @@ func Validate(d Definition) error {
 	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Markdown Symbol ", " "+d.Class+" ") {
 		return fmt.Errorf("source class %s uses a reserved built-in name", d.Class)
 	}
-	if len(d.Slots) > 128 || len(d.Methods) > 1000 {
+	if len(d.Slots)+len(d.ClassVariables) > 128 || len(d.Methods) > 1000 {
 		return errors.New("source definition exceeds metadata limit")
 	}
 	seen := map[string]bool{}
-	for _, slot := range d.Slots {
+	for _, slot := range append(append([]string{}, d.Slots...), d.ClassVariables...) {
 		if !identifier(slot) || seen[slot] {
 			return fmt.Errorf("invalid or duplicate slot %q", slot)
 		}
@@ -190,7 +191,7 @@ func Validate(d Definition) error {
 		}
 		seen[m.Selector] = true
 		names := map[string]bool{}
-		for _, slot := range d.Slots {
+		for _, slot := range append(append([]string{}, d.Slots...), d.ClassVariables...) {
 			names[slot] = true
 		}
 		for _, arg := range h.args {
@@ -322,7 +323,7 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 
 // Activate installs the selected immutable source revision into a runtime, preserving its class layout.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05.
+// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-03.
 func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	d, ok, err := Decode(revision.Text)
 	if err != nil {
@@ -358,6 +359,9 @@ func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 		default:
 			return d, errors.New("source class layout is incompatible")
 		}
+	}
+	if err := class.DeclareShared(d.ClassVariables); err != nil {
+		return d, err
 	}
 	keep := make(map[string]bool, len(d.Methods))
 	for _, m := range d.Methods {

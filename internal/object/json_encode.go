@@ -3,6 +3,7 @@ package object
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"unicode/utf8"
 )
 
@@ -35,7 +36,7 @@ func (r *Runtime) EncodeJSON(value *Object) (*Object, error) {
 
 // jsonEncodingValue builds a bounded tree of Go JSON values from runtime objects.
 //
-// Implements: J-10@8/AC-22.
+// Implements: J-10@8/AC-22, J-16@1/AC-06.
 func (r *Runtime) jsonEncodingValue(value *Object, ancestors map[*Object]bool, depth int, remaining *int) (any, error) {
 	if depth >= 64 || *remaining <= 0 {
 		return nil, fmt.Errorf("JSON encoding exceeds the size or depth limit")
@@ -45,7 +46,9 @@ func (r *Runtime) jsonEncodingValue(value *Object, ancestors map[*Object]bool, d
 	}
 	*remaining--
 	switch node := value.payload.(type) {
-	case int64, bool:
+	case *big.Int:
+		return json.Number(node.String()), nil
+	case int64, float64, bool:
 		return node, nil
 	case string:
 		*remaining -= len(node)

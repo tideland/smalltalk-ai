@@ -30,8 +30,11 @@ func (c *Class) IsDataSourceService() bool {
 
 // NewFileCapability creates a transient path or stream receiver.
 //
-// Implements: J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-13@1/AC-08, J-13@1/AC-09, J-16@14/AC-50.
 func (r *Runtime) NewFileCapability(class string) *Object {
+	if class == "ReadStream" {
+		return r.newObject(r.services[class], fileCapability{})
+	}
 	if class == "FileStream" {
 		return r.newObject(r.fileStreamClass, fileCapability{})
 	}

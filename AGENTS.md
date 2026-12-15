@@ -57,3 +57,10 @@ builds. Retain runnable development alternatives in isolated modules so they do
 not enter the application's production dependency graph.
 
 Use the workbench's styled dialogs for application prompts and confirmations.
+
+## Pre-beta compatibility
+
+Class hierarchy and method changes may break earlier projects until beta.
+Keep bundled demos, examples and documentation current. Verify save and
+reopen within the current version. Add migrations or legacy compatibility
+only when explicitly requested.

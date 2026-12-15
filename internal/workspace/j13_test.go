@@ -85,7 +85,7 @@ func TestGeneratedProjectSource(t *testing.T) {
 
 // TestFileStreams verifies confined navigation, UTF-8 positions and owner approval.
 //
-// Verifies: J-13@1/AC-08, J-13@1/AC-09.
+// Verifies: J-13@1/AC-08, J-13@1/AC-09, J-16@14/AC-50.
 func TestFileStreams(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	check(t, err)
@@ -133,6 +133,12 @@ func TestFileStreams(t *testing.T) {
 		^ file readStreamDo: [:stream | stream position: 1. stream upToEnd]`, agent.Succeeded)
 	if preview := s.ExecutionPreview(); preview == nil || preview.Value != "ßc" {
 		t.Fatalf("unexpected stream result: %+v", preview)
+	}
+	check(t, os.WriteFile(filepath.Join(data, "amounts.txt"), []byte("1.5 2.5;USD"), 0600))
+	run(`^ (FileSystem workingDirectory / 'amounts.txt') readStreamDo: [:s |
+ ((Float readFrom: s) + (Float readFrom: s) = 4) ifFalse: [self error: 'wrong sum']. s upToEnd]`, agent.Succeeded)
+	if preview := s.ExecutionPreview(); preview == nil || preview.Value != ";USD" {
+		t.Fatalf("missing delimiter: %+v", preview)
 	}
 	run("FileSystem workingDirectory / '../streams.db'", agent.Failed)
 	run("(FileSystem workingDirectory / 'failed.txt') writeStreamDo: [:stream | stream nextPutAll: 'ignore']. self error: 'stop'", agent.Failed)

@@ -22,6 +22,7 @@ type UIPlacement struct {
 type UIView struct {
 	ID                         ID
 	Kind, Text, Value          string
+	Hidden                     bool
 	Foreground, Background     string
 	Horizontal, Vertical       int
 	Columns, Rows              int
@@ -51,7 +52,7 @@ func (r *Runtime) installUI(root *Class) {
 		r.uiClasses[name] = &Class{runtime: r, name: name, superclass: ui, builtin: true, sealed: true}
 	}
 	for selector, arity := range map[string]int{
-		"text:": 1, "value": 0, "value:": 1, "foreground:": 1, "background:": 1,
+		"show": 0, "hide": 0, "text:": 1, "value": 0, "value:": 1, "foreground:": 1, "background:": 1,
 		"paddingX:y:": 2, "columns:rows:": 2, "add:column:row:width:height:": 5,
 		"onAction:": 1, "onSelect:": 1, "addItem:": 1, "progress:": 1, "maximum:": 1,
 	} {
@@ -80,6 +81,8 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 		return nil, fmt.Errorf("%s received an invalid %s message", control.Kind, selector)
 	}
 	switch selector {
+	case "show", "hide":
+		control.Hidden = selector == "hide"
 	case "text:", "value:", "foreground:", "background:", "addItem:":
 		value, ok := a.args[0].Text()
 		if !ok || len(value) > 16384 {
@@ -217,7 +220,7 @@ func (r *Runtime) UIAction(panel *Object, id ID, selection string, values map[ID
 	var target *uiControl
 	for _, placement := range panel.payload.(*uiControl).placements {
 		control := placement.control.payload.(*uiControl)
-		if control.ID == id {
+		if control.ID == id && !control.Hidden {
 			target = control
 		}
 		if value, ok := values[control.ID]; ok && control.Kind == "UITextInput" {

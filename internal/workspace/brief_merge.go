@@ -36,7 +36,7 @@ func (s *Service) ProposeBriefMerge(ctx context.Context, destination, source, co
 	destVersion := edits.latest[destID]
 	dest, destOK := s.project.Revision("brief", destID, destVersion)
 	old, sourceOK := s.project.Revision("brief", sourceID, edits.latest[sourceID])
-	complete := s.complete
+	_, complete, _ := s.defaultModel()
 	s.mu.Unlock()
 	if !destOK || !sourceOK {
 		return BriefMergeDraft{}, errors.New("both Briefs must be active")

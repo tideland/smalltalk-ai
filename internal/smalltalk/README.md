@@ -9,7 +9,7 @@ versioned `smalltalk-ai/source-query/v1` envelope.
 The grammar below describes the accepted structural forms. Lexical identifiers
 are UTF-8 letters or underscore followed by letters, digits, or underscore.
 Comments use double quotes; strings use single quotes with doubled apostrophes.
-Signed integers are in the `int64` range.
+Integers promote to LargeInteger. A decimal point followed by digits or a signed or unsigned exponent introduces a Float.
 
 ```text
 Method       := UnaryHeader Body
@@ -26,7 +26,7 @@ Expression   := KeywordExpression
 KeywordExpression := BinaryExpression (Keyword BinaryExpression)*
 BinaryExpression  := UnaryExpression (BinarySelector UnaryExpression)*
 UnaryExpression   := Primary Identifier*
-Primary      := Integer | String | true | false | nil | self | Identifier
+Primary      := Integer | Float | Symbol | String | true | false | nil | self | Identifier
               | "(" Expression ")" | Block
 Block        := "[" BlockArguments? Temporaries? (Statement (Period Statement)* Period?)? "]"
 BlockArguments := ":" Identifier (":" Identifier)? "|"
@@ -37,14 +37,14 @@ Workspace    := Temporaries? (Statement (Period | EndOfInput))*
 send consumes one binary-expression argument per keyword. Receiver and arguments
 evaluate left to right. Unary sends bind before binary sends, binary sends bind
 before keyword sends, and binary sends associate left to right. A workspace does
-not accept `^`. Cascades, symbols, arrays, `super`, non-local returns,
+not accept `^`. Cascades, literal arrays, `super`, non-local returns,
 loops, reflection, and unknown syntax are rejected.
 
 ## Semantics and limits
 
 Arguments and declared temporaries are lexical names; temporaries start as the
 runtime's nil object. Assignments update a declared temporary or a slot declared
-by the method's defining class. They cannot write arguments, `self`, or literals.
+by the method's defining class. They can also update a visible class variable. They cannot write arguments, `self`, or literals.
 There is no implicit variable creation. A method without an explicit return
 returns `self`; a workspace returns its last expression or nil when empty.
 
@@ -98,22 +98,27 @@ Boolean predicate. `Dictionary>>do:` passes values. Use
 Array, Interval, and OrderedCollection inherit from SequenceableCollection.
 Set and Dictionary inherit directly from Collection. A project-defined
 OrderedCollection subclass inherits its element storage and messages and can
-declare its own slots. Version 1 object snapshots reopen with their original
-identities unless a legacy project already uses a newly reserved built-in
-class name. A subsequent Save writes version 2 in the same bbolt layout.
+declare its own slots. Snapshot restore requires the current kernel classes,
+identities and superclass relationships.
 
-The source envelope fields are `schema`, `class`, `superclass`, `slots`, `methods`,
+The source envelope fields are `schema`, `class`, `superclass`, `slots`, optional `classVariables`, `methods`,
 and `workspace`. Each ordered method contains `protocol`, `selector`, and exact
 `source`. Protocol is navigation metadata; it does not participate in dispatch.
 Every method binding identifies its exact query revision and envelope digest.
 Opening reconstructs trusted method closures from detached revision values but
 does not evaluate user source.
 
-A trusted host can make `Model complete:` available for an explicit model run.
-The send takes a nonblank String or Prompt and returns a String owned by the
+The [Workbench settings](../../docs/ai.md#models) supply the default for
+`Model complete:`. Use `Models choose: 'team' model: 'model-id'` for a named
+connection. `Agent complete:` and `Agent newSession` use the selected ACP
+adapter. `Agents choose: #Claude` selects a configured alias explicitly.
+For one-shot recovery use `Agent complete: prompt ifUnavailable: [:reason | reason]`.
+The one-argument block receives a safe diagnostic if the adapter is unavailable
+or fails its turn. Cancellation and interpreter errors still propagate.
+The strict `complete:` send takes a nonblank String or Prompt and returns a String owned by the
 executing runtime. The workspace, source methods, and blocks share a limit of
 four foreground calls and the run context. The Workbench streams the current
-foreground reply while Smalltalk waits for the complete String. See the [OpenAI ReviewNotes example](../../docs/demos.md#openai-reviewnotes).
+foreground reply while Smalltalk waits for the complete String. See the [DemoBank walkthrough](../../docs/demos.md).
 
 Defaults: 256 KiB per source document, 10,000 AST nodes, 100,000 evaluated
 expression/message nodes, 128 source-call depth, 5 seconds per local run or
@@ -126,9 +131,40 @@ The executable ArchitectureReview example and its acceptance path are specified
 in [J-06@1](../../development/jobs/J-06@1.md). This subset is intentionally not
 a claim of ANSI Smalltalk compatibility.
 
+## Number
+
+`Number` is the abstract, sealed parent of `Integer`, `Fraction`, `Float` and `Decimal`.
+`LargeInteger` inherits from `Integer`. Send numeric messages directly to
+values. In particular, converting a large integer to Float before squaring
+can discard significant digits.
+
+| Expression | Result | Class |
+| --- | --- | --- |
+| `42 squared` | `1764` | Integer |
+| `2 raisedToInteger: 100` | `1267650600228229401496703205376` | LargeInteger |
+| `(Decimal fromString: '1.20') squared` | `1.4400` | Decimal |
+| `(Decimal fromString: '2.25') sqrt` | `1.50` | Decimal |
+| `81 sqrt` | `9.0` | Float |
+| `0 cos` | `1.0` | Float |
+
+- `squared` sends `*` with the receiver itself. `raisedToInteger:` accepts
+  an integer exponent. Integer, Fraction and Decimal use exact multiplication within
+  the usual size and scale limits. Power zero returns one, including for
+  zero. Only Float accepts negative exponents, e.g. `2.0 raisedToInteger: -3`.
+- `sqrt` of an integer, Fraction or Float returns a Float, including NaN for negative
+  inputs. Decimal roots use integer arithmetic. Exact roots retain the
+  original scale. Other roots round half even to the larger of the input
+  scale and 16 fractional places. Negative Decimal roots signal an error.
+- `abs`, `negated`, `isZero`, `isPositive` and `isNegative` preserve exact
+  comparisons. Neither sign predicate includes zero.
+- `sin`, `cos`, `tan`, `arcSin`, `arcCos`, `arcTan`, `sinh`, `cosh`, `tanh`,
+  `ln`, `log` (base 10), `log2`, `exp`, `degreesToRadians` and
+  `radiansToDegrees` use binary64 and return Float. Trigonometry uses
+  radians. `asFloat` explicitly requests binary64 conversion.
+
 ## Integer and String protocols
 
-Integers support `+`, `-`, `*`, floor division `//`, and the corresponding
+Integers support `+`, `-`, `*`, exact division `/`, floor division `//`, and the corresponding
 remainder `\\`. A literal or result outside the signed 64-bit range uses
 `LargeInteger`. Results that fit return an `Integer`. Division by zero is an
 error. The remainder is zero or has the divisor's sign.
@@ -154,7 +190,7 @@ the scales. Comparisons and Dictionary keys use numeric value, so
 `1.20` and `1.2` constructed as Decimals compare equal. `asString` preserves
 the stored scale, including after saving and reopening a project.
 
-Use `divideBy:scale:rounding:` for division and `roundToScale:rounding:` to set
+Use `divideBy:scale:rounding:` for a rounded Decimal quotient and `roundToScale:rounding:` to set
 the number of fractional places. Both accept `#down`, `#up`, `#halfUp`,
 `#halfDown`, `#halfEven`, `#ceiling`, and `#floor`. Down truncates toward
 zero, up rounds away from zero, ceiling rounds toward positive infinity,
@@ -178,9 +214,160 @@ to 4,096 fractional places.
 
 Concatenation and expanding replacement limit new output to 1 MiB.
 
+## Float
+
+`1.25`, `-2.0` and `1e-3` are binary64 values. Integer operands can mix
+with Float. Use Decimal for exact fixed-point calculations. Snapshot
+storage preserves all bits, including signed zero and NaN payloads.
+
+```smalltalk
+| radius area |
+radius := 2.5.
+area := Float pi * radius squared.
+area printShowingDecimalPlaces: 3
+```
+
+| Purpose | Examples |
+| --- | --- |
+| Creation | `Float fromString: '0.5'`, `Float readFrom: text ifFail: [ 0.0 ]`, `3 asFloat` |
+| Constants | `pi`, `halfPi`, `twoPi`, `threePi`, `e`, `machineEpsilon`, `precision`, `emin`, `emax`, `maxExactInteger` |
+| Special values | `Float nan`, `Float infinity`, `Float negativeInfinity`, `Float negativeZero`, `isFinite`, `isInfinite`, `isNaN`, `signBit` |
+| Arithmetic | `+`, `-`, `*`, `/`, `//`, `abs`, `sqrt`, `raisedTo:`, `timesTwoPower:`, `ln`, `exp`, `log:`, `sin`, `cos`, `tan`, `arcTan:` |
+| Conversion | `floor`, `ceiling`, `rounded`, `truncated`, `integerPart`, `fractionPart`, `asScaledDecimal:`, `asTrueFraction`, `asApproximateFraction` |
+| Representation | `exponent`, `significand`, `significandAsInteger`, `asIEEE64BitWord`, `Float fromIEEE64BitWord: bits`, `at: 1`, `printStringBase: 16` |
+
+[Pharo 12 Float](https://github.com/pharo-project/pharo/blob/Pharo12/src/Kernel/Float.class.st)
+inspired the initial selector list. Word indices 1 and 2 address high and
+low words. Keep the new Float returned by `at:put:`. Stream printing uses
+`nextPutAll:`. Radix printing uses bounded fixed-point expansion outside base ten.
+
+## Fraction
+
+Use `/` to divide integers, Decimals and Fractions exactly. The result has
+a positive denominator and no common factors. A whole result becomes an
+Integer or LargeInteger. Arithmetic with a Float returns a Float. Division
+by zero, floor division by zero and reciprocals of zero signal an error,
+including for `Float negativeZero`.
+
+| Expression | Result |
+| --- | --- |
+| `6 / 8` | `3/4` |
+| `(1 / 3) + (1 / 6)` | `1/2` |
+| `(1 / 3) reciprocal` | `3` |
+| `(Fraction fromString: '6/8') numerator` | `3` |
+| `(6 / 8) denominator` | `4` |
+| `0.1 asTrueFraction` | `3602879701896397/36028797018963968` |
+| `0.1 asMinimalDecimalFraction` | `1/10` |
+| `Float pi asApproximateFractionAtOrder: 3` | `355/113` |
+
+For Float, `asFraction` and `asTrueFraction` preserve the binary value.
+`asMinimalDecimalFraction` uses its shortest round-tripping decimal spelling.
+`asApproximateFraction` uses continued fractions with a denominator limit
+of 10 billion. `asApproximateFractionAtOrder:` accepts 1 through 1024 steps
+after the integer part. Zero uses the automatic limit of 1024 steps.
+Nonfinite values cannot be converted. Use `asString` for exact ratios
+in JSON and parse those strings explicitly when decoding.
+
+## Typed text reads
+
+Use `ReadStream on:` to process text returned by a model, agent or MCP tool.
+The same reads work on an open FileStream.
+
+```smalltalk
+| stream date amount currency |
+stream := ReadStream on: '2026-12-15;123.45;USD'.
+date := Date readFrom: stream.
+stream next.
+amount := Decimal readFrom: stream.
+stream next.
+currency := stream upToEnd.
+currency
+```
+
+Integer, Float, Decimal, Fraction, Date, DateTime, Time and Duration
+understand `readFrom:` and `readFrom:ifFail:`. A stream read skips leading
+whitespace and consumes one value, leaving the following separator.
+A String argument must contain a complete value. A failed parse leaves
+the cursor unchanged. For example, `Float readFrom: stream ifFail: [ nil ]`
+returns nil on failure. In a loop, handle that case by stopping or advancing.
+
+Positions count Unicode code points from zero. Use `peek` to look ahead,
+`next` or `next:` to advance, and `upTo: ';'` to return text before the
+next semicolon and consume that separator. Use `position:`, `reset`,
+`atEnd`, `contents`, `upToEnd` and `close` on either stream. A ReadStream
+is read-only and lives for the current run.
+
+## Shared class variables
+
+```smalltalk
+Object subclass: #Meter instanceVariableNames: 'label' classVariableNames: 'Count'.
+Meter addProtocol: #accessing method: 'count
+    ^ Count'.
+Meter new count
+```
+
+A binding starts at nil. Instance methods on the declaring class and
+descendants use the same value by name. Successful verified runs stage
+changes. Failed runs restore the previous graph. Project Save persists
+the graph, even without an application root. `new` still allocates without
+automatically sending `initialize`.
+
+## Bag and calendar values
+
+```smalltalk
+| visits |
+visits := Bag new.
+visits add: 'north'.
+visits add: 'north'.
+visits occurrencesOf: 'north'
+```
+
+`size` counts all occurrences. `includes:` checks membership. `do:` visits
+each occurrence, with unspecified order between distinct keys.
+
+`Date today`, `DateTime now` and `Time now` use UTC. `fromString:` accepts
+`2026-12-14`, `2026-12-14T12:15:00+01:00` and `11:15:00` respectively.
+Offsets normalize to UTC. Read `year`, `month`, `day` or `hour`, `minute`,
+`second` where applicable. `asString` returns canonical text.
+
+```smalltalk
+(DateTime fromString: '2026-12-14T12:15:00+01:00') + (Duration fromString: '1h30m')
+```
+
+`Duration seconds: 90` accepts whole seconds. Durations use signed 64-bit
+nanoseconds. Read `asSeconds` or `asNanoSeconds`. Addition wraps Time at
+midnight. Date requires whole days. All four values support equality and Save.
+
+## Net
+
+Run this one-request listener, then send a request from a separate process
+within ten seconds. The project remains busy during the wait.
+
+```smalltalk
+HTTPServer on: 8080 do: [:request |
+    (request at: 'method') , ' ' , (request at: 'path')
+]
+```
+
+```sh
+curl http://127.0.0.1:8080/hello
+```
+
+The response is `GET /hello`. The block can also read `body`. The server
+binds IPv4 loopback, runs the block on the interpreter thread, returns a
+UTF-8 String and closes on success, error, timeout or cancellation.
+A failed block produces HTTP 500. No server handle is saved.
+
+From a separate STAI process, try `HTTPClient get: 'http://127.0.0.1:8080/hello'`
+or `HTTPClient request: 'POST' url: url body: text`. Read `'status'` and
+`'body'` from the response Dictionary. Redirects are returned to the caller.
+Both endpoints limit UTF-8 bodies to one MiB. HTTP operations use a ten-second
+timeout subject to the run deadline. Requests have external effects that
+project rollback cannot undo.
+
 ## JSON documents
 
-`JSON decode: aString` reads one UTF-8 JSON document into a read-only
+`JSONDecoder decode: aString` reads one UTF-8 JSON document into a read-only
 `JSONDocument`. Paths use slash-separated String segments. For example,
 `document at: 'foo/7/bar'` looks up key `foo`, then index 7 in an array or key
 `7` in an object, then key `bar`. A leading slash is optional. The empty
@@ -203,10 +390,12 @@ selected as a view. Its `asJSONString` returns `'null'`.
 Objects convert to Dictionaries with String keys, arrays to
 OrderedCollections, and strings, booleans, and null to String, Boolean,
 and nil values. Whole numbers in the signed 64-bit range become Integers,
-including exact decimal and exponent forms such as `1.0` and `1e2`. Fractional
-or out-of-range numbers, duplicate keys, and trailing data produce diagnostics.
+including exact decimal and exponent forms such as `1.0` and `1e2`. Larger plain integer tokens become LargeIntegers. Other decimal or exponent
+forms use Float when representable. Duplicate keys and trailing data produce
+diagnostics. `Encoding` groups `JSONEncoder`, `JSONDecoder` and `JSONDocument`.
+Nonfinite Floats cannot be encoded.
 
-Build a payload with ordinary Smalltalk objects and send `JSON encode: payload`
+Build a payload with ordinary Smalltalk objects and send `JSONEncoder encode: payload`
 to get JSON text for a model prompt. Encoding supports Dictionaries with
 String keys, OrderedCollections, Arrays, and the JSON scalar types above.
 It rejects cycles and unsupported objects. Input and output have a 256 KiB
@@ -223,10 +412,16 @@ Output is bounded per run and displayed in **Transcript**.
 ## Run inputs and JSON object mapping
 
 `Prompt documentJSON` returns the accepted JSON document selected for the run,
-or nil. Use `Prompt new: instructions` to create a Prompt, `append:` to add
-text, `addBrief:` to select the latest named revision, and
-`addBrief:revision:` to pin a revision. Each Prompt owns its Brief
-references.
+or nil. Use `Prompt new task: instructions` to create a Prompt, `input:text:` to add
+named data, `brief:` to select the latest named revision, and
+`brief:revision:` to pin a revision. Each Prompt owns its Brief
+references. Supply one `task:`, distinct input names, any number of `rule:`
+messages and at most one `output:`. Fields require nonblank UTF-8 Strings.
+Rendering orders task, inputs, rules and output, preserving order within
+each group. The resolver appends explicitly requested Brief revisions.
+Text remains verbatim, including newlines. The builder is transient.
+See [updating existing source](../../docs/ai.md#updating-existing-source).
+
 `Model complete:` accepts a String or a Prompt. A Prompt with no attached
 Briefs sends only its text. Append document text explicitly when it should
 be sent to the model.
@@ -237,20 +432,19 @@ its own model.
 ```smalltalk
 | model prompt |
 model := Models choose: 'team' model: 'gpt-4.1-mini'.
-prompt := Prompt new: 'Review the deployment notes.'.
-prompt addBrief: 'EditorialPolicy'.
+prompt := Prompt new task: 'Review the deployment notes.'.
+prompt brief: 'EditorialPolicy'.
 model complete: prompt
 ```
 
 Use `Briefs add: 'EditorialPolicy' contents: 'Use plain language.'` to
-create a Brief from source. Older source can still use `Contexts` and the
-`addContext:` selectors. Use `Briefs update: 'EditorialPolicy'
+create a Brief from source. Older source can still use `Contexts` for Brief editing. Use `Briefs update: 'EditorialPolicy'
 content: [:text | text , ' Define abbreviations.']` to revise it. Edits are
 visible to subsequent completions in the run and enter project staging when
 you finish a verified run. Save the project to keep them.
 
 Learn defaults to off. Enable it per Brief in **Briefs**.
-`Prompt addBrief:improving:` supplies an optional learning instruction.
+`Prompt brief:improving:` supplies an optional learning instruction.
 After a verified run is finished, the IDE can use one buffered improvement
 call for the first eligible Brief from a successful completion. The
 improvement uses the Brief and bounded UTF-8 excerpts from the prompt,
@@ -273,7 +467,7 @@ For example, the Markdown document uses `'sections []MarkdownSection required no
 Declare maps independently of instance state. Each class contributes its own
 fields, and a subclass declaration with the same JSON key overrides the
 inherited entry. From Smalltalk source, use
-`MarkdownDocument new fromJSON: (JSON decode: jsonText)` to hydrate an object
+`MarkdownDocument new fromJSON: (JSONDecoder decode: jsonText)` to hydrate an object
 and `document toJSON asJSONString` to serialize it.
 
 A missing optional key leaves its slot as it was. A nullable key accepts JSON
@@ -333,3 +527,43 @@ successful verification. The file's parent directory must already exist.
 
 Existing `FileSystem readText:` and `writeText:contents:` calls remain
 available as deprecated compatibility messages.
+
+## Progress in a Workbench dialog
+
+Inside a UI callback, send `hide` or `show` to a control and `refresh`
+to its panel to publish intermediate changes before a slow call. The
+Workbench serializes input while the callback runs. The callback has a
+90-second deadline. Services may time out earlier. Close and rerun after
+a callback error. See [DemoBank](../../docs/demos.md#demobank).
+
+## Agent Client Protocol
+
+[Host setup and example](../../docs/ai.md#acp-agents)
+
+| Receiver | Message | Result |
+| --- | --- | --- |
+| `Agent` | `isConfigured` | True when this execution has a configured adapter. No process starts. |
+| `Agents` | `choose: #Claude` | A configured Agent handle |
+| `Agent` or a selected agent | `complete: aPrompt` | String from a fresh session |
+| `Agent` or a selected agent | `newSession` | Transient AgentSession |
+| Session | `complete: aPrompt` | String from the next turn |
+| Session | `close` | Releases the adapter and returns nil |
+
+Entry methods and panel callbacks share the existing Prompt renderer and
+Brief resolver with Model. Each run or callback permits four completions
+total across both paths. Each rendered request is limited to 16 KiB and
+assistant text to 32 KiB. Up to four sessions may be open simultaneously
+per owner. Entry runs have a 45-second deadline and callbacks 90 seconds.
+Agent and session handles cannot be saved as roots or class variables.
+Close sessions explicitly to release resources early.
+
+### MCP tool schemas
+
+Send `inputSchemaFor:` to an MCP connection with a tool name String to
+obtain its advertised input schema as JSON text. A missing tool signals
+an error. Use `connection inputSchemaFor: 'search-flight' ifUnavailable:
+[:reason | ...]` to handle discovery failures. The one-argument block
+receives a diagnostic String and its result becomes the return value.
+Cancellation still interrupts execution. `callTool:arguments:` requires a Dictionary and returns a
+JSONDocument, including support for fractional numbers. See
+[DemoTravel](../../docs/demos.md#search-for-flights).

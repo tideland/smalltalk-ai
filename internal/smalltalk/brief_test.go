@@ -11,14 +11,14 @@ import (
 
 // TestExplicitBriefPrompt verifies that only explicitly referenced Briefs are sent.
 //
-// Verifies: J-11@1/AC-03, J-11@1/AC-04, J-12@1/AC-05.
+// Verifies: J-11@1/AC-03, J-11@1/AC-04, J-12@1/AC-05, J-16@1/AC-01.
 func TestExplicitBriefPrompt(t *testing.T) {
 	for _, example := range []struct{ source, want string }{
 		{"Model complete: 'plain'", "plain"},
-		{"Model complete: (Prompt new: 'plain')", "plain"},
+		{"Model complete: (Prompt new task: 'plain')", "Task: plain"},
 		{
-			"| p | p := Prompt new: 'A'. p append: 'B'. p addBrief: 'Policy'. p addBrief: 'Policy' revision: 1. Model complete: p",
-			"AB\n\nProject Brief (Policy@latest):\nlatest\n\nProject Brief (Policy@1):\npinned",
+			"| p | p := Prompt new task: 'A'. p rule: 'B'. p brief: 'Policy'. p brief: 'Policy' revision: 1. Model complete: p",
+			"Task: A\nRule: B\n\nProject Brief (Policy@latest):\nlatest\n\nProject Brief (Policy@1):\npinned",
 		},
 	} {
 		var sent string
@@ -38,7 +38,7 @@ func TestExplicitBriefPrompt(t *testing.T) {
 
 // TestBriefCompletionRejectsInvalidInput verifies rejection before adapter calls.
 //
-// Verifies: J-12@1/AC-05, J-12@1/AC-08.
+// Verifies: J-12@1/AC-05, J-12@1/AC-08, J-16@1/AC-01.
 func TestBriefCompletionRejectsInvalidInput(t *testing.T) {
 	for _, example := range []struct{ text, diagnostic string }{
 		{strings.Repeat("x", MaxPromptBytes), "prompt exceeds"},
@@ -51,7 +51,7 @@ func TestBriefCompletionRejectsInvalidInput(t *testing.T) {
 		resolve := func(object.PromptBrief) (BriefInput, error) {
 			return BriefInput{Label: "Example@1", Text: example.text}, nil
 		}
-		source := "| p | p := Prompt new: 'prompt'. p addBrief: 'Example'. Model complete: p"
+		source := "| p | p := Prompt new task: 'prompt'. p brief: 'Example'. Model complete: p"
 		_, _, err := ExecuteWithPromptBriefs(context.Background(), classlib.NewRuntime(), source, "brief", complete, TranscriptOutput{}, nil, nil, TextFiles{}, PromptBriefAccess{Resolve: resolve})
 		if err == nil || !strings.Contains(err.Error(), example.diagnostic) {
 			t.Fatalf("want %q, got %v", example.diagnostic, err)
@@ -61,7 +61,7 @@ func TestBriefCompletionRejectsInvalidInput(t *testing.T) {
 
 // TestExplicitModelSelection verifies that different handles select different adapters in one run.
 //
-// Verifies: J-12@1/AC-04, J-12@1/AC-05.
+// Verifies: J-12@1/AC-04, J-12@1/AC-05, J-16@1/AC-01.
 func TestExplicitModelSelection(t *testing.T) {
 	var models []object.ModelHandle
 	access := PromptBriefAccess{
@@ -76,7 +76,7 @@ func TestExplicitModelSelection(t *testing.T) {
 		},
 	}
 	source := "| west east | west := Models choose: 'west' model: 'shared'. east := Models choose: 'east' model: 'shared'." +
-		" (west complete: 'one') , (east complete: (Prompt new: 'two'))"
+		" (west complete: 'one') , (east complete: (Prompt new task: 'two'))"
 	result, _, err := ExecuteWithPromptBriefs(context.Background(), classlib.NewRuntime(), source, "models", nil, TranscriptOutput{}, nil, nil, TextFiles{}, access)
 	if err != nil {
 		t.Fatal(err)

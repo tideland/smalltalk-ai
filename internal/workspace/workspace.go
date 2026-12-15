@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/acp"
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/project"
@@ -46,8 +47,11 @@ type State struct {
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-16@4/AC-17.
 type Service struct {
+	adapters                    []acp.Adapter
+	adapterError                error
+	panelAgents                 *smalltalk.AgentScope
 	panel                       *object.Object
 	projectFileDirectories      bool
 	model                       string
@@ -88,13 +92,14 @@ type Service struct {
 
 // New creates a workspace with a copied trusted native binding registry.
 //
-// Implements: J-05@1/AC-02.
+// Implements: J-05@1/AC-02, J-16@4/AC-15.
 func New(bindings object.Bindings) *Service {
 	copy := make(object.Bindings, len(bindings))
 	for key, value := range bindings {
 		copy[key] = value
 	}
-	return &Service{bindings: copy}
+	adapters, err := acp.Config()
+	return &Service{bindings: copy, adapters: adapters, adapterError: err}
 }
 
 // NewWithSourceExecution creates a service that reconstructs versioned source methods before project restore.
@@ -247,7 +252,7 @@ func (s *Service) Stage(revision project.Revision) error {
 
 // validateStage checks source ownership and layout while the service owns the project.
 //
-// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-13@1/AC-04.
+// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-13@1/AC-04, J-16@1/AC-03.
 func (s *Service) validateStage(revision project.Revision) error {
 	if (revision.Kind == "brief" || revision.Kind == "context") && (!utf8.ValidString(revision.Identifier) || !utf8.ValidString(revision.Text) || len(revision.Text) > smalltalk.MaxSource) {
 		return errors.New("Brief requires UTF-8 text within the source size limit")
@@ -274,6 +279,13 @@ func (s *Service) validateStage(revision project.Revision) error {
 				}
 				if ok && other.Class == definition.Class && existing.Identifier != revision.Identifier {
 					return errors.New("class name is already owned by another query")
+				}
+				if ok && other.Class == definition.Class && existing.Version < revision.Version {
+					for _, name := range other.ClassVariables {
+						if !slices.Contains(definition.ClassVariables, name) {
+							return fmt.Errorf("cannot remove class variable %s", name)
+						}
+					}
 				}
 				if ok && other.Class == definition.Class && (other.Superclass != definition.Superclass || !sameStrings(other.Slots, definition.Slots)) &&
 					!smalltalk.MarkdownLayoutUpgrade(revision.Identifier, other, definition) &&
@@ -302,8 +314,9 @@ func (s *Service) putStage(revision project.Revision) error {
 
 // ClassRevision identifies a source class and its latest staged definition.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-16@1/AC-03.
 type ClassRevision struct {
+	ClassVariables                []string
 	Class, Superclass, Identifier string
 	Version                       int
 	Builtin, CanSubclass          bool
@@ -312,7 +325,7 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@5/AC-19, J-16@14/AC-51.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -341,8 +354,9 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 	}
 	for _, entry := range []ClassRevision{
 		{Class: "DataSource", Builtin: true},
+		{Class: "ReadStream", Superclass: "Object", Builtin: true, Methods: append(fileReferences("ReadStream class", []string{"creation", "on: aString"}), fileReferences("ReadStream", []string{"reading", "next", "next: count", "peek", "upTo: delimiter", "upToEnd", "contents", "atEnd"}, []string{"positioning", "position", "position: offset", "reset"}, []string{"closing", "close"})...)},
 		{Class: "FileStream", Superclass: "Object", Builtin: true, Methods: fileReferences("FileStream",
-			[]string{"reading", "next", "next: count", "upToEnd", "contents", "atEnd"},
+			[]string{"reading", "next", "next: count", "peek", "upTo: delimiter", "upToEnd", "contents", "atEnd"},
 			[]string{"positioning", "position", "position: offset", "reset"},
 			[]string{"writing", "nextPut: character", "nextPutAll: text"},
 			[]string{"closing", "close"},
@@ -357,6 +371,10 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			object.MethodReference{Protocol: "compatibility", Selector: "readText:", Header: "readText: aRelativePath", Owner: "FileSystem class", Description: "Read a UTF-8 file from the project data directory."},
 			object.MethodReference{Protocol: "compatibility", Selector: "writeText:contents:", Header: "writeText: aRelativePath contents: aString", Owner: "FileSystem class", Description: "Propose a UTF-8 write for approval after execution."},
 		)},
+		{Class: "MCP", Superclass: "Object", Builtin: true, Methods: fileReferences("MCP", []string{"connections", "connectionNamed: name", "inputSchemaFor: tool", "inputSchemaFor: tool ifUnavailable: block", "callTool: name arguments: arguments"})},
+		{Class: "Agents", Superclass: "Object", Builtin: true, Methods: fileReferences("Agents class", []string{"selection", "choose: aSymbol"})},
+		{Class: "Agent", Superclass: "Object", Builtin: true, Methods: fileReferences("Agent", []string{"ACP", "complete: aPrompt", "complete: aPrompt ifUnavailable: block", "newSession", "isConfigured"})},
+		{Class: "AgentSession", Superclass: "Object", Builtin: true, Methods: fileReferences("AgentSession", []string{"ACP", "complete: aPrompt", "close"})},
 		{Class: "Model", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "completion", Selector: "complete:", Header: "complete: aPrompt", Owner: "Model class",
 			Description: "Return the model reply as a String. Accepts a String or a composed Prompt.",
@@ -365,25 +383,27 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			Protocol: "selection", Selector: "choose:model:", Header: "choose: connectionID model: modelID", Owner: "Models class",
 		}}},
 		{Class: "Prompt", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
-			{Protocol: "creation", Selector: "new:", Header: "new: instructions", Owner: "Prompt class"},
-			{Protocol: "composition", Selector: "append:", Header: "append: aString", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "addBrief:", Header: "addBrief: aName", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "addBrief:improving:", Header: "addBrief: aName improving: anInstruction", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "addBrief:revision:", Header: "addBrief: aName revision: aVersion", Owner: "Prompt"},
+			{Protocol: "creation", Selector: "new", Header: "new", Owner: "Prompt class"},
+			{Protocol: "composition", Selector: "task:", Header: "task:", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "input:text:", Header: "input:text:", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "output:", Header: "output:", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "rule:", Header: "rule:", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "brief:", Header: "brief: aName", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "brief:improving:", Header: "brief: aName improving: anInstruction", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "brief:revision:", Header: "brief: aName revision: aVersion", Owner: "Prompt"},
 			{Protocol: "accessing", Selector: "documentJSON", Header: "documentJSON", Owner: "Prompt class"},
 		}},
 		{Class: "Briefs", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "editing", Selector: "add:contents:", Header: "add: aName contents: aString", Owner: "Briefs class"},
 			{Protocol: "editing", Selector: "update:content:", Header: "update: aName content: aBlock", Owner: "Briefs class"},
 		}},
-		{Class: "JSON", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
-			Protocol: "decoding", Selector: "decode:", Header: "decode: aString", Owner: "JSON class",
-			Description: "Decode a String into a read-only JSONDocument.",
-		}, {
-			Protocol: "encoding", Selector: "encode:", Header: "encode: anObject", Owner: "JSON class",
-			Description: "Serialize JSON-compatible objects to a String.",
-		}}},
-		{Class: "JSONDocument", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+		{Class: "Encoding", Superclass: "Object", Builtin: true},
+		{Class: "JSONEncoder", Superclass: "Encoding", Builtin: true, Methods: fileReferences("JSONEncoder class", []string{"encoding", "encode: value"})},
+		{Class: "JSONDecoder", Superclass: "Encoding", Builtin: true, Methods: fileReferences("JSONDecoder class", []string{"decoding", "decode: text"})},
+		{Class: "Net", Superclass: "Object", Builtin: true},
+		{Class: "HTTPClient", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPClient class", []string{"requests", "get: url", "request: method url: url body: text"})},
+		{Class: "HTTPServer", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPServer class", []string{"serving", "on: port do: block"})},
+		{Class: "JSONDocument", Superclass: "Encoding", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "navigation", Selector: "at:", Header: "at: aPath", Owner: "JSONDocument", Description: "Return the value at a slash-delimited path as an ordinary Smalltalk object."},
 			{Protocol: "navigation", Selector: "includesPath:", Header: "includesPath: aPath", Owner: "JSONDocument", Description: "Test whether the path exists, including JSON null."},
 			{Protocol: "enumerating", Selector: "at:keysAndValuesDo:", Header: "at: aPath keysAndValuesDo: aBlock", Owner: "JSONDocument", Description: "Iterate object keys or one-based array indexes with their values."},
@@ -422,7 +442,7 @@ func (s *Service) classes() ([]ClassRevision, error) {
 
 // sourceClasses resolves the latest visible source revision per class.
 //
-// Implements: J-06@1/AC-03, J-10@2/AC-09, J-10@4/AC-15.
+// Implements: J-06@1/AC-03, J-10@2/AC-09, J-10@4/AC-15, J-16@1/AC-03.
 func sourceClasses(revisions []project.Revision) ([]ClassRevision, error) {
 	latest := map[string]ClassRevision{}
 	deleted := map[string]int{}
@@ -439,7 +459,7 @@ func sourceClasses(revisions []project.Revision) ([]ClassRevision, error) {
 			return nil, err
 		}
 		if source && revision.Version > latest[definition.Class].Version {
-			entry := ClassRevision{Class: definition.Class, Superclass: definition.Superclass, Identifier: revision.Identifier, Version: revision.Version}
+			entry := ClassRevision{ClassVariables: definition.ClassVariables, Class: definition.Class, Superclass: definition.Superclass, Identifier: revision.Identifier, Version: revision.Version}
 			for _, method := range definition.Methods {
 				entry.Methods = append(entry.Methods, object.MethodReference{
 					Selector: method.Selector, Protocol: method.Protocol, Owner: definition.Class,
@@ -559,7 +579,7 @@ func (s *Service) Save() error {
 
 // Close releases the project without saving and requires explicit staged discard.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17.
 func (s *Service) Close(discard bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -575,7 +595,7 @@ func (s *Service) Close(discard bool) error {
 	s.learningName, s.learningState, s.pendingLearned = "", "", nil
 	err := s.project.Close()
 	s.project = nil
-	s.panel = nil
+	s.clearPanel()
 	s.savedExecutions = nil
 	s.run = nil
 	s.clearSourceObservation()
@@ -587,7 +607,7 @@ func (s *Service) Close(discard bool) error {
 // The service supplies the project handle; callers supply only exact definitions
 // and trusted callbacks. No source text is interpreted.
 //
-// Implements: J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07.
+// Implements: J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17.
 func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference, task agent.Task, verify agent.Verifier) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -604,7 +624,7 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 		runner.Shutdown()
 		return nil, err
 	}
-	s.panel = nil
+	s.clearPanel()
 	s.clearSourceObservation()
 	s.run = run
 	s.modelRun = false
@@ -612,59 +632,6 @@ func (s *Service) Start(ctx context.Context, agentRef, queryRef agent.Reference,
 	s.runner = runner
 	s.state.Borrowed = true
 	return run, nil
-}
-
-// ExampleDefinition returns the ReviewNotes class and workspace from the getting-started guide.
-//
-// Implements: J-08@3/AC-07.
-func ExampleDefinition() (project.Revision, project.Revision, error) {
-	definition := smalltalk.Definition{
-		Schema: smalltalk.Schema, Class: "ReviewNotes", Superclass: "Object",
-		Slots: []string{"title", "findings"},
-		Methods: []smalltalk.Method{
-			{Protocol: "initialization", Selector: "initialize", Source: `initialize
-    title := 'Untitled review'.
-    findings := OrderedCollection new.
-    ^ self`},
-			{Protocol: "accessing", Selector: "title", Source: `title
-    ^ title`},
-			{Protocol: "accessing", Selector: "title:", Source: `title: aString
-    title := aString.
-    ^ self`},
-			{Protocol: "accessing", Selector: "addFinding:", Source: `addFinding: aString
-    findings add: aString.
-    ^ self`},
-			{Protocol: "accessing", Selector: "findingAt:", Source: `findingAt: anIndex
-    ^ findings at: anIndex`},
-			{Protocol: "accessing", Selector: "findingCount", Source: `findingCount
-    ^ findings size`},
-			{Protocol: "accessing", Selector: "copyFindings", Source: `copyFindings
-    | copy |
-    copy := OrderedCollection new.
-    findings do: [:finding |
-        copy add: finding
-    ].
-    ^ copy`},
-		},
-		Workspace: `| review byCategory report |
-review := ReviewNotes new initialize.
-review addFinding: 'Check the backup procedure'.
-review addFinding: 'Document the rollback procedure'.
-byCategory := Dictionary new.
-byCategory at: 'release' put: review copyFindings.
-report := Dictionary new.
-byCategory keysAndValuesDo: [:category :entries |
-    report at: category put: entries size
-].
-report at: 'firstFinding' put: (review copyFindings at: 1).
-report`,
-	}
-	text, err := smalltalk.Encode(definition)
-	if err != nil {
-		return project.Revision{}, project.Revision{}, err
-	}
-	return project.Revision{Kind: "query", Identifier: "review-notes", Version: 1, Text: text},
-		project.Revision{Kind: "agent", Identifier: "local-smalltalk", Version: 1, Text: localStrategy}, nil
 }
 
 // StartSource submits the exact staged source and execution-agent revisions through J-04 with a service-owned deadline.
@@ -697,7 +664,7 @@ func (s *Service) StartSourceWithBriefs(agentRef, queryRef agent.Reference, sele
 
 // startSource submits a staged workspace expression or entry method under the service lock.
 //
-// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05.
+// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05, J-16@4/AC-16.
 func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
@@ -740,17 +707,18 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 	modelRun := agentRevision.Text == modelStrategy
 	allowModel := modelRun || entry != ""
 	deadline := 5 * time.Second
+	defaultHandle, buffered, stream := s.defaultModel()
 	var complete smalltalk.TextCompletion
 	if allowModel {
-		if entry == "" && (s.complete == nil || strings.TrimSpace(s.model) == "") && !s.hasProviderCredentials() {
+		if entry == "" && (buffered == nil || strings.TrimSpace(defaultHandle.Model) == "") && !s.hasProviderCredentials() {
 			return nil, errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 		}
-		complete = s.complete
+		complete = buffered
 		deadline = 45 * time.Second
 	}
 	rollback := s.project.SourceRollback()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	s.panel = nil
+	s.clearPanel()
 	s.clearSourceObservation()
 	directory, projectPath := s.state.DataDirectory, s.state.Path
 	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
@@ -771,20 +739,20 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		}
 		recordCompletion := func(handle object.ModelHandle, references []object.PromptBrief) {
 			if handle.Connection == "" {
-				handle = object.ModelHandle{Connection: "environment", Model: s.model}
+				handle = defaultHandle
 			}
 			briefs := make([]agent.Reference, 0, len(references))
 			for _, ref := range references {
 				briefs = append(briefs, agent.Reference{Identifier: ref.Name, Version: ref.Version})
 			}
 			s.observation.Lock()
-			s.completions = append(s.completions, CompletionReference{Connection: handle.Connection, Model: handle.Model, Briefs: briefs})
+			s.completions = append(s.completions, CompletionReference{Provider: handle.Provider, Connection: handle.Connection, Model: handle.Model, Briefs: briefs})
 			s.modelOutput.Reset()
 			s.observation.Unlock()
 		}
-		if s.stream != nil && complete != nil {
+		if stream != nil && complete != nil {
 			complete = func(ctx context.Context, prompt string) (string, error) {
-				return s.stream(ctx, prompt, s.appendModelOutput)
+				return stream(ctx, prompt, s.appendModelOutput)
 			}
 		}
 		var learning *learningInput
@@ -794,9 +762,17 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 			MCP: resolveMCP, Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
 			OnReply: func(model object.ModelHandle, refs []object.PromptBrief, prompt, reply string) {
 				if learning == nil {
+					if model.Connection == "" {
+						model = defaultHandle
+					}
 					learning = learningCandidate(edits, model, refs, prompt, reply)
 				}
 			},
+		}
+		if entry != "" {
+			access.Agents = s.agentScope()
+			access.Agents.Output = s.appendModelOutput
+			defer access.Agents.Close()
 		}
 		if allowModel {
 			access.SelectModel = func(handle object.ModelHandle) (smalltalk.TextCompletion, error) {
@@ -1037,7 +1013,7 @@ func (s *Service) AcceptExecution(label string, runID uint64) (string, error) {
 
 // acceptResult stages a verified result under the requested storage key.
 //
-// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09, J-14@1/AC-07.
+// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09, J-14@1/AC-07, J-16@4/AC-16.
 func (s *Service) acceptResult(root, label string, generated, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1119,7 +1095,11 @@ func (s *Service) acceptResult(root, label string, generated, replace bool, runI
 		}
 	}
 	if s.modelRun || len(completions) != 0 {
-		if err := put("provider", rt.String("OpenAI")); err != nil {
+		provider := "OpenAI"
+		if len(completions) > 0 && completions[len(completions)-1].Provider != "" {
+			provider = completions[len(completions)-1].Provider
+		}
+		if err := put("provider", rt.String(provider)); err != nil {
 			return err
 		}
 		model := s.model
@@ -1240,7 +1220,7 @@ func (s *Service) Release() error {
 // Shutdown joins the runner and closes storage without implicitly saving.
 // Concurrent callers serialize; uncooperative native callbacks can delay return.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-07, J-14@1/AC-07.
+// Implements: J-05@1/AC-01, J-05@1/AC-07, J-14@1/AC-07, J-16@4/AC-17.
 func (s *Service) Shutdown() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1254,7 +1234,7 @@ func (s *Service) Shutdown() error {
 	if s.project != nil {
 		err = errors.Join(err, s.project.Close())
 		s.project = nil
-		s.panel = nil
+		s.clearPanel()
 	}
 	s.savedExecutions = nil
 	s.state = State{Closed: true}

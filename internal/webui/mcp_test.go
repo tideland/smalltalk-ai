@@ -10,13 +10,13 @@ import (
 
 // TestMCPCommands verifies staged definitions, stale project guards, and the demo entry.
 //
-// Verifies: J-15@1/AC-03, J-15@1/AC-06.
+// Verifies: J-15@1/AC-03, J-15@1/AC-06, J-16@8/AC-33.
 func TestMCPCommands(t *testing.T) {
 	app := fixture(t)
-	definition := mcp.Definition{Name: "Planning", Endpoint: "http://127.0.0.1:8091/mcp"}
+	definition := mcp.Definition{Name: "DemoBank", Endpoint: "https://demo-bank.invalid/mcp"}
 	for _, c := range []command{
 		{Action: "create", Name: "planning.db"},
-		{Action: "stage-daily-plan", Name: "2026-12-11"},
+		{Action: "stage-bank"},
 	} {
 		if result := request(t, app, c); result.Code != 200 {
 			t.Fatalf("%s: %s", c.Action, result.Body)
@@ -24,15 +24,15 @@ func TestMCPCommands(t *testing.T) {
 	}
 	response := request(t, app, command{Action: "mcp-connections"})
 	var definitions []mcp.Definition
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &definitions) != nil || len(definitions) != 1 || definitions[0] != definition {
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &definitions) != nil || len(definitions) != 2 || definitions[0] != definition || definitions[1].Endpoint != "https://mcp.kiwi.com" {
 		t.Fatalf("unexpected connection list: %s", response.Body)
 	}
-	response = request(t, app, command{Action: "edit-mcp", ProjectID: "stale", Name: "Planning"})
+	response = request(t, app, command{Action: "edit-mcp", ProjectID: "stale", Name: "DemoBank"})
 	if response.Code != 409 {
 		t.Fatalf("stale project edit accepted: %s", response.Body)
 	}
 	response = request(t, app, command{Action: "classes"})
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "DailyPlan") {
-		t.Fatalf("missing DailyPlan: %s", response.Body)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "DemoApplication") {
+		t.Fatalf("missing DemoApplication: %s", response.Body)
 	}
 }

@@ -2,6 +2,7 @@ package object
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 )
 
@@ -19,10 +20,32 @@ type valueKey struct {
 
 // key returns a stable key unaffected by changes to instance slots or collections.
 //
-// Implements: J-02@1/AC-03, J-02@1/AC-04.
+// Implements: J-02@1/AC-03, J-02@1/AC-04, J-16@1, J-16@14/AC-48.
 func key(o *Object) valueKey {
 	k := valueKey{class: o.class}
 	switch value := o.payload.(type) {
+	case *big.Rat:
+		k.text = value.RatString()
+	case temporal:
+		k.text = string(value)
+	case float64:
+		if math.Trunc(value) == value && !math.IsInf(value, 0) {
+			n, _ := big.NewFloat(value).Int(nil)
+			if n.IsInt64() {
+				k.class = o.runtime.classes["Integer"]
+				k.integer = n.Int64()
+			} else {
+				k.class = o.runtime.classes["LargeInteger"]
+				k.text = n.String()
+			}
+		} else {
+			if math.IsInf(value, 0) || math.IsNaN(value) {
+				k.integer = int64(math.Float64bits(value))
+			} else {
+				k.class = o.runtime.classes["Fraction"]
+				k.text = rational(o).RatString()
+			}
+		}
 	case int64:
 		k.integer = value
 	case *big.Int:
@@ -38,7 +61,8 @@ func key(o *Object) valueKey {
 				k.text = canonical.coefficient.Text(10)
 			}
 		} else {
-			k.text = canonical.text()
+			k.class = o.runtime.classes["Fraction"]
+			k.text = rational(o).RatString()
 		}
 	case string:
 		k.text = value

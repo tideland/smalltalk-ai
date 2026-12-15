@@ -51,6 +51,10 @@ var builtinReference = map[string]MethodReference{
 	"scale":                       {Protocol: "accessing", Header: "scale", Description: "Return the number of stored fractional places."},
 	"precision":                   {Protocol: "accessing", Header: "precision", Description: "Count the digits of the integer coefficient."},
 	"asIntegerExact":              {Protocol: "converting", Header: "asIntegerExact", Description: "Convert to an Integer only when the value is integral."},
+	"squared":                     {Protocol: "arithmetic", Header: "squared", Description: "Multiply the receiver by itself using its own arithmetic."},
+	"raisedToInteger:":            {Protocol: "arithmetic", Header: "raisedToInteger: exponent", Description: "Raise to an integer power. Negative exponents require Float."},
+	"sqrt":                        {Protocol: "arithmetic", Header: "sqrt", Description: "Return a Decimal square root for a Decimal, otherwise a Float."},
+	"asFloat":                     {Protocol: "converting", Header: "asFloat", Description: "Convert to binary64, possibly losing precision."},
 	"abs":                         {Protocol: "arithmetic", Header: "abs", Description: "Return the absolute value."},
 	"negated":                     {Protocol: "arithmetic", Header: "negated", Description: "Return the additive inverse."},
 	"isZero":                      {Protocol: "testing", Header: "isZero", Description: "Test whether the value is zero."},
@@ -87,7 +91,7 @@ var builtinReference = map[string]MethodReference{
 
 // BuiltinMethods returns detached descriptions for effective kernel methods and constructors.
 //
-// Implements: J-08@2/AC-05, J-11@1/AC-06.
+// Implements: J-08@2/AC-05, J-11@1/AC-06, J-16@1, J-16@12/AC-42, J-16@14/AC-51.
 func (c *Class) BuiltinMethods() []MethodReference {
 	var refs []MethodReference
 	seen := map[string]bool{}
@@ -104,18 +108,51 @@ func (c *Class) BuiltinMethods() []MethodReference {
 			if !ok {
 				ref = builtinReference[selector]
 			}
+			if owner.name == "Float" && (selector == "at:put:" || selector == "basicAt:put:") {
+				ref = MethodReference{Header: strings.Replace(selector, "put:", " index put: word", 1), Protocol: "bits", Description: "Return a new Float with one 32-bit word replaced."}
+			}
+			if ref.Header == "" && owner.name == "Number" {
+				ref = MethodReference{Protocol: "mathematics", Header: selector, Description: "Evaluate " + selector + " in binary64 and return a Float. Trigonometric angles are in radians."}
+			}
+			if ref.Header == "" && (owner.name == "Fraction" || owner.name == "Integer" || owner.name == "Decimal" || owner.name == "Float" || owner.name == "Bag" || selector == "asFloat" || owner.name == "Duration" || layouts[owner.name] != "") {
+				header := selector
+				if method.arity == 2 {
+					header = strings.Replace(selector, ":", ": aValue ", 1) + " aSelector"
+				} else if method.arity == 1 {
+					header += " aValue"
+				}
+				ref = MethodReference{Protocol: "operations", Header: header, Description: "Evaluate " + selector + " on a " + owner.name + " value."}
+			}
 			ref.Selector, ref.Owner = selector, owner.name
 			refs = append(refs, ref)
 		}
 	}
 	switch c.name {
-	case "Object", "Array", "Dictionary", "Set", "OrderedCollection":
+	case "Object", "Bag", "Array", "Dictionary", "Set", "OrderedCollection":
 		refs = append(refs, MethodReference{Protocol: "instance creation", Selector: "new", Header: "new", Owner: c.name + " class",
 			Description: "Create a new instance."})
+	}
+	if c.name == "Float" {
+		for _, sel := range []string{"printOn:base:", "absPrintExactlyOn:base:", "absPrintInexactlyOn:base:", "absPrintOn:base:digitCount:"} {
+			refs = append(refs, MethodReference{Protocol: "printing", Owner: "Float", Selector: sel, Header: sel, Description: "Write digits in the supplied radix to a stream."})
+		}
 	}
 	if c.name == "Array" {
 		refs = append(refs, MethodReference{Protocol: "instance creation", Selector: "new:", Header: "new: aSize", Owner: "Array class",
 			Description: "Create a fixed-size array whose elements are initialized to nil."})
+	}
+	constructors := map[string]string{"Float": "fromString: fromIEEE32Bit: fromIEEE64Bit: fromIEEE64BitWord: pi twoPi threePi halfPi e zero one machineEpsilon denormalized radix emin emax maxExactInteger precision nan infinity negativeInfinity negativeZero defaultComparisonPrecision isAbstract", "Date": "today fromString:", "Time": "now fromString:", "DateTime": "now fromString:", "Duration": "seconds: fromString:"}
+	constructors["Fraction"] = "fromString:"
+	switch c.name {
+	case "Integer", "Fraction", "Decimal", "Float", "Date", "DateTime", "Time", "Duration":
+		refs = append(refs, MethodReference{Owner: c.name + " class", Protocol: "reading", Selector: "readFrom:", Header: "readFrom: input", Description: "Read one value from a stream or parse a complete String."}, MethodReference{Owner: c.name + " class", Protocol: "reading", Selector: "readFrom:ifFail:", Header: "readFrom: input ifFail: block", Description: "Evaluate the block on failure without advancing the cursor."})
+	}
+	for _, sel := range strings.Fields(constructors[c.name]) {
+		header := sel
+		if strings.HasSuffix(sel, ":") {
+			header += " aValue"
+		}
+		refs = append(refs, MethodReference{Protocol: "creation", Selector: sel, Header: header, Owner: c.name + " class", Description: "Answer the " + c.name + " class message " + sel + "."})
 	}
 	if c.name == "Decimal" {
 		refs = append(refs,

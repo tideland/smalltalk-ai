@@ -52,8 +52,8 @@ vertical margins as viewport percentages.
 | `UIProgressBar` | Update a count with `progress:` and set its range using `maximum:`. |
 
 Callbacks run serially. The interface refreshes when a callback completes.
-See the [Traffic Signal demo](demos.md#traffic-signal) for a shared callback
-that updates several controls together.
+Send `refresh` to the panel to publish intermediate progress.
+[DemoBank](demos.md) uses `show` and `hide` to switch from progress to questions.
 
 ## Standalone application sessions
 

@@ -351,10 +351,10 @@ func TestLifecycleStderr(t *testing.T) {
 // TestModelExampleCommands checks model example staging, stale project guards,
 // and the run and result lifecycle through the authenticated Workbench API.
 //
-// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06, J-10@2/AC-09, J-11@2/AC-11.
+// Verifies: J-09@1/AC-01, J-09@1/AC-04, J-09@1/AC-05, J-09@1/AC-06, J-10@2/AC-09, J-11@2/AC-11, J-16@1/AC-01.
 func TestModelExampleCommands(t *testing.T) {
 	s := workspace.NewWithModelExecution(nil, "fake-model", func(_ context.Context, prompt string) (string, error) {
-		if !strings.HasPrefix(prompt, "Summarize these release review notes") {
+		if !strings.HasPrefix(prompt, "Task: Summarize these release review notes") {
 			return "", errors.New("unexpected example prompt")
 		}
 		return "Check backups and document rollback.", nil
@@ -374,28 +374,17 @@ func TestModelExampleCommands(t *testing.T) {
 	if response := request(t, app, command{Action: "create", Name: "model.db"}); response.Code != 200 {
 		t.Fatal(response.Body.String())
 	}
-	if response := request(t, app, command{Action: "create-model-example", ProjectID: "previous"}); response.Code != 400 {
+	if response := request(t, app, command{Action: "stage", ProjectID: "previous"}); response.Code != 400 {
 		t.Fatal("stale project command accepted")
 	}
-	response := request(t, app, command{Action: "create-model-example"})
-	var example struct {
-		Query project.Revision
-		Agent project.Revision
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &example); response.Code != 200 || err != nil {
-		t.Fatalf("stage example: %s (%v)", response.Body.String(), err)
-	}
+	stageFixture(t, app, "model")
 	catalog := request(t, app, command{Action: "navigation"})
 	for _, query := range []string{"review-notes-model-risks", "review-notes-model-follow-ups"} {
 		if catalog.Code != 200 || !strings.Contains(catalog.Body.String(), query) {
 			t.Fatalf("model demo omitted %s: %s", query, catalog.Body)
 		}
 	}
-	response = request(t, app, command{
-		Action: "run",
-		Agent:  agent.Reference{Identifier: example.Agent.Identifier, Version: example.Agent.Version},
-		Query:  agent.Reference{Identifier: example.Query.Identifier, Version: example.Query.Version},
-	})
+	response := request(t, app, command{Action: "run", Agent: agent.Reference{Identifier: "openai-smalltalk", Version: 1}, Query: agent.Reference{Identifier: "review-notes-model", Version: 1}})
 	if response.Code != 200 {
 		t.Fatal(response.Body.String())
 	}
@@ -454,6 +443,7 @@ func TestModelExampleCommands(t *testing.T) {
 //
 // Verifies: J-10@1/AC-01, J-10@1/AC-02, J-10@1/AC-04, J-10@1/AC-05, J-10@1/AC-06, J-10@1/AC-07, J-10@2/AC-08.
 func TestNavigationCommands(t *testing.T) {
+	t.Setenv("STAI_ACP_AGENTS", "")
 	plain := fixture(t)
 	if response := request(t, plain, command{Action: "model-configuration"}); response.Code != 200 ||
 		strings.TrimSpace(response.Body.String()) != `{"Provider":"OpenAI","Model":""}` {
@@ -479,8 +469,8 @@ func TestNavigationCommands(t *testing.T) {
 		t.Fatalf("configured model response: %s", got)
 	}
 	ok(command{Action: "create", Name: "nav.db"})
-	ok(command{Action: "create-example"})
-	ok(command{Action: "create-model-example"})
+	stageFixture(t, app, "review")
+	stageFixture(t, app, "model")
 	catalog := ok(command{Action: "navigation"})
 	for _, identifier := range []string{"local-smalltalk", "openai-smalltalk", "review-notes", "review-notes-model"} {
 		if !strings.Contains(catalog, `"Identifier":"`+identifier+`"`) {
@@ -522,7 +512,7 @@ func TestNavigationCommands(t *testing.T) {
 
 // TestClassBrowserCapabilities verifies class metadata for the source service receivers.
 //
-// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-07.
+// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-07, J-16@1/AC-08.
 func TestClassBrowserCapabilities(t *testing.T) {
 	app := fixture(t)
 	if response := request(t, app, command{Action: "create", Name: "browser.db"}); response.Code != 200 {
@@ -533,14 +523,25 @@ func TestClassBrowserCapabilities(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &classes); response.Code != 200 || err != nil {
 		t.Fatalf("classes: HTTP %d: %s (%v)", response.Code, response.Body, err)
 	}
-	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new:", "append:", "addBrief:", "addBrief:improving:", "addBrief:revision:", "documentJSON"}, "JSON": {"decode:", "encode:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+	for _, c := range classes {
+		if c.Class == "JSON" {
+			t.Fatal("obsolete JSON reference")
+		}
+	}
+	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new", "task:", "input:text:", "output:", "rule:", "brief:", "brief:improving:", "brief:revision:", "documentJSON"}, "JSONEncoder": {"encode:"}, "JSONDecoder": {"decode:"}, "HTTPClient": {"get:", "request:url:body:"}, "HTTPServer": {"on:do:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
 		count := 0
 		for _, class := range classes {
 			if class.Class != name {
 				continue
 			}
 			count++
-			if !class.Builtin || class.CanSubclass || class.Superclass != "Object" || len(class.Methods) != len(selectors) {
+			parent := "Object"
+			if strings.HasPrefix(name, "JSON") && name != "JSON" {
+				parent = "Encoding"
+			} else if strings.HasPrefix(name, "HTTP") {
+				parent = "Net"
+			}
+			if !class.Builtin || class.CanSubclass || class.Superclass != parent || len(class.Methods) != len(selectors) {
 				t.Fatalf("invalid class reference: %+v", class)
 			}
 			for i, selector := range selectors {
@@ -613,9 +614,7 @@ func TestCancelModelRunKeepsProjectOpen(t *testing.T) {
 	if response := request(t, app, command{Action: "create", Name: "cancel.db"}); response.Code != 200 {
 		t.Fatal(response.Body.String())
 	}
-	if response := request(t, app, command{Action: "create-model-example"}); response.Code != 200 {
-		t.Fatal(response.Body.String())
-	}
+	stageFixture(t, app, "model")
 	before := service.Snapshot()
 	response := request(t, app, command{Action: "run", Agent: agent.Reference{Identifier: "openai-smalltalk", Version: 1}, Query: agent.Reference{Identifier: "review-notes-model", Version: 1}})
 	if response.Code != 200 || !strings.Contains(response.Body.String(), `"Model":"fake-model"`) || !strings.Contains(response.Body.String(), `"SubmittedAt"`) {
@@ -673,5 +672,111 @@ func TestDeleteProject(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(app.root, name)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed project still exists: %v", err)
+	}
+}
+
+// TestCounterDetails verifies Workbench class navigation metadata after staging the demo.
+//
+// Verifies: J-16@1/AC-03, J-16@1/AC-08.
+func TestCounterDetails(t *testing.T) {
+	app := fixture(t)
+	if r := request(t, app, command{Action: "create", Name: "shared.db"}); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	stageFixture(t, app, "numeric")
+	for _, cmd := range []command{{Action: "save"}, {Action: "close"}, {Action: "open", Name: "shared.db"}} {
+		if res := request(t, app, cmd); res.Code != 200 {
+			t.Fatalf("%s: %s", cmd.Action, res.Body.String())
+		}
+	}
+	var classes []workspace.ClassRevision
+	if err := json.Unmarshal(request(t, app, command{Action: "classes"}).Body.Bytes(), &classes); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, c := range classes {
+		switch c.Class {
+		case "NumericCounter":
+			if strings.Join(c.ClassVariables, " ") != "Count" {
+				t.Fatal(c)
+			}
+			found++
+		case "CounterRead", "CounterIncrement":
+			if c.Superclass != "NumericCounter" || len(c.ClassVariables) != 0 {
+				t.Fatal(c)
+			}
+			found++
+		}
+	}
+	if found != 3 {
+		t.Fatalf("found %d demo classes", found)
+	}
+}
+
+// stageFixture imports historical projects through normal revision staging.
+//
+// Verifies: J-16@3/AC-14.
+func stageFixture(t *testing.T, app *Server, name string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revisions []project.Revision
+	if err := json.Unmarshal(data, &revisions); err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range revisions {
+		if r := request(t, app, command{Action: "stage", Revision: rev}); r.Code != 200 {
+			t.Fatalf("%s: %s", rev.Identifier, r.Body)
+		}
+	}
+}
+
+// TestRetiredInstallers checks that old staging requests cannot change a project.
+//
+// Verifies: J-16@3/AC-13.
+func TestRetiredInstallers(t *testing.T) {
+	app := fixture(t)
+	if r := request(t, app, command{Action: "create", Name: "empty.db"}); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	for _, action := range []string{"create-example", "create-model-example", "create-markdown-example", "stage-numeric-tests", "create-ui-game", "stage-daily-plan"} {
+		if r := request(t, app, command{Action: action}); r.Code != 400 || app.Service.Snapshot().Dirty {
+			t.Errorf("%s: %d %s", action, r.Code, r.Body)
+		}
+	}
+}
+
+// TestAgentCatalog exposes ordered aliases while keeping host configuration private.
+//
+// Verifies: J-16@4/AC-15, J-16@4/AC-18.
+func TestAgentCatalog(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal([]map[string]any{
+		{"name": "First", "command": executable, "args": []string{"private-arg"}, "env": []string{"PRIVATE_ENV"}},
+		{"name": "Second", "command": executable},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STAI_ACP_AGENTS", string(raw))
+	app := fixture(t)
+	r := request(t, app, command{Action: "model-configuration"})
+	var config map[string]any
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &config) != nil || len(config) != 3 || !strings.Contains(r.Body.String(), `"Agents":["First","Second"]`) {
+		t.Fatalf("unexpected public metadata: %s", r.Body)
+	}
+	if r = request(t, app, command{Action: "create", Name: "agents.db"}); r.Code != 200 {
+		t.Fatal(r.Body)
+	}
+	r = request(t, app, command{Action: "classes"})
+	for _, class := range []string{"Agents", "Agent", "AgentSession"} {
+		if !strings.Contains(r.Body.String(), `"Class":"`+class+`"`) {
+			t.Fatalf("missing %s", class)
+		}
 	}
 }

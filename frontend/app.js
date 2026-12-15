@@ -40,7 +40,7 @@ function dirty() {return JSON.stringify(buffer()) !== JSON.stringify(baseline);}
 function workspaceChanged() {
  return Boolean(sourceDefinition && workspaceEditor && workspaceEditor.state.doc.toString() !== sourceDefinition.workspace);
 }
-function ask({title, text = '', inputs = [], confirmLabel}) {
+function ask({title, text = '', inputs = [], confirmLabel,validate}) {
  const dialog = document.querySelector('#workbench-dialog');
  if (dialog.open) return Promise.resolve(null);
  const form = dialog.querySelector('form');
@@ -52,7 +52,7 @@ function ask({title, text = '', inputs = [], confirmLabel}) {
  const cancel = form.querySelector('[value="cancel"]');
  const accept = form.querySelector('[value="confirm"]');
  cancel.autofocus = inputs.length === 0;
- container.replaceChildren(...inputs.map(({name,label,value = '',options,required = true,placeholder},index)=>{
+ container.replaceChildren(...inputs.map(({name,label,value = '',options,required = true,placeholder,type='text'},index)=>{
   const field = document.createElement('label');
   const input = document.createElement(options ? 'select' : 'input');
   if (options) {
@@ -65,6 +65,10 @@ function ask({title, text = '', inputs = [], confirmLabel}) {
    }
   }
   field.textContent = label;
+  if (!options) {
+   input.type=type;
+   if(type==='password')input.autocomplete='new-password';
+  }
   input.name = name;
   input.value = value;
   input.required = required;
@@ -78,11 +82,41 @@ function ask({title, text = '', inputs = [], confirmLabel}) {
   field.append(input);
   return field;
  }));
+ const validation = new AbortController();
+ if (validate) {
+  const alert = document.createElement('p');
+  alert.setAttribute('role','alert');
+  alert.hidden = true;
+  container.append(alert);
+  form.addEventListener('submit',async event=>{
+   if (event.submitter !== accept) return;
+   event.preventDefault();
+   if (accept.disabled) return;
+   accept.disabled = true;
+   const values = Object.fromEntries(new FormData(form));
+   const fields = container.querySelectorAll('input');
+   for(const input of fields)input.readOnly=true;
+   try {
+    await validate(values);
+    if (!validation.signal.aborted) dialog.close('confirm');
+   } catch (error) {
+    if (validation.signal.aborted) return;
+    alert.textContent = error.message;
+    alert.hidden = false;
+   } finally {
+    for(const input of fields)input.readOnly=false;
+    if (!validation.signal.aborted) accept.disabled = false;
+   }
+  },{signal:validation.signal});
+ }
  accept.textContent = confirmLabel;
  dialog.returnValue = 'cancel';
  return new Promise(resolve=>{
   dialog.addEventListener('close',()=>{
+   validation.abort();
+   accept.disabled = false;
    resolve(dialog.returnValue === 'confirm' ? Object.fromEntries(new FormData(form)) : null);
+   container.replaceChildren();
   },{once:true});
   dialog.showModal();
  });
@@ -151,6 +185,9 @@ function changed() {
  if (sourceDefinition && fields.className) {
   sourceDefinition.class = fields.className.value;
   sourceDefinition.superclass = fields.superclass.value;
+  const shared = fields.classVariables.value.trim().split(/\s+/u).filter(Boolean);
+  if (shared.length) sourceDefinition.classVariables = shared;
+  else delete sourceDefinition.classVariables;
   sourceDefinition.slots = fields.slots.value.split(/[\s,]+/u).filter(Boolean);
  }
 	if(bufferStatus)bufferStatus.textContent = dirty() ? 'Unstaged edits' : sourceDefinition ? 'Class staged' : 'No unstaged edits';
@@ -190,7 +227,7 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
  const sourceText = sourceDefinition ? (method?.source ?? '') : value.Text;
 	// Intentional document replacement after load/discard; routine updates never enter here.
 	editor.setState(makeState(sourceText));
-	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.slots.value=(sourceDefinition?.slots??[]).join(' ');}
+	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.classVariables.value=(sourceDefinition?.classVariables??[]).join(' ');fields.slots.value=(sourceDefinition?.slots??[]).join(' ');}
 	if(workspaceEditor)workspaceEditor.setState(makeState(workspace));
  baseline = sourceDefinition && base.Text === value.Text
   ? {...base, Text:JSON.stringify({...JSON.parse(value.Text), slots: sourceDefinition.slots ?? []})} : base;
@@ -671,10 +708,8 @@ async function mergeBrief() {
   inputs:[{name:'Source',label:'Older Brief',value:sources[0],options:sources.map(value=>({value,label:value}))}],
  });
  if (!source) return;
- const Model = projectContent.querySelector('#provider-models').value;
- const Connection = Model ? projectContent.querySelector('#model-providers').value : '';
  report('Waiting for the Brief merge proposal.');
- const proposal = await api('merge-brief',{Name,Source:source.Source,Model,Connection});
+ const proposal = await api('merge-brief',{Name,Source:source.Source});
  briefDraft = undefined;
  await openBrief({Identifier:Name,Version:proposal.Version});
  briefMergeBase = proposal;
@@ -782,7 +817,7 @@ function renderNavigation() {
    available.push({Class:definition.class,Superclass:definition.superclass,Version:0});
   }
   available.sort((a,b)=>a.Class.localeCompare(b.Class));
-  const aiClasses = new Set(['Model','Models','Prompt','Briefs']);
+  const aiClasses = new Set(['Agent','Agents','AgentSession','MCP','Model','Models','Prompt','Briefs']);
   const category = item => item.Builtin && aiClasses.has(item.Class) ? 'AI'
    : item.Builtin && item.Class==='Transcript' ? 'SmalltalkAI' : undefined;
   const parents = new Set(available.map(item=>item.Class));
@@ -1232,15 +1267,21 @@ function projectPanel() {
   <button id="restore-brief" hidden>Restore this revision</button>
  </section>
  <section class="project-settings" data-project-view="model" hidden>
-  <label>Providers <select id="model-providers" size="4"></select></label>
-  <label>Models <select id="provider-models" size="4"></select></label>
-  <button id="refresh-models">Refresh models</button>
-  <form id="provider-registration" autocomplete="off">
-   <label>OpenAI connection ID <input id="connection-id" maxlength="100" required></label>
-   <label>Session API key <input id="connection-key" type="password" maxlength="4096"></label>
-   <button>Register or update connection</button>
-  </form>
+  <label>Providers <select id="model-providers" size="3"></select></label>
+  <div class="ai-actions">
+   <button id="add-provider">Add provider</button><button id="provider-key">Set API key</button>
+   <button id="remove-provider">Remove provider</button><button id="refresh-models">Refresh models</button>
+  </div>
   <p id="model-configuration" role="status"></p>
+  <label>Models <select id="provider-models" size="4"></select></label>
+  <button id="default-model">Use model</button>
+  <p id="model-default"></p>
+  <label>ACP agents <select id="agent-list" size="3"></select></label>
+  <div class="ai-actions">
+   <button id="add-agent">Add agent</button><button id="default-agent">Make default</button>
+   <button id="remove-agent">Remove agent</button>
+  </div>
+  <p id="acp-configuration" role="status"></p>
  </section>
  <section class="project-settings" data-project-view="mcp" hidden>
   <label>Connections <select id="mcp-connections" size="5"></select></label>
@@ -1272,32 +1313,17 @@ function projectPanel() {
  projectContent.classList.add('project-panel');
  showProjectView(projectView);
  renderModelConfiguration();
- projectContent.querySelector('#model-providers').onchange = renderProviderModels;
- projectContent.querySelector('#provider-registration').onsubmit = event=>{
-  event.preventDefault();
-  const Name = projectContent.querySelector('#connection-id').value.trim();
-  const credential = projectContent.querySelector('#connection-key');
-  const Credential = credential.value;
-  credential.value = '';
-  action(async()=>{
-   await api('register-provider',{Name,Credential});
-   await readProviders(Name);
-  });
- };
  const on=(id,handler)=>projectContent.querySelector('#'+id).onclick=()=>action(handler);
- projectContent.querySelector('#refresh-models').onclick = async event=>{
-  const button = event.currentTarget;
-  const Name = projectContent.querySelector('#model-providers').value;
-  button.disabled = true;
-  try {
-   await api('refresh-models',{Name});
-   await readProviders(Name);
-  } catch (error) {
-   projectContent.querySelector('#model-configuration').textContent = error.message;
-  } finally {
-   button.disabled = !providerConnections.find(item=>item.ID===projectContent.querySelector('#model-providers').value)?.Configured;
-  }
- };
+ aiField('model-providers').onchange=renderProviderModels;
+ aiField('agent-list').onchange=renderAgentButtons;
+ on('add-provider',()=>setupProvider());
+ on('provider-key',()=>setupProvider(selectedProvider()));
+ on('remove-provider',removeProvider);
+ on('refresh-models',()=>discoverProvider(aiField('model-providers').value));
+ on('default-model',()=>chooseDefaultModel(aiField('model-providers').value,aiField('provider-models').value));
+ on('add-agent',setupAgent);
+ on('default-agent',()=>changeAgent(false));
+ on('remove-agent',()=>changeAgent(true));
  on('mcp-add',()=>editMCP(false));
  on('mcp-edit',()=>editMCP(true));
  on('mcp-remove',removeMCP);
@@ -1525,6 +1551,16 @@ function renderClassProperties() {
  const readOnly = state.Borrowed || Boolean(stagedClass);
  fields.superclass.readOnly = readOnly;
  fields.slots.readOnly = readOnly;
+ fields.classVariables.readOnly = state.Borrowed;
+ const inherited = [], seen = new Set();
+ let parent = sourceDefinition?.superclass;
+ while (parent && !seen.has(parent)) {
+  seen.add(parent);
+  const owner = classes.find(item=>item.Class===parent);
+  for (const name of owner?.ClassVariables??[]) inherited.push(name+' ('+parent+')');
+  parent = owner?.Superclass;
+ }
+ propertiesContent.querySelector('#shared-origin').textContent = inherited.length ? 'Inherited class variables — '+inherited.join(', ') : '';
 }
 
 function classPropertiesPanel() {
@@ -1533,6 +1569,8 @@ function classPropertiesPanel() {
    <label>Class <input id="class-name" readonly></label>
    <label>Superclass <input id="superclass"></label>
    <label>Instance variables <input id="slots" placeholder="Space-separated names"></label>
+   <label>Class variables <input id="class-variables" placeholder="Space-separated names"></label>
+   <div id="shared-origin"></div>
   </div>
  <div id="class-revision" class="definition-properties"><input id="identifier" type="hidden" value="example"><label>Revision <input id="version" type="number" min="1" value="1"></label>
  <div class="definition-actions"><button id="load">Load exact revision</button><button id="close-document">Close document</button></div>
@@ -1544,6 +1582,7 @@ function classPropertiesPanel() {
  for (const [key,id,value] of [
   ['className','class-name',sourceDefinition?.class],
   ['superclass','superclass',sourceDefinition?.superclass],
+  ['classVariables','class-variables',sourceDefinition?.classVariables?.join(' ')],
   ['slots','slots',sourceDefinition?.slots?.join(' ')],
  ]) {
   fields[key] = propertiesContent.querySelector('#'+id);
@@ -1571,7 +1610,7 @@ function classPropertiesPanel() {
   documentProject=state.ID;setBuffer({Kind:'query',Identifier:'example',Version:1,Text:''});report('Document closed. Staged project revisions remain available.');
  });
  renderClassProperties();
- return {element:propertiesContent,init(){},dispose(){propertiesContent=null;delete fields.className;delete fields.superclass;delete fields.slots;delete fields.identifier;delete fields.version;}};
+ return {element:propertiesContent,init(){},dispose(){propertiesContent=null;delete fields.className;delete fields.superclass;delete fields.slots;delete fields.classVariables;delete fields.identifier;delete fields.version;}};
 }
 
 function effectiveClassMethods() {
@@ -1642,7 +1681,7 @@ function renderInteraction(view) {
  interactionDialog.querySelector('h2').textContent = view.Text || 'Interaction';
  interactionDialog.querySelector('[role="alert"]').textContent = '';
  const focus = document.activeElement?.dataset.control;
- interactionGrid.replaceChildren(...(view.Children ?? []).map(control=>{
+ interactionGrid.replaceChildren(...(view.Children ?? []).filter(control=>!control.Hidden).map(control=>{
   const cell = document.createElement('div');
   cell.style.gridColumn = `${control.Column} / span ${control.Width}`;
   cell.style.gridRow = `${control.Row} / span ${control.Height}`;
@@ -1684,7 +1723,10 @@ function renderInteraction(view) {
    cell.append(progress,` ${label} · ${control.Progress}/${control.Maximum}`);
   } else {
    cell.textContent = control.Text;
-   if (control.Kind === 'UITextOutput') cell.setAttribute('role','status');
+   if (control.Kind === 'UITextOutput') {
+    cell.setAttribute('role','status');
+    if (control.Height > 2) cell.classList.add('interaction-output');
+   }
   }
   return cell;
  }));
@@ -1696,6 +1738,35 @@ function renderInteraction(view) {
  }
 }
 
+let interactionAbort;
+async function interactionEvent(payload,signal) {
+ const response = await fetch('/api',{
+  method:'POST',signal,
+  headers:{'Content-Type':'application/json','X-Workspace-Token':token,Accept:'application/x-ndjson'},
+  body:JSON.stringify({Action:'ui-event',ProjectID:state.ID,...payload})
+ });
+ if (!response.ok) throw Error(await response.text());
+ const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+ let buffer = '';
+ for (;;) {
+  const {done,value} = await reader.read();
+  if (done) throw Error('Interaction ended without a final result.');
+  buffer += value;
+  const lines = buffer.split('\n');
+  buffer = lines.pop();
+  for (const line of lines) {
+   const event = JSON.parse(line);
+   if (event.error) throw Error(event.error);
+   if (event.result) return event.result;
+   if (interactionView?.ID === payload.Panel && interactionDialog.open) {
+    renderInteraction(event.progress);
+    interactionGrid.inert = true;
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+   }
+  }
+ }
+}
+
 let interactionPending = false;
 async function sendInteraction(Control, Name) {
  if (interactionPending || !interactionView) return;
@@ -1703,19 +1774,25 @@ async function sendInteraction(Control, Name) {
  const Panel = interactionView.ID;
  const Values = Object.fromEntries([...interactionGrid.querySelectorAll('input[data-control]')].map(input=>[input.dataset.control,input.value]));
  try {
-  const view = await api('ui-event',{Panel,Control,Name,Values});
+  interactionAbort = new AbortController();
+  interactionGrid.inert = true;
+  const view = await interactionEvent({Panel,Control,Name,Values},interactionAbort.signal);
   if (interactionView?.ID === Panel && interactionDialog.open) renderInteraction(view);
  } catch (error) {
   if (interactionView?.ID === Panel && interactionDialog.open) {
-   interactionDialog.querySelector('[role="alert"]').textContent = error.message;
+   interactionGrid.replaceChildren();
+   interactionDialog.querySelector('[role="alert"]').textContent = error.message + ' Close this dialog and run the application again.';
   }
  } finally {
+  interactionGrid.inert = false;
+  interactionAbort = undefined;
   interactionPending = false;
  }
 }
 
 interactionDialog.querySelector('button').onclick = ()=>interactionDialog.close();
 interactionDialog.addEventListener('close',()=>{
+ interactionAbort?.abort();
  const Panel = interactionView?.ID;
  interactionView = undefined;
  interactionGrid.replaceChildren();
@@ -2071,7 +2148,7 @@ async function resetLayout() {
  suppress=true;dock.clear();defaults();setMode('Classes');suppress=false;
  inspectorContent.querySelector('#object-preview').textContent = inspection;
 	fields.identifier.value=identity.Identifier;fields.version.value=identity.Version;
-	if(sourceDefinition){fields.className.value=sourceDefinition.class;fields.superclass.value=sourceDefinition.superclass;fields.slots.value=sourceDefinition.slots.join(' ');}
+	if(sourceDefinition){fields.className.value=sourceDefinition.class;fields.superclass.value=sourceDefinition.superclass;fields.classVariables.value=(sourceDefinition?.classVariables??[]).join(' ');fields.slots.value=sourceDefinition.slots.join(' ');}
 	editor.setState(saved);workspaceEditor.setState(savedWorkspace);baseline=base;changed();renderState(state);
 	storage.set(layoutKey,JSON.stringify({version:layoutVersion,layout:dock.toJSON()}));
  refresh().catch(error=>report(error.message,true));
@@ -2205,46 +2282,149 @@ async function manageProjects() {
 }
 document.querySelector('#project-manager').onclick = ()=>action(manageProjects);
 
+function aiField(id){return projectContent.querySelector('#'+id);}
+function selectedProvider(){return providerConnections.find(p=>p.ID===aiField('model-providers').value);}
+
 function renderModelConfiguration(preferred) {
- const providers = projectContent.querySelector('#model-providers');
- const selection = preferred ?? providers.value;
+ const providers = aiField('model-providers');
+ const selection = preferred ?? (providers.value || modelConfiguration?.Connection);
  providers.replaceChildren(...providerConnections.map(connection=>new Option(
   connection.ID==='environment' ? connection.Provider : connection.ID,connection.ID,false,connection.ID===selection)));
  if (!providers.value && providers.options.length) providers.selectedIndex = 0;
  providers.disabled = !providers.options.length;
  renderProviderModels();
+ const agents = aiField('agent-list');
+ const names = modelConfiguration?.Agents ?? [];
+ agents.replaceChildren(...names.map((name,i)=>new Option(i===0?name+' (default)':name,name)));
+ if (names.length) agents.selectedIndex=0;
+ agents.disabled=!names.length;
+ aiField('acp-configuration').textContent=modelConfiguration?.AgentError || (names.length?'':'Add a trusted local ACP adapter.');
+ renderAgentButtons();
+}
+
+function renderAgentButtons(){
+ const name=aiField('agent-list').value;
+ aiField('default-agent').disabled=!name || name===modelConfiguration?.Agents?.[0];
+ aiField('remove-agent').disabled=!name;
 }
 
 function renderProviderModels() {
- const id = projectContent.querySelector('#model-providers').value;
- const provider = providerConnections.find(item=>item.ID===id);
- const models = projectContent.querySelector('#provider-models');
- const available = provider?.Models ?? (id==='environment' && modelConfiguration?.Model ? [modelConfiguration.Model] : []);
+ const provider = selectedProvider();
+ const models = aiField('provider-models');
+ const active = modelConfiguration?.Connection || 'environment';
+ const current = modelConfiguration?.Model;
+ const available = provider?.Models ?? (provider && provider.ID===active && current ? [current] : []);
  models.replaceChildren(...available.map(model=>new Option(model,model)));
- if (models.options.length) models.selectedIndex = 0;
+ if (available.length) models.selectedIndex=Math.max(0,provider.ID===active?available.indexOf(current):-1);
  models.disabled = !available.length;
- projectContent.querySelector('#refresh-models').disabled = !provider?.Configured;
- projectContent.querySelector('#model-configuration').textContent = modelConfiguration === undefined
-  ? 'Checking host configuration…' : provider?.Configured ? ''
-   : provider ? 'Enter a session API key to use this connection.' : 'Register a connection or configure OpenAI at launch.';
+ aiField('refresh-models').disabled = !provider?.Configured;
+ aiField('default-model').disabled = !provider?.Configured || !models.value;
+ aiField('provider-key').disabled=aiField('remove-provider').disabled=!provider||provider.ID==='environment';
+ aiField('model-configuration').textContent = modelConfiguration === undefined
+  ? 'Checking host configuration…' : !provider ? 'Register a connection or configure OpenAI at launch.'
+  : !provider.Configured ? 'Enter a session API key to use this connection.'
+  : provider.Models?.length===0 ? 'No models returned.' : '';
+ aiField('model-default').textContent=current?'Default · '+active+' / '+current:'No default model selected.';
 }
 
 async function readProviders(preferred) {
- providerConnections = await api('providers');
+ [modelConfiguration,providerConnections]=await Promise.all([api('model-configuration'),api('providers')]);
  renderModelConfiguration(preferred);
 }
 
 function loadModelConfiguration() {
  if (modelConfigurationPending) return;
  modelConfigurationPending = true;
- api('model-configuration').then(value=>{
-  modelConfiguration = value;
-  return readProviders();
- }).catch(error=>{
-  projectContent.querySelector('#model-configuration').textContent = 'Could not read host configuration.';
+ readProviders().catch(error=>{
+  aiField('model-configuration').textContent = 'Could not read host configuration.';
   report(error.message,true);
  }).finally(()=>{modelConfigurationPending = false;});
 }
+
+async function discoverProvider(Name) {
+ aiField('model-configuration').textContent='Retrieving models…';
+ aiField('refresh-models').disabled=true;
+ try {return await api('refresh-models',{Name});}
+ finally {await readProviders(Name);}
+}
+
+async function chooseDefaultModel(Name,Model){
+ await api('default-model',{Name,Model});
+ await readProviders(Name);
+ report('Default model updated for subsequent requests.');
+}
+
+async function setupProvider(existing){
+ const details=existing ? {Name:existing.ID,Base:existing.Base} : await ask({
+  title:'Add provider · 1 of 3',text:'Enter an OpenAI or compatible Responses API endpoint. Settings apply to all projects.',
+  inputs:[{name:'Name',label:'Connection name',placeholder:'Personal'},
+   {name:'Base',label:'API base URL',value:'https://api.openai.com/v1'}],confirmLabel:'Next'
+ });
+ if(!details)return;
+ const Name=details.Name.trim(),Base=details.Base.trim();
+ if(!existing&&providerConnections.some(p=>p.ID===Name))throw Error('Connection already exists. Choose Set API key to update it.');
+ const key=await ask({title:existing?'Set API key':'API key · 2 of 3',text:Name+' will send the key to '+Base+'. The key stays in memory until STAI stops or the provider is removed.',
+  inputs:[{name:'Credential',label:'Session API key',type:'password'}],confirmLabel:'Retrieve models'});
+ if(!key)return;
+ if(!key.Credential.trim())throw Error('Enter an API key.');
+ await api('register-provider',{Name,Base,Credential:key.Credential});
+ const models=await discoverProvider(Name);
+ if(!models.length)return;
+ const choice=await ask({title:'Default model · 3 of 3',text:'Choose a model supporting the Responses API for Model complete:. Cancel to keep the provider without changing the default.',
+  inputs:[{name:'Model',label:'Model',value:models.includes(modelConfiguration.Model)?modelConfiguration.Model:models[0],
+   options:models.map(value=>({value,label:value}))}],confirmLabel:'Use model'});
+ if(choice)await chooseDefaultModel(Name,choice.Model);
+}
+
+async function removeProvider(){
+ const Name=selectedProvider()?.ID;
+ if(!Name||!await ask({title:'Remove provider?',text:'Forget '+Name+' and its session key for all projects. The startup model will resume if this was the default.',confirmLabel:'Remove provider'}))return;
+ await api('remove-provider',{Name});
+ await readProviders();
+}
+
+async function setupAgent(){
+ const agent=await ask({
+  title:'Add ACP agent · 1 of 2',
+  text:'Use a name like Claude or Claude_2. Enter the full path to a trusted ACP adapter on the STAI host. It runs with your account permissions.',
+  inputs:[{name:'Name',label:'Agent name',placeholder:'Claude'},
+   {name:'Command',label:'Absolute executable path',placeholder:'/opt/homebrew/bin/claude-agent-acp'}],
+  confirmLabel:'Next',
+  validate:({Name,Command})=>api('check-agent',{Adapter:{Name:Name.trim(),Command:Command.trim()}})
+ });
+ if(!agent)return;
+ const Adapter={Name:agent.Name.trim(),Command:agent.Command.trim()};
+ const options=await ask({
+  title:'Launch settings · 2 of 2',
+  text:'Trust '+Adapter.Name+' at '+Adapter.Command+' for all projects? Both fields are optional. Settings are saved. Enter variable names only, separated by spaces or commas. Never enter secret values.',
+  inputs:[{name:'Args',label:'Optional arguments as a JSON list',required:false,placeholder:'["--stdio"]'},
+   {name:'Env',label:'Optional environment variable names',required:false,placeholder:'ANTHROPIC_API_KEY'}],
+  confirmLabel:'Add agent',
+  validate:({Args,Env})=>{
+   const invalid=Error('Arguments must be a JSON list of strings such as ["--stdio"].');
+   try{Adapter.Args=JSON.parse(Args.trim()||'[]');}catch{throw invalid;}
+   if(!Array.isArray(Adapter.Args)||!Adapter.Args.every(arg=>typeof arg==='string'&&!arg.includes('\0')))throw invalid;
+   Adapter.Env=Env.split(/[\s,]+/).filter(Boolean);
+   const index=Adapter.Env.findIndex(key=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
+   if(index>=0)throw Error('Environment variable name '+(index+1)+' is invalid. Enter names like ANTHROPIC_API_KEY without values, dollar signs or quotes.');
+  }
+ });
+ if(!options)return;
+ await api('add-agent',{Adapter});
+ await readProviders();
+ aiField('agent-list').value=Adapter.Name;
+ renderAgentButtons();
+ report('Agent registered. It starts when a session opens.');
+}
+
+async function changeAgent(remove){
+ const Name=aiField('agent-list').value;
+ if(!Name)return;
+ if(remove&&!await ask({title:'Remove agent?',text:'Remove '+Name+' for future sessions across all projects? Startup agents are disabled locally. The executable stays installed.',confirmLabel:'Remove agent'}))return;
+ await api(remove?'remove-agent':'default-agent',{Name});
+ await readProviders();
+}
+
 const demosMenu = document.querySelector('#demos-menu');
 const onDemo = (id, handler) => {
  demosMenu.querySelector('#'+id).onclick = ()=>{
@@ -2253,46 +2433,12 @@ const onDemo = (id, handler) => {
   action(handler);
  };
 };
-onDemo('daily-plan',async()=>{
- const values = await ask({title:'Stage Daily Plan', inputs:[
-  {name:'date',label:'Planning date (YYYY-MM-DD)',value:'2026-12-11'}
- ],confirmLabel:'Stage Daily Plan'});
- if (!values) return;
- await api('stage-daily-plan',{Name:values.date});
- selectProjectView('run');
- report('Daily Plan staged. Start the MCP server configured for Planning, then run DailyPlan.');
-});
-onDemo('ui-game',async()=>{
- await api('create-ui-game');
+onDemo('bank',async()=>{
+ await api('stage-bank');
  await refresh();
- selectProjectView('tree');
- report('Staged TrafficSignalGame. Open it in Project View or select it in Run Status.');
-});
-onDemo('markdown-example',async()=>{
- if (!await protect('Create Markdown example?')) return;
- const value = await api('create-markdown-example');
- setBuffer(value.query);
- documentProject = state.ID;
- selectProjectView('tree');
- report('Staged Markdown entry points and Briefs.');
-});
-onDemo('numeric-tests',async()=>{
- await api('stage-numeric-tests');
  selectProjectView('run');
- report('Staged ExactNumbersTest. Run it from Run Status.');
+ report('DemoBank staged. Run DemoApplication and choose Fetch. A configured model is required.');
 });
-for (const [id,command] of [['example','create-example'],['model-example','create-model-example']]) {
- onDemo(id,async()=>{
-  if (!await protect('Stage example?')) return;
-  const value = await api(command);
-  setBuffer(value.query);
-  documentProject = state.ID;
-  selectProjectView('tree');
-  report(id === 'model-example'
-   ? 'OpenAI ReviewNotes summary, risk review, follow-up queries, and shared agent were staged. Save explicitly for durability.'
-   : 'Local ReviewNotes and its agent were staged. Save explicitly for durability.');
- });
-}
 window.addEventListener('beforeunload',event=>{if(dirty() || workspaceChanged() || state.Dirty){event.preventDefault();event.returnValue='';}});
 const learningStatusTimer = setInterval(()=>{
  if (projectViewHost==='contexts' && !state.Borrowed && briefDraft?.Identifier) {

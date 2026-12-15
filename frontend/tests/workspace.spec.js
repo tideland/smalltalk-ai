@@ -1,13 +1,13 @@
 import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 let child,url,directory;
 test.beforeEach(async({}, testInfo)=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
  const configured = testInfo.tags.includes('@configured-model');
- const env = {...process.env, OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
+ const env = {...process.env, STAI_ACP_AGENTS:"", OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
  child=spawn(process.env.STAI_BINARY || '/tmp/smalltalk-ai-stai',['--web','--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
@@ -15,6 +15,22 @@ test.beforeEach(async({}, testInfo)=>{
 });
 test.afterEach(async()=>{if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}await rm(directory,{recursive:true,force:true});});
 async function ready(page){await page.goto(url);await expect(page.locator('#connection')).toHaveText('Notifications connected.');}
+// Import historical revisions through the same stage API as the editor.
+async function stageFixture(page, name) {
+ const file = new URL('../internal/webui/testdata/'+name+'.json',import.meta.url);
+ const revisions = JSON.parse(await readFile(file,'utf8'));
+ const ProjectID = (await projectState(page)).ID;
+ for (const Revision of revisions) {
+  const response = await page.request.post(new URL('/api',url).href,{
+   headers:{'X-Workspace-Token':new URL(url).hash.slice(1)},
+   data:{Action:'stage',ProjectID,Revision}
+  });
+  expect(response.ok(),await response.text()).toBeTruthy();
+ }
+ await page.reload();
+ await expect(page.locator('#connection')).toHaveText('Notifications connected.');
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(true);
+}
 async function menu(page, menuID, name) {
  await page.locator(`#${menuID} summary`).click();
  await page.locator(`#${menuID}`).getByRole('button',{name,exact:true}).click();
@@ -211,7 +227,7 @@ test('J-12 migrates the two legacy left groups and keeps the right active tab', 
 });
 
 test('ReviewNotes runs, verifies, previews, accepts, saves, reopens and reruns',async({page})=>{
- await ready(page);await create(page);await settings(page,'Demo');await page.locator('#example').click();
+ await ready(page);await create(page);await stageFixture(page,'review');
  await expect.poll(async()=>(await projectState(page)).Dirty).toBe(true);
  await project(page,'Save Project');await settings(page,'Run Status');await page.locator('#run-source').click();
  await expect.poll(async()=>runState(page)).toBe('succeeded');
@@ -294,8 +310,7 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
 
 test('Run Status discovers staged entry points without using the workspace draft', async ({page}) => {
  await ready(page);await create(page);
- await settings(page,'Demo');
- await page.locator('#example').click();
+ await stageFixture(page,'review');
  await page.getByRole('tab',{name:'Workspace',exact:true}).click();
  await page.locator('#workspace-editor .cm-content').click();
  await page.keyboard.press('ControlOrMeta+a');
@@ -358,6 +373,11 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await mode(page,'Classes');
  await classBrowser(page).click();
  const classes = page.locator('#classes');
+ for(const name of ['Agent','Agents','AgentSession']){
+  await expect(classes.getByRole('button',{name,exact:true})).toBeVisible();
+ }
+ await classes.getByRole('button',{name:'Agent',exact:true}).click();
+ await expect(page.locator('#methods')).toContainText('newSession');
  await expect(classes.getByRole('button', {name: 'Object', exact: true})).toHaveAttribute('data-builtin', 'true');
  await project(page,'Project View');
  const projectTree = page.locator('#tree');
@@ -400,15 +420,13 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(title).toHaveText('Project');
  await expect(tree).toBeVisible();
  await expect(page.getByRole('tab', {name:/^(Structure|Settings)$/})).toHaveCount(0);
- await expect(page.locator('#example')).toBeHidden();
+ await expect(page.locator('#bank')).toBeHidden();
  await expect(page.locator('#run-state')).toBeHidden();
 
  await create(page);
- await settings(page,'Demo');
  await expect(title).toHaveText('Project: project.db');
  await expect(tree).toBeVisible();
- await page.locator('#example').click();
- await expect(page.locator('#message')).toContainText('ReviewNotes');
+ await stageFixture(page,'review');
  await expect(page.getByRole('tab',{name:'Project',exact:true})).toHaveAttribute('aria-selected','true');
  await page.getByRole('tab',{name:'Editor',exact:true}).click();
  await type(page,' "method draft"');
@@ -438,7 +456,7 @@ test('J-09 Project and Settings views preserve drafts and active run state', asy
  await expect(page.locator('#cancel')).toBeEnabled();
  await expect(page.locator('#run-guidance')).toContainText('Waiting for the local worker');
  await settings(page,'Demo');
- await expect(page.locator('#example')).toBeDisabled();
+ await expect(page.locator('#bank')).toBeDisabled();
  await page.locator('#demos-menu summary').click();
  await project(page,'Project View');
  await expect(title).toHaveText('Project: project.db');
@@ -459,9 +477,7 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
  await expect(page.locator('#project-title')).toHaveText('Project');
  await expect(page.getByRole('tab',{name:'Settings',exact:true})).toHaveCount(0);
  await create(page);
- await settings(page,'Demo');
- await page.locator('#example').click();
- await expect(page.locator('#message')).toContainText('ReviewNotes');
+ await stageFixture(page,'review');
  await project(page,'Project View');
 
  const tree = page.locator('#tree');
@@ -495,9 +511,7 @@ test('J-09 rejects the old Project tab layout and expands one level at a time', 
 test('an entry can call a model and report missing configuration during execution', async ({page}) => {
  await ready(page);
  await create(page);
- await settings(page,'Demo');
- await page.locator('#model-example').click();
- await expect(page.locator('#message')).toContainText('OpenAI ReviewNotes');
+ await stageFixture(page,'model');
  await settings(page,'Run Status');
  await page.getByLabel('Entry point').selectOption({label:'ModelReviewNotes run'});
  await page.getByRole('button',{name:'Run',exact:true}).click();
@@ -508,12 +522,8 @@ test('an entry can call a model and report missing configuration during executio
 test('J-10 Project tree opens staged definitions and distinguishes saved and current executions', async ({page}) => {
  await ready(page);
  await create(page);
- await settings(page,'Demo');
- await page.locator('#model-example').click();
- await expect(page.locator('#message')).toContainText('OpenAI ReviewNotes');
- await settings(page,'Demo');
- await page.locator('#example').click();
- await expect(page.locator('#message')).toContainText('Local ReviewNotes');
+ await stageFixture(page,'model');
+ await stageFixture(page,'review');
  await project(page,'Project View');
 
  const tree = page.locator('#tree');
@@ -542,7 +552,7 @@ test('J-10 Project tree opens staged definitions and distinguishes saved and cur
  await settings(page,'Models');
  await expect(page.locator('#project-title')).toHaveText('Models');
  await expect(page.locator('#model-configuration')).toHaveText('Register a connection or configure OpenAI at launch.');
- await expect(page.getByLabel('Providers',{exact:true})).toHaveValue('environment');
+ await expect(page.getByLabel('Providers',{exact:true})).toHaveValue('');
  await expect(page.getByLabel('Models',{exact:true}).locator('option')).toHaveCount(0);
  await settings(page,'Run Status');
  await expect(page.locator('#run-state')).toContainText('Run 1 (succeeded)');
@@ -684,7 +694,7 @@ test('J-13 Settings and run feedback show the active run and failure diagnostic'
  await create(page);
  const menu = page.locator('#demos-menu');
  await menu.locator('summary').click();
- await expect(menu.getByRole('button')).toHaveText(['Stage ReviewNotes example','Stage OpenAI ReviewNotes example','Stage Markdown review example','Stage numeric tests','Stage Daily Plan example','Stage Traffic Signal game']);
+ await expect(menu.getByRole('button')).toHaveText(['Stage DemoBank']);
  await menu.locator('summary').click();
  await settings(page,'Run Status');
  await page.evaluate(() => {
@@ -712,8 +722,7 @@ test('J-13 Settings and run feedback show the active run and failure diagnostic'
 test('J-14 opens the Traffic Signal game from Workspace and Run Status',async({page})=>{
  await ready(page);
  await create(page);
- await settings(page,'Demo');
- await page.getByRole('button',{name:'Stage Traffic Signal game'}).click();
+ await stageFixture(page,'game');
  const game = page.getByRole('button',{name:'TrafficSignalGame',exact:true});
  await game.click();
  await page.getByRole('tab',{name:'Workspace',exact:true}).click();
@@ -740,8 +749,8 @@ test('J-14 opens the Traffic Signal game from Workspace and Run Status',async({p
 test('runs staged numeric TestCases from Run Status',async({page})=>{
  await ready(page);
  await create(page);
- await settings(page,'Demo');
- await page.getByRole('button',{name:'Stage numeric tests',exact:true}).click();
+ await stageFixture(page,'numeric');
+ await mode(page,'Run');
  await expect(page.getByLabel('Technical tests')).toBeEnabled();
  await page.getByLabel('Technical tests').selectOption({label:'ExactNumbersTest'});
  await page.getByRole('button',{name:'Run tests',exact:true}).click();
@@ -782,4 +791,81 @@ test('J-15 modes preserve the active project and editor drafts',async({page})=>{
  await mode(page,'Classes');
  await expect(page.locator('#active-project')).toHaveText('project.db');
  await expect(page.locator('#editor .cm-content')).toHaveText('mode draft');
+});
+
+test('J-16 numeric fixture shows the shared declaration and both owners',async({page})=>{
+ await ready(page);
+ await create(page);
+ await stageFixture(page,'numeric');
+ await mode(page,'Run');
+ await expect(page.getByLabel('Entry point')).toContainText('CounterRead run');
+ for (const name of ['NumericCounter','CounterIncrement','CounterRead']) {
+  await project(page,'Project View');
+  await page.locator('#tree').getByRole('button',{name,exact:true}).click();
+  await page.getByRole('tab',{name:'Details',exact:true}).click();
+  await expect(page.getByLabel('Class variables',{exact:true})).toHaveValue(name==='NumericCounter'?'Count':'');
+  if (name!=='NumericCounter') await expect(page.locator('#shared-origin')).toContainText('Count (NumericCounter)');
+ }
+});
+
+test('DemoBank stages and opens the statement explorer',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoBank');
+ await page.getByLabel('Entry point').selectOption({label:'DemoApplication run'});
+ await page.locator('#run-source').click();
+ const dialog = page.getByRole('dialog',{name:/DemoBank/});
+ await expect(dialog.getByRole('button',{name:'Fetch'})).toBeVisible();
+ await expect(dialog.getByRole('textbox')).toHaveCount(0);
+ await dialog.getByRole('button',{name:'Close interface'}).click();
+ await expect(dialog).toBeHidden();
+});
+
+// Verifies: J-16@6/AC-27, J-16@11/AC-41.
+test('live provider and agent setup', async ({page})=>{
+ const {createServer}=await import('node:http');
+ const provider=createServer((req,res)=>{
+  res.writeHead(req.url==='/v1/models' && req.headers.authorization==='Bearer fixture-key'?200:401);
+  res.end(JSON.stringify({data:[{id:'fixture-model'}]}));
+ });
+ await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+ try {
+  await ready(page);
+  await settings(page,'Models');
+  const dialog=page.locator('#workbench-dialog');
+  const confirm=name=>dialog.getByRole('button',{name,exact:true}).click();
+  await page.locator('#add-provider').click();
+  await dialog.getByLabel('Connection name').fill('Local');
+  await dialog.getByLabel('API base URL').fill('http://127.0.0.1:'+provider.address().port+'/v1');
+  await confirm('Next');
+  const key=dialog.getByLabel('Session API key');
+  await expect(key).toHaveAttribute('type','password');
+  await key.fill('fixture-key');
+  await confirm('Retrieve models');
+  await confirm('Use model');
+  await expect(page.locator('#model-default')).toContainText('Local / fixture-model');
+  await page.locator('#add-agent').click();
+  await dialog.getByLabel('Agent name').fill('Invalid-Name');
+  await dialog.getByLabel('Absolute executable path').fill('relative');
+  await confirm('Next');
+  await expect(dialog.getByRole('alert')).toContainText('Agent name must');
+  await dialog.getByLabel('Agent name').fill('LocalAgent');
+  await confirm('Next');
+  await expect(dialog.getByRole('alert')).toContainText('must be absolute');
+  await dialog.getByLabel('Absolute executable path').fill(process.execPath);
+  await confirm('Next');
+  const env=dialog.getByLabel('Optional environment variable names');
+  await env.fill('KEY=private');
+  await confirm('Add agent');
+  await expect(dialog.getByRole('alert')).toContainText('Environment variable name 1');
+  await env.fill('KEY');
+  await confirm('Add agent');
+  await expect(page.locator('#agent-list')).toHaveValue('LocalAgent');
+  await page.locator('#remove-agent').click();
+  await confirm('Remove agent');
+  await expect(page.locator('#agent-list option')).toHaveCount(0);
+  await page.locator('#remove-provider').click();
+  await confirm('Remove provider');
+  await expect(page.locator('#model-providers option')).toHaveCount(0);
+ } finally {provider.close();}
 });

@@ -18,7 +18,9 @@ import (
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
-const responsesURL = "https://api.openai.com/v1/responses"
+// DefaultBase is the standard OpenAI API root.
+const DefaultBase = "https://api.openai.com/v1"
+const responsesURL = DefaultBase + "/responses"
 const maxResponseBytes = 256 << 10
 const maxOutputTokens = 1024
 
@@ -53,8 +55,25 @@ func complete(ctx context.Context, client *http.Client, key, model, prompt strin
 
 // requestCompletion sends a buffered or streaming request through the same provider boundary.
 //
-// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08, J-12@1/AC-09.
+// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08, J-12@1/AC-09, J-16@5/AC-20.
 func requestCompletion(ctx context.Context, client *http.Client, key, model, prompt string, delta func(string)) (string, error) {
+	return requestAt(ctx, client, DefaultBase, key, model, prompt, delta)
+}
+
+// At supplies buffered and streaming calls for a validated Responses API base.
+//
+// Implements: J-16@6/AC-25.
+func At(base, key, model string) func(context.Context, string, func(string)) (string, error) {
+	client := completionClient()
+	return func(ctx context.Context, prompt string, delta func(string)) (string, error) {
+		return requestAt(ctx, client, base, key, model, prompt, delta)
+	}
+}
+
+// requestAt sends a bounded completion only to the selected provider.
+//
+// Implements: J-16@6/AC-25.
+func requestAt(ctx context.Context, client *http.Client, base, key, model, prompt string, delta func(string)) (string, error) {
 	if strings.TrimSpace(key) == "" || strings.TrimSpace(model) == "" {
 		return "", errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 	}
@@ -67,11 +86,11 @@ func requestCompletion(ctx context.Context, client *http.Client, key, model, pro
 		Store           bool   `json:"store"`
 		Stream          bool   `json:"stream"`
 		MaxOutputTokens int    `json:"max_output_tokens"`
-	}{Model: model, Input: prompt, Stream: delta != nil, MaxOutputTokens: maxOutputTokens})
+	}{Model: model, Input: prompt, Stream: delta != nil, MaxOutputTokens: outputBudget(ctx)})
 	if err != nil {
 		return "", errors.New("could not encode the OpenAI request")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, responsesURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/responses", bytes.NewReader(body))
 	if err != nil {
 		return "", errors.New("could not construct the OpenAI request")
 	}
@@ -79,6 +98,12 @@ func requestCompletion(ctx context.Context, client *http.Client, key, model, pro
 	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	// Long statement extractions may use the remaining bounded panel deadline.
+	if smalltalk.InUIEvent(ctx) && len(prompt) > 8192 && client.Timeout == 45*time.Second {
+		longer := *client
+		longer.Timeout = 85 * time.Second
+		client = &longer
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", requestError(ctx, err, "could not reach OpenAI; check host connectivity")
@@ -191,4 +216,14 @@ func outputText(raw []byte) (string, error) {
 		return "", errors.New("OpenAI returned no usable text within the output limit; revise the prompt and rerun")
 	}
 	return text.String(), nil
+}
+
+// outputBudget allows longer structured replies in interactive model calls.
+//
+// Implements: J-16@2/AC-11.
+func outputBudget(ctx context.Context) int {
+	if smalltalk.InUIEvent(ctx) {
+		return 8192
+	}
+	return maxOutputTokens
 }

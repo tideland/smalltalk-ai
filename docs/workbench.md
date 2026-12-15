@@ -43,7 +43,45 @@ methods can override inherited behavior. Built-in methods open as
 reference material. Use the class-specific protocol and method lists to
 locate source and the available messages.
 
+With an open project, expand **AI** in the Classes tree for `Agent`,
+`Agents`, `AgentSession` and `MCP`. The **AI** mode in the top bar
+contains the configuration panels.
+
 ### Details
+
+The **Class variables** field below **Instance variables** accepts
+space-separated names. Inherited class variables show the declaring
+class in parentheses and are read-only. Add new names to the declaring
+class. Staged declarations cannot be removed.
+
+### Numeric classes
+
+Expand **Object → Number** in Classes. Integer, Decimal and Float inherit
+`squared`, `sqrt` and `raisedToInteger:` from Number. Expand Integer to see
+LargeInteger. In Workspace try `9007199254740993 squared`. The result is
+`81129638414606699710187514626049` without any conversion to Float.
+See the [numeric protocol](../internal/smalltalk/README.md#number).
+
+### Shared counter
+
+Create `NumericCounter` under `Object`. Enter `Count` in **Class variables**
+and stage the class. Create two subclasses. Leave their class variable
+fields empty and check that Details shows `Count (NumericCounter)`.
+
+Give `CounterIncrement` this method and stage it.
+
+```smalltalk
+run
+    (Count = nil) ifTrue: [ Count := 0 ].
+    Count := Count + 1.
+    ^ Count
+```
+
+Give `CounterRead` its own `run` method containing `^ Count`.
+In **Run Status**, run the reader, incrementer and reader in order.
+Finish each run before starting the next. Expect `nil`, `1`, then `1`.
+Save, close and reopen. The next increment returns `2`.
+
 
 Use **Details** to inspect the class name, superclass, instance variables,
 and revision. Enter instance variable names separated by spaces. For a
@@ -52,10 +90,12 @@ inspection or as a starting point for a new edit.
 
 ### Models
 
-Use **Models** to register a connection or inspect its available model IDs.
-**Refresh models** reads the provider's catalog for the selected connection.
-Smalltalk can use the configured default model or choose a connection and
-model explicitly. See [AI in Smalltalk AI](ai.md#models).
+Choose **Add provider** to connect, enter a session key and retrieve models.
+**Use model** sets the default for all projects. Choose **Set API key** after
+restarting STAI. Under **ACP agents**, use **Add agent** to register an
+installed adapter, **Make default** to select it or **Remove agent** to
+forget it. Both lists are available without opening a project.
+See [models](ai.md#models) and [agent configuration](ai.md#acp-agents).
 
 ### Briefs
 

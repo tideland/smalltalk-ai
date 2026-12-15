@@ -3,6 +3,7 @@ package object
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"sort"
@@ -107,7 +108,7 @@ type PreviewEntry struct {
 // Preview copies a bounded graph view and safely marks cycles or shared identities.
 // Limits must be positive; stringLimit is measured in Unicode code points.
 //
-// Implements: J-06@1/AC-10.
+// Implements: J-06@1/AC-10, J-16@1.
 func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*PreviewNode, error) {
 	if err := r.checkObject(root); err != nil {
 		return nil, err
@@ -134,6 +135,10 @@ func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*P
 			return n, nil
 		}
 		switch value := o.payload.(type) {
+		case temporal:
+			n.Value = string(value)
+		case float64:
+			n.Value = floatText(value)
 		case int64:
 			n.Value = fmt.Sprint(value)
 		case *big.Int:
@@ -237,8 +242,9 @@ func truncateRunes(value string, limit int) string {
 
 // ClassState preserves a class's identity, layout, superclass, and custom methods.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-16@1/AC-03.
 type ClassState struct {
+	Shared  map[string]ID
 	ID      ID
 	Name    string
 	Super   ID
@@ -280,13 +286,19 @@ type ObjectState struct {
 // Capture traverses named roots and singleton values, retaining every class and the allocation high-water mark.
 // Unregistered native methods and reachable live block closures fail explicitly.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04, J-14@1/AC-07.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04, J-14@1/AC-07, J-16@1, J-16@14/AC-48.
 func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 	s := Snapshot{Version: 2, Scope: r.scope, HighWater: r.next, Roots: make(map[string]ID)}
 	for _, c := range r.classes {
 		cs := ClassState{ID: c.id, Name: c.name}
 		if c.superclass != nil {
 			cs.Super = c.superclass.id
+		}
+		if len(c.shared) > 0 {
+			cs.Shared = map[string]ID{}
+			for k, v := range c.shared {
+				cs.Shared[k] = v.id
+			}
 		}
 		for name := range c.slots {
 			cs.Slots = append(cs.Slots, name)
@@ -306,6 +318,11 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 	}
 	sort.Slice(s.Classes, func(i, j int) bool { return s.Classes[i].ID < s.Classes[j].ID })
 	queue := []*Object{r.nilObject, r.trueObject, r.falseObject}
+	for _, c := range r.classes {
+		for _, v := range c.shared {
+			queue = append(queue, v)
+		}
+	}
 	for name, value := range roots {
 		if strings.TrimSpace(name) != name || name == "" {
 			return Snapshot{}, fmt.Errorf("%w: root name %q", ErrDefinition, name)
@@ -346,6 +363,12 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:
 			os.Integer = payload
+		case temporal:
+			os.Text = string(payload)
+		case float64:
+			os.Integer = int64(math.Float64bits(payload))
+		case *big.Rat:
+			os.Text = payload.RatString()
 		case *big.Int:
 			os.Text = payload.Text(10)
 		case decimal:
@@ -404,10 +427,10 @@ func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48.
 func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
-	if s.Version != 1 && s.Version != 2 {
-		return nil, nil, fmt.Errorf("unsupported snapshot version %d; supported versions are 1 and 2", s.Version)
+	if s.Version != 2 {
+		return nil, nil, fmt.Errorf("unsupported snapshot version %d; expected version 2", s.Version)
 	}
 	if len(s.Scope) < 26 || len(s.Scope) > 128 || strings.Trim(s.Scope, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
 		return nil, nil, fmt.Errorf("invalid project identity scope %q", s.Scope)
@@ -429,44 +452,20 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 		definitions[cs.ID] = cs
 		classIDs[cs.Name] = cs.ID
 	}
-	var missing []*Class
 	for _, c := range kernel {
 		id := classIDs[c.name]
-		legacy := c.id < r.nilObject.id
-		if id == 0 && (c.name == "Markdown" || c.name == "Symbol" || c.name == "Decimal" || c.name == "LargeInteger" || c.name == "TestCase") {
-			missing = append(missing, c)
-			continue
-		}
-		if s.Version == 1 && !legacy {
-			if id != 0 {
-				return nil, nil, fmt.Errorf("legacy project defines newly reserved class %s", c.name)
-			}
-			missing = append(missing, c)
-			continue
-		}
-		if id == 0 || (legacy && id != c.id) {
+		if id == 0 || id != c.id {
 			return nil, nil, fmt.Errorf("missing or incompatible kernel class %s", c.name)
 		}
 		cs := definitions[id]
 		var super ID
 		if c.superclass != nil {
 			super = classIDs[c.superclass.name]
-			if s.Version == 1 {
-				super = classIDs["Object"]
-			}
 		}
 		if cs.Super != super || len(cs.Slots) != 0 || (c.name != "Object" && len(cs.Methods) != 0) {
 			return nil, nil, fmt.Errorf("incompatible kernel class %s at identity %d", c.name, id)
 		}
-		c.id = id
 		classes[id] = c
-	}
-	if s.Version == 1 {
-		for _, cs := range s.Classes {
-			if classes[cs.ID] == nil && cs.Super == r.classes["OrderedCollection"].id {
-				return nil, nil, fmt.Errorf("legacy project has unsupported OrderedCollection subclass %s", cs.Name)
-			}
-		}
 	}
 	for len(classes) < len(s.Classes) {
 		progress := false
@@ -544,6 +543,23 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 			}
 			o.payload = os.Boolean
 			clean.Boolean = false
+		case "Date", "Time", "DateTime", "Duration":
+			v, err := calendarText(kind, os.Text)
+			if err != nil || string(v) != os.Text {
+				return nil, nil, fmt.Errorf("invalid %s", kind)
+			}
+			o.payload = v
+			clean.Text = ""
+		case "Fraction":
+			q, err := parseRatio(os.Text)
+			if err != nil || q.IsInt() || q.RatString() != os.Text {
+				return nil, nil, fmt.Errorf("invalid Fraction on object %d", os.ID)
+			}
+			o.payload = q
+			clean.Text = ""
+		case "Float":
+			o.payload = math.Float64frombits(uint64(os.Integer))
+			clean.Integer = 0
 		case "Integer":
 			o.payload = os.Integer
 			clean.Integer = 0
@@ -568,7 +584,7 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 		case "String", "Symbol":
 			o.payload = os.Text
 			clean.Text = ""
-		case "Dictionary":
+		case "Dictionary", "Bag":
 			o.payload = make(dictionary)
 			clean.Entries = nil
 		case "Set":
@@ -581,7 +597,7 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 			}
 			o.payload = value
 			clean.Interval = [3]int64{}
-		case "Collection", "SequenceableCollection":
+		case "Number", "Collection", "SequenceableCollection":
 			return nil, nil, fmt.Errorf("abstract class %s has an instance", kind)
 		case "OrderedCollection", "Array":
 			if kind == "Array" && len(os.Elements) > maxArraySize {
@@ -605,6 +621,11 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 			d := o.payload.(dictionary)
 			if _, ok := d[key(k)]; ok {
 				return nil, nil, fmt.Errorf("%w: duplicate dictionary key", ErrDefinition)
+			}
+			if o.class.name == "Bag" {
+				if n, ok := v.Integer(); !ok || n <= 0 {
+					return nil, nil, fmt.Errorf("invalid Bag count")
+				}
 			}
 			d[key(k)] = dictionaryEntry{k, v}
 		}
@@ -634,6 +655,19 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 	// Reject orphan records: only reachable objects and mandatory singletons are valid.
 	seen := make(map[ID]bool)
 	queue := []*Object{r.nilObject, r.trueObject, r.falseObject}
+	for _, cs := range s.Classes {
+		c := classes[cs.ID]
+		for name, id := range cs.Shared {
+			if c.builtin || name == "" || objects[id] == nil {
+				return nil, nil, fmt.Errorf("invalid class variable %s", name)
+			}
+			if c.shared == nil {
+				c.shared = map[string]*Object{}
+			}
+			c.shared[name] = objects[id]
+			queue = append(queue, objects[id])
+		}
+	}
 	for _, o := range roots {
 		queue = append(queue, o)
 	}
@@ -665,12 +699,6 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 	}
 	r.scope = s.Scope
 	r.next = s.HighWater
-	if uint64(^ID(0)-r.next) < uint64(len(missing)) {
-		return nil, nil, fmt.Errorf("insufficient identities to upgrade snapshot")
-	}
-	for _, c := range missing {
-		c.id = r.nextID()
-	}
 	// Resolve host code only after structural validation has succeeded.
 	for id, cs := range definitions {
 		selectors := make(map[string]bool)

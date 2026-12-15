@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -21,7 +22,21 @@ func ListModels(ctx context.Context, key string) ([]string, error) {
 //
 // Implements: J-12@1/AC-03, J-12@1/AC-08.
 func listModels(ctx context.Context, client *http.Client, key string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.openai.com/v1/models", nil)
+	return modelsAt(ctx, client, DefaultBase, key)
+}
+
+// ModelsAt discovers models from a validated host connection.
+//
+// Implements: J-16@6/AC-24.
+func ModelsAt(ctx context.Context, base, key string) ([]string, error) {
+	return modelsAt(ctx, completionClient(), base, key)
+}
+
+// modelsAt limits credential use to one catalog request without redirects.
+//
+// Implements: J-16@6/AC-24.
+func modelsAt(ctx context.Context, client *http.Client, base, key string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
 	if err != nil {
 		return nil, errors.New("could not construct model catalog request")
 	}
@@ -50,7 +65,7 @@ func listModels(ctx context.Context, client *http.Client, key string) ([]string,
 	}
 	models := make([]string, 0, len(catalog.Data))
 	for _, item := range catalog.Data {
-		if item.ID != "" {
+		if item.ID != "" && item.ID != key && (len(key) < 8 || !strings.Contains(item.ID, key)) {
 			models = append(models, item.ID)
 		}
 	}

@@ -14,7 +14,7 @@ import (
 
 // TestBriefExchangeAndCopy verifies both provenance paths after overwrite, deletion and copying.
 //
-// Verifies: J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-05.
+// Verifies: J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-05, J-16@1/AC-01.
 func TestBriefExchangeAndCopy(t *testing.T) {
 	s := NewWithModelExecution(nil, "fixture", func(_ context.Context, prompt string) (string, error) {
 		if !strings.Contains(prompt, "Original policy") {
@@ -32,7 +32,7 @@ func TestBriefExchangeAndCopy(t *testing.T) {
 	scope := s.Snapshot().ID
 	text, err := smalltalk.Encode(smalltalk.Definition{
 		Schema: smalltalk.Schema, Class: "BriefExample", Superclass: "Object",
-		Workspace: "Model complete: ((Prompt new: 'Review') addBrief: 'Policy')",
+		Workspace: "Model complete: ((Prompt new task: 'Review') brief: 'Policy')",
 	})
 	if err != nil {
 		t.Fatal(err)

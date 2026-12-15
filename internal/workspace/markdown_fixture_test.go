@@ -9,9 +9,9 @@ import (
 
 const markdownPreprocess = "markdown-preprocessor"
 const markdownReview = "markdown-reviewer"
-const markdownModelRevision = 8
-const markdownReviewRevision = 8
-const markdownDocumentRevision = 4
+const markdownModelRevision = 10
+const markdownReviewRevision = 10
+const markdownDocumentRevision = 5
 
 const markdownFixture = `# Deployment
 Use the blacklist to restrict inbound traffic.
@@ -50,7 +50,7 @@ func (s *Service) StageMarkdownExample() (project.Revision, error) {
 
 // markdownExample defines editable Smalltalk classes backed by a fixed text fixture.
 //
-// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05.
+// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-01.
 func markdownExample() ([]project.Revision, error) {
 	definitions := []struct {
 		identifier, class string
@@ -62,34 +62,32 @@ func markdownExample() ([]project.Revision, error) {
 			"MarkdownPreprocessor new prepare", []smalltalk.Method{{Protocol: "preprocessing", Selector: "prepare", Source: `prepare
     | source prompt reply tree data document |
     source := MarkdownReader new asString.
-    prompt := Prompt new: 'Return only a JSON object with a sections array. Each section has number and title Strings and a children array of the same shape. Preserve order and use empty children arrays for leaves.'.
-    prompt append: ('
-Markdown:
-' , source).
-    prompt addBrief: #MarkdownStructure improving:
+    prompt := Prompt new task: 'Return only a JSON object with a sections array. Each section has number and title Strings and a children array of the same shape. Preserve order and use empty children arrays for leaves.'.
+    prompt input: 'Markdown' text: source.
+    prompt brief: #MarkdownStructure improving:
         'Check the Markdown headings against the reply. If it missed a heading, misnumbered a section, or attached a child to the wrong parent, add a reusable rule that prevents that specific error. Keep the existing rules that worked.'.
     reply := Model complete: prompt.
-    tree := JSON decode: reply.
+    tree := JSONDecoder decode: reply.
     data := Dictionary new.
     data at: 'source' put: source.
     data at: 'sections' put: (tree at: 'sections').
-    document := MarkdownDocument new fromJSON: (JSON decode: (JSON encode: data)).
+    document := MarkdownDocument new fromJSON: (JSONDecoder decode: (JSONEncoder encode: data)).
     Transcript show: document tableOfContents.
-    ^ document toJSON asJSONString`},
+    PreparedDocument := document toJSON asJSONString.
+    ^ PreparedDocument`},
+				{Protocol: "execution", Selector: "prepared", Source: "prepared\n    (PreparedDocument = nil) ifTrue: [ self prepare ].\n    ^ PreparedDocument"},
 				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self prepare"}}},
-		{markdownReview, "MarkdownReviewer", nil, []string{"MarkdownDocument", "MarkdownReader"}, "MarkdownReviewer new review",
+		{markdownReview, "MarkdownReviewer", nil, []string{"MarkdownDocument", "MarkdownPreprocessor"}, "MarkdownReviewer new review",
 			[]smalltalk.Method{{Protocol: "reviewing", Selector: "review", Source: `review
     | document |
-    document := MarkdownDocument new fromJSON: (JSON decode: Prompt documentJSON).
+    document := MarkdownDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON).
     ^ self reviewText: document asString`},
-				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self reviewText: MarkdownReader new asString"},
+				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self reviewText: (MarkdownDocument new fromJSON: (JSONDecoder decode: MarkdownPreprocessor new prepared)) asString"},
 				{Protocol: "reviewing", Selector: "reviewText:", Source: `reviewText: text
     | prompt |
-    prompt := Prompt new: 'Review the Markdown using the selected editorial policy.
-Markdown:
-'.
-    prompt append: text.
-    prompt addBrief: #EditorialPolicy.
+    prompt := Prompt new task: 'Review the Markdown using the selected editorial policy.'.
+    prompt input: 'Markdown' text: text.
+    prompt brief: #EditorialPolicy.
     ^ Model complete: prompt`}}},
 		{"markdown-reader", "MarkdownReader", nil, nil, "MarkdownReader new asString",
 			[]smalltalk.Method{{Protocol: "reading", Selector: "asString", Source: "asString\n    ^ '" + markdownFixture + "'"}}},
@@ -107,7 +105,7 @@ Markdown:
     children do: [:child | child appendContentsTo: lines]`},
 			}},
 		{"markdown-document", "MarkdownDocument", []string{"source", "sections"}, []string{"MarkdownSection"},
-			"(MarkdownDocument new fromJSON: (JSON decode: Prompt documentJSON)) tableOfContents",
+			"(MarkdownDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON)) tableOfContents",
 			[]smalltalk.Method{
 				{Protocol: "mapping", Selector: "jsonFieldMap", Source: `jsonFieldMap
     | fields |
@@ -128,7 +126,11 @@ Markdown:
 	}
 	var revisions []project.Revision
 	for _, definition := range definitions {
-		text, err := smalltalk.Encode(smalltalk.Definition{Schema: smalltalk.Schema, Class: definition.class, Superclass: "Markdown",
+		var shared []string
+		if definition.identifier == markdownPreprocess {
+			shared = []string{"PreparedDocument"}
+		}
+		text, err := smalltalk.Encode(smalltalk.Definition{ClassVariables: shared, Schema: smalltalk.Schema, Class: definition.class, Superclass: "Markdown",
 			Slots: definition.slots, Imports: definition.imports, Methods: definition.methods, Workspace: definition.workspace})
 		if err != nil {
 			return nil, err

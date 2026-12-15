@@ -7,10 +7,31 @@ such as summarizing notes, interpreting text, or proposing a structure.
 
 ## Models
 
-The IDE can use a default model configured at startup. In **Models**, you
-can also register a named OpenAI connection, provide its session credential,
-and choose **Refresh models** to discover model IDs. Use one of those IDs
-in a method that needs to choose its own model explicitly.
+Open **Mode → AI → Models**. These settings apply to all projects in
+the same STAI data directory. You can configure them before opening a project.
+
+1. Choose **Add provider**. Enter a connection name such as `team` and
+   the API base URL. Keep `https://api.openai.com/v1` for OpenAI.
+   Compatible providers must implement bearer authentication, `GET /models`
+   and `POST /responses` including streaming. Use HTTPS. Local testing also
+   accepts HTTP on loopback.
+2. Check the destination, enter the session API key and choose **Retrieve
+   models**. Only use endpoints you trust with your key and prompts.
+3. Pick a model that supports the Responses API and choose **Use model**.
+   Catalogs can include models that cannot complete text. Cancel this last
+   step to keep the connection without changing the default.
+
+**Refresh models** reloads the catalog. Browsing the list leaves the default
+unchanged until you click **Use model**. New runs, panel callbacks and Brief
+merges use the selected default. **Remove provider** forgets a named connection
+and its key. Removing the default restores the startup configuration, if any.
+
+STAI saves names, endpoints and defaults in `.providers.json` in the data
+directory. Keys entered here live in server memory. After a restart, select
+the connection and choose **Set API key**. Use this same action to replace a
+key or retry failed discovery. A different endpoint requires a new connection.
+You can still configure OpenAI at startup with `OPENAI_API_KEY` and
+`OPENAI_MODEL`. To select a model explicitly in Smalltalk, use its exact ID.
 
 ```smalltalk
 model := Models choose: 'team' model: 'your-model-id'.
@@ -22,40 +43,167 @@ return the complete reply as a String. **Run Output** shows incoming
 text while it streams. **Evaluations** shows the run phase and completion
 provenance, including the model and Brief revisions.
 
+## ACP agents
+
+Use `Agent complete:` when a local agent should manage the interaction.
+`Model complete:` still calls your configured model directly. Both accept
+the same Prompt. An agent turn can involve several model calls. The agent
+controls its own context, costs, internal tools and storage.
+
+### Authentication required
+
+[ACP error -32000](https://agentclientprotocol.com/protocol/v1/schema)
+means the adapter needs authentication. Registration and session creation
+can succeed before the first prompt triggers this check. Authenticate the
+agent separately on the STAI host using its supported sign-in method.
+If using an environment key, make sure the STAI process inherited it and
+the adapter registration lists the variable name. A model provider key
+entered in the Workbench is never passed to an ACP process automatically.
+
+### Register an adapter
+
+Install a trusted [ACP v1](https://agentclientprotocol.com/protocol/v1/overview)
+stdio adapter and authenticate it separately. In **AI → Models**, choose
+**Add agent**. Give it a unique name such as `Claude` and the absolute path
+to the installed executable on the STAI host. Click **Next**. Enter optional
+arguments as a JSON list of strings and environment variable names separated
+by spaces or commas. STAI saves these settings in plain text. Keep secrets
+out of arguments. Confirm with **Add agent**.
+
+**Next** checks the name and executable without launching the adapter.
+Use up to 100 ASCII letters, digits or underscores and start with a letter
+or underscore. If an alias already exists, select it or use another name.
+For example, use `Claude_2` instead of `Claude-2`. Enter the absolute
+path alone, without shell quotes or arguments. Both launch fields can
+stay empty. To pass an existing environment variable, enter only the
+name, such as `ANTHROPIC_API_KEY`. Omit the dollar sign and any assignment.
+Registration does not verify authentication.
+
+Use **Make default** to choose the adapter for `Agent complete:` and
+`Agent newSession`. **Remove agent** asks for confirmation and removes the
+registration for future runs and callbacks. Existing sessions retain their
+process until closed. Removing a startup alias disables it locally. You can
+register it again through **Add agent**.
+
+Alternatively, set `STAI_ACP_AGENTS` in the
+environment that starts STAI. For example, with this executable installed
+on macOS, start the IDE from the same shell.
+
+```sh
+export STAI_ACP_AGENTS='[{"name":"Claude","command":"/opt/homebrew/bin/claude-agent-acp"}]'
+stai --web --data-dir ./smalltalk-data
+```
+
+Each entry requires a unique name suitable for a Smalltalk Symbol and an
+absolute executable path. Optional `args` is an array of literal arguments.
+Optional `env` lists environment variable **names** to pass through, for
+example `["ANTHROPIC_API_KEY"]` if required by the adapter. Keep credential
+values out of source, arguments and project files. The process also inherits
+PATH, HOME, TMPDIR, LANG and SystemRoot when set. Restart STAI after changing the startup environment. Workbench changes take effect immediately.
+
+**AI → Models → ACP agents** lists aliases in order. The first is the
+default. This list confirms configuration only. STAI starts the adapter
+when a session opens. Invalid configuration disables ACP without affecting
+direct model calls.
+
+**Trust boundary.** Every project you run can use the configured adapters.
+STAI launches them without a shell in fresh temporary directories. It offers
+no file or terminal operations, cancels permission requests and passes no
+project MCP connections. The directory provides a working location only.
+Agents retain their operating system privileges and may access user files,
+credentials and networks independently. Use trusted projects and adapters
+with appropriate restrictions. Project rollback cannot undo external work.
+
+### Use a session
+
+Stage this `run` method on a project class, substituting your alias. Select
+the class in Run Status. No STAI OpenAI connection is required.
+
+```smalltalk
+run
+    | assistant session prompt answer |
+    assistant := Agents choose: #Claude.
+    session := assistant newSession.
+    prompt := Prompt new task: 'Remember the following fictional bookings.'.
+    prompt input: 'Bookings' text: 'Fuel $50, parking $8, groceries $30'.
+    session complete: prompt.
+    answer := session complete: (Prompt new task: 'Which were car expenses?').
+    session close.
+    ^ answer
+```
+
+For a single turn use `Agent complete: prompt` or `assistant complete: prompt`.
+Each opens and closes a fresh session. `Agent newSession` selects the default.
+Repeated `close` is safe. A closed session rejects further prompts.
+
+Run Output streams assistant text. Accepted results record the ACP alias and
+resolved Brief revisions. The alias identifies the agent, whose underlying
+model can vary. Agent turns do not trigger automatic Brief learning. A
+refusal, partial reply, timeout or protocol error fails the call. STAI
+never silently retries through another provider.
+
+An entry run owns its sessions until it returns, fails or is cancelled.
+To converse across UI events, create a session **inside a callback**, store
+it in a captured temporary and reuse it in later callbacks. Close it when
+done. Closing or replacing the panel, a failed callback or project shutdown
+releases retained sessions. Only ordinary results such as reply Strings
+can be saved. Reopening a project starts without conversations.
+
 ## Prompts
 
-Use `Prompt new:` for the job instruction. Append task-specific material,
+Use `Prompt new task:` for the job instruction. Append task-specific material,
 such as the document to review. Write down what output the program needs
 and keep the text being reviewed clearly marked.
 
 ```smalltalk
-prompt := Prompt new: 'Review the Markdown below for editorial terminology.'.
-prompt append: '
-Markdown:
-'.
-prompt append: documentText.
-prompt addBrief: #EditorialPolicy.
+prompt := Prompt new task: 'Review the Markdown below for editorial terminology.'.
+prompt input: 'Markdown' text: documentText.
+prompt brief: #EditorialPolicy.
+prompt rule: 'Preserve quoted passages.'.
+prompt output: 'A Markdown table of proposed edits.'.
 reply := Model complete: prompt.
 ```
 
 A plain String is also accepted for a simple call. A Prompt gives a method
 a place to assemble input and select its Briefs for each completion.
 
+### Updating existing source
+
+Copy any source you want to keep using the build that created the project.
+In the current build, stage the updated methods in **Classes** and update
+Workspace expressions. Test the changes before saving.
+
+| Previous send | Current send |
+| --- | --- |
+| `Prompt new: taskText` | `Prompt new task: taskText` |
+| `prompt append: notes` | `prompt input: 'Notes' text: notes` |
+| `prompt addBrief: title` or `prompt addContext: title` | `prompt brief: title` |
+| `prompt addBrief: title revision: 2` | `prompt brief: title revision: 2` |
+| `prompt addBrief: title improving: guidance` | `prompt brief: title improving: guidance` |
+| `JSON encode: payload` | `JSONEncoder encode: payload` |
+| `JSON decode: reply` | `JSONDecoder decode: reply` |
+
+The old Prompt composition selectors have been removed. Give each input
+a unique name and omit manual section headings. Send `Model complete: prompt`
+directly. `task:` returns the same builder, so no conversion is needed.
+The top-level `JSON` receiver has been removed. `JSONDocument` navigation, `toJSON`,
+`fromJSON:` and `Prompt documentJSON` keep their existing meanings.
+
 ## Briefs
 
 A Brief is reusable, versioned guidance stored in the project. For
 example, create `EditorialPolicy` in **Briefs** with the text
 “Replace blacklist with blocklist. Preserve the direction of traffic.”
-Stage the new revision. Then attach it with `addBrief: #EditorialPolicy`
+Stage the new revision. Then attach it with `brief: #EditorialPolicy`
 as in the example above. Each run uses the latest staged revision at
-resolution time. Use `addBrief: #EditorialPolicy revision: 1` when you
+resolution time. Use `brief: #EditorialPolicy revision: 1` when you
 need to reproduce an earlier request.
 
 Keep task-specific documents in the Prompt. Put rules that should apply
 across documents in a Brief. Keep the rules specific so you can tell
 whether a change to the Brief changed the model's behavior. The
-[Markdown review demo](demos.md#markdown-review) shows how to stage a
-policy change and compare the two completion records.
+[DemoBank walkthrough](demos.md) separates the statement layout rules
+from the schema used for the structured reply.
 
 ## Learning Briefs
 
@@ -64,7 +212,7 @@ collected in successful runs. To focus the learning request, attach it
 with a short instruction describing what to improve:
 
 ```smalltalk
-prompt addBrief: #MarkdownStructure improving:
+prompt brief: #MarkdownStructure improving:
     'If a heading is missing or attached to the wrong parent, propose a reusable rule.'.
 ```
 
@@ -85,11 +233,11 @@ before building the application result.
 
 ```smalltalk
 | prompt reply document |
-prompt := Prompt new: 'Return only a JSON object with a risks array of objects.
+prompt := Prompt new task: 'Return only a JSON object with a risks array of objects.
 Each risk has two String fields: finding and mitigation. Use an empty array
 when there are no risks. Review this note: The restore test is still pending.'.
 reply := Model complete: prompt.
-document := JSON decode: reply.
+document := JSONDecoder decode: reply.
 (document includesPath: 'risks')
     ifFalse: [self error: 'The model reply is missing risks'].
 ^ document at: 'risks'
@@ -98,11 +246,11 @@ document := JSON decode: reply.
 The example checks for a required field. Check the expected types too
 when a consumer relies on them. For nested application objects, use
 `fromJSON:` with a `jsonFieldMap` describing required fields and their
-types, as the Markdown demo does. `JSON encode:` serializes a supported
+types. `JSONEncoder encode:` serializes a supported
 Smalltalk payload into JSON text for a prompt. For exact fractional or
 large numbers exchanged with a model, use decimal Strings and convert
-them explicitly in Smalltalk. The JSON decoder's numeric scalar support
-is limited to whole numbers in the signed 64-bit range.
+them explicitly in Smalltalk. `JSONDecoder` supports large integer literals and binary64 fractions.
+The class browser groups JSONEncoder, JSONDecoder and JSONDocument under Encoding.
 
 See the [Smalltalk source reference](../internal/smalltalk/README.md#json-documents)
 for JSON paths, iteration, and conversion methods.
@@ -112,7 +260,7 @@ for JSON paths, iteration, and conversion methods.
 
 Open a project, choose **AI** mode, and open **MCP**. Add a named connection
 with a Streamable HTTP endpoint. Remote endpoints use HTTPS. HTTP is available
-for loopback endpoints such as the [Daily Plan fixture](demos.md#daily-plan).
+for loopback endpoints. [DemoBank](demos.md) uses an embedded MCP service.
 Test the connection and inspect its advertised tools before using it in source.
 
 For an unauthenticated server, leave the bearer token field empty. For a server

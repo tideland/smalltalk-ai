@@ -41,7 +41,7 @@ func waitModelRun(t *testing.T, s *Service, run *agent.Run, expected agent.State
 // TestModelReviewNotes verifies exact staged revisions, the explicit prompt,
 // acceptance and durable provenance, and side-effect-free reopen and inspect.
 //
-// Verifies: J-09@1/AC-01, J-09@1/AC-02, J-09@1/AC-04, J-09@1/AC-06.
+// Verifies: J-09@1/AC-01, J-09@1/AC-02, J-09@1/AC-04, J-09@1/AC-06, J-16@1/AC-01.
 func TestModelReviewNotes(t *testing.T) {
 	calls := make(chan string, 4)
 	s := NewWithModelExecution(nil, "fake-model", func(ctx context.Context, prompt string) (string, error) {
@@ -80,7 +80,7 @@ func TestModelReviewNotes(t *testing.T) {
 	record := waitModelRun(t, s, run, agent.Succeeded)
 	select {
 	case prompt := <-calls:
-		const want = "Summarize these release review notes in two short bullets:\nCheck the backup procedure.\nDocument the rollback procedure."
+		const want = "Task: Summarize these release review notes in two short bullets:\nCheck the backup procedure.\nDocument the rollback procedure."
 		if prompt != want {
 			t.Fatalf("sent prompt = %q", prompt)
 		}

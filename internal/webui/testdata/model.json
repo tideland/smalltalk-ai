@@ -1,0 +1,62 @@
+[
+  {
+    "Kind": "agent",
+    "Identifier": "openai-smalltalk",
+    "Version": 1,
+    "Text": "smalltalk/openai-executor/v1"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelReviewNotes\",\"superclass\":\"Object\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"summarize:\",\"source\":\"summarize: prompt\\n    ^ Model complete: (Prompt new task: prompt)\"}],\"workspace\":\"ModelReviewNotes new summarize: 'Summarize these release review notes in two short bullets:\\nCheck the backup procedure.\\nDocument the rollback procedure.'\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model",
+    "Version": 2,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelReviewNotes\",\"superclass\":\"Object\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"summarize:\",\"source\":\"summarize: prompt\\n    ^ Model complete: (Prompt new task: prompt)\"},{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    ^ ModelReviewNotes new summarize: 'Summarize these release review notes in two short bullets:\\n    Check the backup procedure.\\n    Document the rollback procedure.'\"}],\"workspace\":\"ModelReviewNotes new summarize: 'Summarize these release review notes in two short bullets:\\nCheck the backup procedure.\\nDocument the rollback procedure.'\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-follow-ups",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelFollowUpReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"planFollowUps\",\"source\":\"planFollowUps\\n    ^ self summarize: 'Turn these release notes into a follow-up checklist. Include owners only where stated.\\nOperations will rerun the restore test.\\nThe rollback checklist needs updating.\\nSupport will prepare the customer notice.'\"}],\"workspace\":\"ModelFollowUpReviewNotes new planFollowUps\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-follow-ups",
+    "Version": 2,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelFollowUpReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"planFollowUps\",\"source\":\"planFollowUps\\n    ^ self summarize: 'Turn these release notes into a follow-up checklist. Include owners only where stated.\\nOperations will rerun the restore test.\\nThe rollback checklist needs updating.\\nSupport will prepare the customer notice.'\"},{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    ^ ModelFollowUpReviewNotes new planFollowUps\"}],\"workspace\":\"ModelFollowUpReviewNotes new planFollowUps\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-risks",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelRiskReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"reviewRisks\",\"source\":\"reviewRisks\\n    ^ self summarize: 'Review these release notes for operational risks. Give each risk and one mitigation.\\nThe restore test is still pending.\\nThe schema migration locks the orders table.\\nThe rollback window is 30 minutes.'\"}],\"workspace\":\"ModelRiskReviewNotes new reviewRisks\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-risks",
+    "Version": 2,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelRiskReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"reviewRisks\",\"source\":\"reviewRisks\\n    | reply decoded risks mitigations report |\\n    reply := self summarize: 'Review these release notes for operational risks.\\nReturn only a JSON object with a \\\"risks\\\" array. Each entry must have a \\\"description\\\" String and a \\\"mitigation\\\" String. Use an empty array when there are no risks. Do not wrap the JSON in Markdown.\\nThe restore test is still pending.\\nThe schema migration locks the orders table.\\nThe rollback window is 30 minutes.'.\\n    decoded := JSONDecoder decode: reply.\\n    risks := decoded at: 'risks'.\\n    mitigations := OrderedCollection new.\\n    risks do: [:risk | mitigations add: (risk at: 'mitigation')].\\n    report := Dictionary new.\\n    report at: 'risks' put: risks.\\n    report at: 'mitigations' put: mitigations.\\n    report at: 'riskCount' put: risks size.\\n    ^ report\"}],\"workspace\":\"ModelRiskReviewNotes new reviewRisks\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-risks",
+    "Version": 3,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelRiskReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"reviewRisks\",\"source\":\"reviewRisks\\n    | reply document risks mitigations report |\\n    Transcript show: 'Requesting a risk review...'.\\n    reply := self summarize: 'Review these release notes for operational risks.\\nReturn only a JSON object with a \\\"risks\\\" array. Each entry must have a \\\"description\\\" String and a \\\"mitigation\\\" String. Use an empty array when there are no risks. Do not wrap the JSON in Markdown.\\nThe restore test is still pending.\\nThe schema migration locks the orders table.\\nThe rollback window is 30 minutes.'.\\n    document := JSONDecoder decode: reply.\\n    risks := document jsonDocumentAt: 'risks'.\\n    mitigations := OrderedCollection new.\\n    risks at: '' keysAndValuesDo: [:index :risk |\\n        mitigations add: (risk at: 'mitigation')\\n    ].\\n    report := Dictionary new.\\n    report at: 'risks' put: risks asObject.\\n    report at: 'mitigations' put: mitigations.\\n    report at: 'riskCount' put: mitigations size.\\n    Transcript show: 'Risks found: ' , (mitigations size asString).\\n    ^ report\"}],\"workspace\":\"ModelRiskReviewNotes new reviewRisks\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-risks",
+    "Version": 4,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelRiskReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"reviewRisks\",\"source\":\"reviewRisks\\n    | reply document risks mitigations report |\\n    Transcript show: 'Requesting a risk review...'.\\n    reply := self summarize: 'Review these release notes for operational risks.\\nReturn only a JSON object with a \\\"risks\\\" array. Each entry must have a \\\"description\\\" String and a \\\"mitigation\\\" String. Use an empty array when there are no risks. Do not wrap the JSON in Markdown.\\nThe restore test is still pending.\\nThe schema migration locks the orders table.\\nThe rollback window is 30 minutes.'.\\n    document := JSONDecoder decode: reply.\\n    risks := document jsonDocumentAt: 'risks'.\\n    mitigations := OrderedCollection new.\\n    risks at: '' keysAndValuesDo: [:index :risk |\\n        mitigations add: (risk at: 'mitigation')\\n    ].\\n    report := Dictionary new.\\n    report at: 'risks' put: risks asObject.\\n    report at: 'mitigations' put: mitigations.\\n    report at: 'riskCount' put: mitigations size.\\n    Transcript show: 'Risks found: ' , (mitigations size asString).\\n    ^ report\"},{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    ^ ModelRiskReviewNotes new reviewRisks\"}],\"workspace\":\"ModelRiskReviewNotes new reviewRisks\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes-model-risks",
+    "Version": 5,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ModelRiskReviewNotes\",\"superclass\":\"ModelReviewNotes\",\"slots\":null,\"methods\":[{\"protocol\":\"review\",\"selector\":\"reviewRisks\",\"source\":\"reviewRisks\\n    | reply document risks mitigations report |\\n    Transcript show: 'Requesting a risk review...'.\\n    Transcript cr.\\n    reply := self summarize: 'Review these release notes for operational risks.\\nReturn only a JSON object with a \\\"risks\\\" array. Each entry must have a \\\"description\\\" String and a \\\"mitigation\\\" String. Use an empty array when there are no risks. Do not wrap the JSON in Markdown.\\nThe restore test is still pending.\\nThe schema migration locks the orders table.\\nThe rollback window is 30 minutes.'.\\n    document := JSONDecoder decode: reply.\\n    risks := document jsonDocumentAt: 'risks'.\\n    mitigations := OrderedCollection new.\\n    risks at: '' keysAndValuesDo: [:index :risk |\\n        mitigations add: (risk at: 'mitigation')\\n    ].\\n    report := Dictionary new.\\n    report at: 'risks' put: risks asObject.\\n    report at: 'mitigations' put: mitigations.\\n    report at: 'riskCount' put: mitigations size.\\n    Transcript show: 'Risks found: ' , (mitigations size asString).\\n    ^ report\"},{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    ^ ModelRiskReviewNotes new reviewRisks\"}],\"workspace\":\"ModelRiskReviewNotes new reviewRisks\"}"
+  }
+]

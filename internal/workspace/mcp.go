@@ -81,7 +81,7 @@ func findMCP(definitions []mcp.Definition, name string) (mcp.Definition, error) 
 
 // sourceMCP exposes the borrowed project's connection definitions for one execution.
 //
-// Implements: J-15@1/AC-05.
+// Implements: J-15@1/AC-05, J-16@5/AC-22.
 func sourceMCP(p *project.Project) (smalltalk.MCPResolver, func(context.Context)) {
 	definitions := p.MCPConnections()
 	sessions := make(map[string]*mcp.Session)
@@ -99,6 +99,18 @@ func sourceMCP(p *project.Project) (smalltalk.MCPResolver, func(context.Context)
 				}
 				session = opened
 				sessions[name] = session
+			}
+			if args == nil {
+				tools, err := session.Tools(ctx)
+				if err != nil {
+					return nil, err
+				}
+				for _, candidate := range tools {
+					if candidate.Name == tool && len(candidate.InputSchema) > 0 {
+						return candidate.InputSchema, nil
+					}
+				}
+				return nil, fmt.Errorf("MCP connection %q does not advertise %q", name, tool)
 			}
 			return session.Call(ctx, tool, args)
 		}, nil

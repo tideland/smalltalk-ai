@@ -1,0 +1,20 @@
+[
+  {
+    "Kind": "agent",
+    "Identifier": "local-smalltalk",
+    "Version": 1,
+    "Text": "smalltalk/local-executor/v1"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes",
+    "Version": 1,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ReviewNotes\",\"superclass\":\"Object\",\"slots\":[\"title\",\"findings\"],\"methods\":[{\"protocol\":\"initialization\",\"selector\":\"initialize\",\"source\":\"initialize\\n    title := 'Untitled review'.\\n    findings := OrderedCollection new.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"title\",\"source\":\"title\\n    ^ title\"},{\"protocol\":\"accessing\",\"selector\":\"title:\",\"source\":\"title: aString\\n    title := aString.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"addFinding:\",\"source\":\"addFinding: aString\\n    findings add: aString.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"findingAt:\",\"source\":\"findingAt: anIndex\\n    ^ findings at: anIndex\"},{\"protocol\":\"accessing\",\"selector\":\"findingCount\",\"source\":\"findingCount\\n    ^ findings size\"},{\"protocol\":\"accessing\",\"selector\":\"copyFindings\",\"source\":\"copyFindings\\n    | copy |\\n    copy := OrderedCollection new.\\n    findings do: [:finding |\\n        copy add: finding\\n    ].\\n    ^ copy\"}],\"workspace\":\"| review byCategory report |\\nreview := ReviewNotes new initialize.\\nreview addFinding: 'Check the backup procedure'.\\nreview addFinding: 'Document the rollback procedure'.\\nbyCategory := Dictionary new.\\nbyCategory at: 'release' put: review copyFindings.\\nreport := Dictionary new.\\nbyCategory keysAndValuesDo: [:category :entries |\\n    report at: category put: entries size\\n].\\nreport at: 'firstFinding' put: (review copyFindings at: 1).\\nreport\"}"
+  },
+  {
+    "Kind": "query",
+    "Identifier": "review-notes",
+    "Version": 2,
+    "Text": "{\"schema\":\"smalltalk-ai/source-query/v1\",\"class\":\"ReviewNotes\",\"superclass\":\"Object\",\"slots\":[\"title\",\"findings\"],\"methods\":[{\"protocol\":\"initialization\",\"selector\":\"initialize\",\"source\":\"initialize\\n    title := 'Untitled review'.\\n    findings := OrderedCollection new.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"title\",\"source\":\"title\\n    ^ title\"},{\"protocol\":\"accessing\",\"selector\":\"title:\",\"source\":\"title: aString\\n    title := aString.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"addFinding:\",\"source\":\"addFinding: aString\\n    findings add: aString.\\n    ^ self\"},{\"protocol\":\"accessing\",\"selector\":\"findingAt:\",\"source\":\"findingAt: anIndex\\n    ^ findings at: anIndex\"},{\"protocol\":\"accessing\",\"selector\":\"findingCount\",\"source\":\"findingCount\\n    ^ findings size\"},{\"protocol\":\"accessing\",\"selector\":\"copyFindings\",\"source\":\"copyFindings\\n    | copy |\\n    copy := OrderedCollection new.\\n    findings do: [:finding |\\n        copy add: finding\\n    ].\\n    ^ copy\"},{\"protocol\":\"execution\",\"selector\":\"run\",\"source\":\"run\\n    | review byCategory report |\\n    review := ReviewNotes new initialize.\\n    review addFinding: 'Check the backup procedure'.\\n    review addFinding: 'Document the rollback procedure'.\\n    byCategory := Dictionary new.\\n    byCategory at: 'release' put: review copyFindings.\\n    report := Dictionary new.\\n    byCategory keysAndValuesDo: [:category :entries |\\n        report at: category put: entries size\\n    ].\\n    report at: 'firstFinding' put: (review copyFindings at: 1).\\n    ^ report\"}],\"workspace\":\"| review byCategory report |\\nreview := ReviewNotes new initialize.\\nreview addFinding: 'Check the backup procedure'.\\nreview addFinding: 'Document the rollback procedure'.\\nbyCategory := Dictionary new.\\nbyCategory at: 'release' put: review copyFindings.\\nreport := Dictionary new.\\nbyCategory keysAndValuesDo: [:category :entries |\\n    report at: category put: entries size\\n].\\nreport at: 'firstFinding' put: (review copyFindings at: 1).\\nreport\"}"
+  }
+]

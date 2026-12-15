@@ -9,9 +9,9 @@ import (
 
 // ProjectSource provides access to staged project definitions and application roots.
 //
-// Implements: J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-13@1/AC-05, J-13@1/AC-07, J-16@1/AC-03.
 type ProjectSource struct {
-	Subclass func(string, string, []string) error
+	Subclass func(string, string, []string, []string) error
 	Install  func(string, Method) error
 	Root     func(string) (*object.Object, error)
 	Assign   func(string, *object.Object) error
@@ -19,7 +19,7 @@ type ProjectSource struct {
 
 // definitionMessage handles project-owned class editing and root lookup.
 //
-// Implements: J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-13@1/AC-05, J-13@1/AC-07, J-16@1/AC-03.
 func (f *frame) definitionMessage(class string, e expr, depth int) (*object.Object, bool, error) {
 	access := f.budget.briefAccess.Project
 	switch {
@@ -33,7 +33,7 @@ func (f *frame) definitionMessage(class string, e expr, depth int) (*object.Obje
 		}
 		result, err := access.Root(key)
 		return result, true, err
-	case e.text == "subclass:instanceVariableNames:" || e.text == "addProtocol:method:":
+	case e.text == "subclass:instanceVariableNames:classVariableNames:" || e.text == "subclass:instanceVariableNames:" || e.text == "addProtocol:method:":
 		name, err := f.symbolArgument(e.args[1], depth)
 		if err != nil {
 			return nil, true, err
@@ -46,11 +46,23 @@ func (f *frame) definitionMessage(class string, e expr, depth int) (*object.Obje
 		if !ok || value.Class().Name() != "String" {
 			return nil, true, errors.New("expected a String declaration or method source")
 		}
-		if e.text == "subclass:instanceVariableNames:" && access.Subclass != nil {
+		if strings.HasPrefix(e.text, "subclass:") && access.Subclass != nil {
 			if !identifier(name) {
 				return nil, true, errors.New("expected a class identifier")
 			}
-			return f.rt.Symbol(name), true, access.Subclass(class, name, strings.Fields(text))
+			var shared []string
+			if len(e.args) == 4 {
+				v, err := f.eval(e.args[3], depth)
+				if err != nil {
+					return nil, true, err
+				}
+				s, ok := v.Text()
+				if !ok || v.Class().Name() != "String" {
+					return nil, true, errors.New("expected class variable names as String")
+				}
+				shared = strings.Fields(s)
+			}
+			return f.rt.Symbol(name), true, access.Subclass(class, name, strings.Fields(text), shared)
 		}
 		if e.text == "addProtocol:method:" && access.Install != nil {
 			_, header, err := parseMethod(text, "installed method", f.revision)

@@ -38,9 +38,12 @@ type BriefResolver func(object.PromptBrief) (BriefInput, error)
 
 // composePrompt resolves ordered Briefs and validates the bounded UTF-8 payload.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-08.
+// Implements: J-12@1/AC-05, J-12@1/AC-08, J-16@1/AC-01.
 func (f *frame) composePrompt(value *object.Object) (string, []object.PromptBrief, error) {
 	text, briefs, structured := value.Prompt()
+	if structured && text == "" {
+		return "", nil, errors.New("Model complete: Prompt requires task:")
+	}
 	if !structured {
 		var ok bool
 		text, ok = value.Text()
