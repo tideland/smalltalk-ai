@@ -19,3 +19,16 @@ for(const [path,entry] of Object.entries(lock.packages).sort()){
 const noticePath='../internal/webui/assets/THIRD_PARTY_NOTICES.txt';
 if(check){if(await readFile(noticePath,'utf8')!==notices)throw Error('Stale notices');}
 else await writeFile(noticePath,notices);
+
+// Verify the separately loaded, sandboxed browser distribution, including its MIT notice.
+const {createHash}=await import('node:crypto');
+const {gunzipSync}=await import('node:zlib');
+for(const [file,expected] of [
+ ['mermaid.min.js.gz','217b66ef4279c33c141b4afe22effad10a91c02558dc70917be2c0981e78ed87'],
+ ['mermaid.LICENSE.txt','ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80'],
+]){
+ const bytes=await readFile(join('../internal/webui/assets',file));
+ const data=file.endsWith('.gz')?gunzipSync(bytes):bytes;
+ if(/<\/script/i.test(data.toString()))throw Error('Unexpected script terminator: '+file);
+ if(createHash('sha256').update(data).digest('hex')!==expected)throw Error('Unexpected Mermaid 11.14.0 asset: '+file);
+}

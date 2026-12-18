@@ -20,7 +20,7 @@ import (
 
 // TestACPChild speaks ACP over the test executable's standard streams.
 //
-// Verifies: J-16@4/AC-15, J-16@4/AC-16, J-16@4/AC-17, J-16@5/AC-23, J-16@8/AC-33, J-16@10/AC-39.
+// Verifies: J-16@4/AC-15, J-16@4/AC-16, J-16@4/AC-17, J-16@5/AC-23, J-16@8/AC-33, J-16@10/AC-39, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
 func TestACPChild(t *testing.T) {
 	if os.Getenv("STAI_TEST_CHILD") != "yes" {
 		return
@@ -29,12 +29,16 @@ func TestACPChild(t *testing.T) {
 		os.Exit(1)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	forms := false
 	turns := 0
 	for {
 		var req struct {
 			ID     int
 			Method string
 			Params struct {
+				ClientCapabilities struct {
+					Elicitation struct{ Form, URL map[string]any }
+				}
 				ProtocolVersion int
 				Cwd, SessionID  string
 				MCPServers      []any
@@ -47,7 +51,8 @@ func TestACPChild(t *testing.T) {
 		reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		switch req.Method {
 		case "initialize":
-			if req.Params.ProtocolVersion != 1 {
+			forms = req.Params.ClientCapabilities.Elicitation.Form != nil
+			if req.Params.ClientCapabilities.Elicitation.URL != nil || req.Params.ProtocolVersion != 1 {
 				os.Exit(2)
 			}
 			reply["result"] = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
@@ -66,6 +71,41 @@ func TestACPChild(t *testing.T) {
 				reply["error"] = map[string]any{"code": -32000, "message": "private diagnostic", "data": "secret details"}
 				out.Encode(reply)
 				continue
+			}
+			if strings.HasPrefix(text, "form:") {
+				scenario := strings.TrimPrefix(text, "form:")
+				if forms != (scenario != "unattended") {
+					os.Exit(11)
+				}
+				for _, event := range []string{
+					`{"sessionUpdate":"plan","entries":[{"content":"Inspect","status":"pending","priority":"high"}]}`,
+					`{"sessionUpdate":"tool_call","toolCallId":"t","title":"Inspect","status":"in_progress","content":[{"secret":"not public"}]}`,
+					`{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}`,
+					`{"sessionUpdate":"plan","entries":[{"content":"Inspect","status":"completed","priority":"high"}]}`,
+				} {
+					fmt.Printf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":%s}}`+"\n", event)
+				}
+				sessionID, mode := "fixture", "form"
+				if scenario == "wrong-session" {
+					sessionID = "other"
+				}
+				if scenario == "url" {
+					mode = "url"
+				}
+				fmt.Printf(`{"jsonrpc":"2.0","id":43,"method":"elicitation/create","params":{"sessionId":%q,"mode":%q,"message":"Which report?","requestedSchema":{"type":"object","properties":{"topic":{"type":"string","minLength":1,"maxLength":5},"style":{"type":"string","enum":["brief","full"]}},"required":["topic","style"]}}}`+"\n", sessionID, mode)
+				if scenario == "broken" {
+					os.Exit(12)
+				}
+				var answer struct {
+					ID     int
+					Result acp.Answer
+				}
+				if in.Decode(&answer) != nil || answer.ID != 43 || answer.Result.Action != scenario {
+					os.Exit(13)
+				}
+				if scenario == "accept" && (answer.Result.Content["topic"] != "März" || answer.Result.Content["style"] != "brief") {
+					os.Exit(14)
+				}
 			}
 			if text == "hang" {
 				time.Sleep(time.Minute)
@@ -265,5 +305,154 @@ func TestACPBoundaries(t *testing.T) {
 	check(t, err)
 	if _, err := rt.Capture(map[string]*object.Object{"session": handle}); err == nil {
 		t.Fatal("ACP session entered snapshot")
+	}
+}
+
+// TestACPInteractive turns a synchronous prompt into a form and resumes its session.
+//
+// Verifies: J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
+func TestACPInteractive(t *testing.T) {
+	adapter := configureACP(t)
+	for _, scenario := range []string{"accept", "decline", "cancel", "wrong-session", "url", "unattended", "timeout", "interrupt", "broken", "invalid"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var updates []string
+			asked := false
+			if scenario != "unattended" {
+				ctx = acp.WithInteraction(ctx, acp.Interaction{
+					Activity: func(name string, v any) error {
+						data, err := json.Marshal(v)
+						if name != "Fixture" || strings.Contains(string(data), "not public") {
+							t.Errorf("unexpected activity %s", data)
+						}
+						updates = append(updates, string(data))
+						return err
+					},
+					Ask: func(ctx context.Context, name, question string, f acp.Form) (acp.Answer, error) {
+						asked = true
+						if name != "Fixture" || question != "Which report?" || len(f.Properties) != 2 {
+							t.Fatal("unexpected question")
+						}
+						switch scenario {
+						case "interrupt":
+							cancel()
+							fallthrough
+						case "timeout", "broken":
+							<-ctx.Done()
+							return acp.Answer{}, ctx.Err()
+						case "accept":
+							time.Sleep(10 * time.Millisecond)
+							return acp.Answer{Action: "accept", Content: map[string]string{"topic": "März", "style": "brief"}}, nil
+						case "invalid":
+							return acp.Answer{Action: "accept", Content: map[string]string{"topic": "sensitive", "style": "other"}}, nil
+						}
+						return acp.Answer{Action: scenario}, nil
+					},
+				})
+			}
+			session, err := acp.Open(ctx, adapter)
+			check(t, err)
+			defer session.Close()
+			if scenario == "timeout" {
+				var release context.CancelFunc
+				ctx, release = context.WithTimeout(ctx, 250*time.Millisecond)
+				defer release()
+			}
+			var output strings.Builder
+			reply, err := session.Complete(ctx, "form:"+scenario, 100, func(chunk string) { output.WriteString(chunk) })
+			switch scenario {
+			case "accept", "decline", "cancel":
+				check(t, err)
+				if !asked || reply != "turn 1" || output.String() != reply || len(updates) != 5 || !strings.Contains(updates[1], "pending") || !strings.Contains(updates[2], "in_progress") || !strings.Contains(updates[3], "completed") || !strings.Contains(updates[4], "completed") {
+					t.Fatal("turn did not resume cleanly", updates)
+				}
+				reply, err = session.Complete(ctx, "hello", 100, nil)
+				check(t, err)
+				if reply != "turn 2" {
+					t.Fatal("lost session")
+				}
+			default:
+				if err == nil || reply != "" || output.Len() != 0 || strings.Contains(err.Error(), "sensitive") {
+					t.Fatalf("expected sanitized form failure: %v", err)
+				}
+				switch scenario {
+				case "wrong-session", "url", "unattended":
+					if asked || scenario == "unattended" && !strings.Contains(err.Error(), "input required") {
+						t.Fatal(err)
+					}
+				case "interrupt":
+					if !asked || !errors.Is(err, context.Canceled) {
+						t.Fatal(err)
+					}
+				case "timeout":
+					if !asked || !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatal(err)
+					}
+				case "broken":
+					if !strings.Contains(err.Error(), "stream ended") {
+						t.Fatal(err)
+					}
+				}
+				if _, err := session.Complete(t.Context(), "again", 100, nil); err == nil {
+					t.Fatal("failed session still usable")
+				}
+			}
+		})
+	}
+}
+
+// TestACPApplicationQuestion resumes the original Smalltalk callback after a
+// form response and permits a fresh turn after cancelling a waiting action.
+//
+// Verifies: J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
+func TestACPApplicationQuestion(t *testing.T) {
+	configureACP(t)
+	s := NewWithSourceExecution(nil)
+	defer s.Shutdown()
+	check(t, s.Open(filepath.Join(t.TempDir(), "forms.db"), true))
+	v, err := s.LaunchUI(t.Context(), `| panel button |
+ panel := UIPanel new application.
+ button := UIButton new.
+ button text: 'Start'.
+ button onAction: [button text: (Agent complete: 'form:accept')].
+ panel add: button column: 1 row: 1 width: 1 height: 1.
+ panel`, agent.Reference{})
+	check(t, err)
+	for _, interrupt := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		asked := false
+		ctx = acp.WithInteraction(ctx, acp.Interaction{Ask: func(ctx context.Context, name, question string, form acp.Form) (acp.Answer, error) {
+			asked = true
+			if interrupt {
+				cancel()
+				return acp.Answer{}, ctx.Err()
+			}
+			return acp.Answer{Action: "accept", Content: map[string]string{"topic": "März", "style": "brief"}}, nil
+		}})
+		_, err = s.DispatchUI(ctx, v.ID, v.Children[0].ID, "", nil)
+		cancel()
+		if !asked {
+			t.Fatalf("missing question: %v", err)
+		}
+		v = s.CurrentUI()
+		if len(v.Children) != 1 {
+			t.Fatal("lost application")
+		}
+		if interrupt {
+			if err == nil || v.Children[0].Text != "Start" {
+				t.Fatal("cancelled callback was applied")
+			}
+		} else {
+			check(t, err)
+			if v.Children[0].Text != "turn 1" {
+				t.Fatal("reply was not applied")
+			}
+		}
+	}
+	_, err = s.CloseUI(v.ID)
+	check(t, err)
+	if s.panelAgents != nil {
+		t.Fatal("application retained agent scope")
 	}
 }

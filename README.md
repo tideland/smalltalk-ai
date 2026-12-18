@@ -1,6 +1,9 @@
 # smalltalk-ai
 
-An incremental Go implementation of the Smalltalk AI IDE.
+Use Smalltalk AI (STAI) to build reusable workflows with Smalltalk objects,
+Models, ACP Agents, Briefs and MCP services. AI is optional. Develop a
+workflow in the Workbench, then run it as a batch or as an interactive
+application in the same local runtime.
 
 **Pre-beta projects** can break across builds when classes or methods change.
 Save and reopen projects with the same build. Start a fresh project for
@@ -8,7 +11,7 @@ the current demo. If STAI reports invalid provider settings after an update,
 move the old `.providers.json` out of the data directory and register providers again.
 
 Try [DemoBank](docs/demos.md#demobank) to fetch a fictional statement over
-MCP, extract 120 bookings with two Briefs and ask questions in a Workbench dialog.
+MCP, extract 120 bookings with two Briefs and ask questions in a full-screen application.
 Ask about dollar bookings, then try “Show in GBP” to use the rate on each booking date.
 Use your model or an ACP agent to [compare Kiwi.com flights against savings](docs/demos.md#search-for-flights).
 
@@ -26,6 +29,8 @@ Build [structured prompts](docs/ai.md#prompts) with named inputs, rules,
 Briefs and an output format. See the [API migration guide](docs/ai.md#updating-existing-source)
 for saved queries. Try the [shared counter](docs/workbench.md#shared-counter)
 or explore [Number, Float, calendar values and local HTTP](internal/smalltalk/README.md#number).
+[Discover MCP tools](docs/ai.md#discover-a-tool-and-its-arguments) with `tools`, `toolNames` and `descriptionFor:` before making a call.
+
 Read model or MCP text one value at a time with [ReadStream](internal/smalltalk/README.md#typed-text-reads).
 Use [Fraction](internal/smalltalk/README.md#fraction) for exact ratios such as `1 / 3`.
 Use `42 squared` for exact integer arithmetic and `42 sqrt` for a Float result.
@@ -60,6 +65,24 @@ must be controlled by you. The browser selects direct regular `.db` files there;
 creating a project never overwrites an existing file. No upload or recursive file
 browser is provided. Tabs using the same launch URL share one project workspace.
 
+To launch an independent copy of the bundled application from a fresh build,
+run the following commands from the repository root.
+
+```sh
+make distribution
+./dist/stai --data-dir ./smalltalk-data --project Travel --copy-from ./dist/DemoBank.db --run
+```
+
+Open the printed URL. Choose [Settings](docs/applications.md#application-settings)
+beside **×** to set up a model before **Fetch**. You can also add a local
+ACP agent or test the Kiwi connection while Travel stays open.
+
+**Save** commits verified changes and keeps the
+application running. **Done** saves and exits. For subsequent launches,
+omit `--copy-from`. Omit `--run` to open the saved copy in the Workbench.
+See [launch and distribution](docs/applications.md) for entry selection,
+host dependencies, recovery and custom initial projects.
+
 Start with [HelloWorld](docs/getting-started.md), then see the
 [Workbench](docs/workbench.md), [AI](docs/ai.md), [internal UI](docs/internal-ui.md),
 [unit testing](docs/unit-testing.md), and [demo](docs/demos.md) guides.
@@ -71,12 +94,17 @@ discarding editor drafts.
 
 | Mode | Left-hand tabs |
 | --- | --- |
-| AI | Models, Briefs, [MCP](docs/ai.md#mcp-connections) |
+| AI | Models, Agents, Briefs, [MCP](docs/ai.md#mcp-connections) |
 | Classes | Project, Classes, Details |
 | Run | Run Status |
 
 The right group has **Editor**, **Workspace**, **Inspector**,
 **Debugger**, and **Evaluations**. **Transcript** and **Run Output** follow **Workspace**.
+The [Smalltalk editors](docs/workbench.md#editor) colour source, match brackets,
+indent blocks and underline syntax errors as you type. Hover over the
+underline for the parser message.
+
+Built-in method comments explain what each message does and show how to send it.
 The Class Browser groups references under Object, SmalltalkAI, and AI.
 
 Create a class and choose its superclass, then add a protocol and method. A
@@ -95,22 +123,35 @@ first stage. Its method list labels each selector with its defining class
 and whether it is own or inherited. Class deletion is staged and
 requires deleting any subclasses first. Deleting a method or protocol edits the
 class draft. A protocol deletion removes its methods, so stage the class before
-saving. Historical revisions and existing instances are retained. The IDE prints the
+saving. Historical revisions and existing instances are retained. STAI prints the
 launch URL to stdout and startup errors to stderr. Use `--log-file PATH` to
 record optional Web UI logs in a file.
 Tab and Shift+Tab indent and unindent in both editors. Press Escape before Tab
 to move keyboard focus out of an editor.
 
 In **AI → Models**, choose [Add provider](docs/ai.md#models), enter a session
-key, retrieve the catalog and choose **Use model**. Choose **Add agent** to
-register a trusted local ACP adapter. These settings apply across projects.
+key, retrieve the catalog and choose **Use model**. Choose **AI → Agents → Add agent**
+to register a trusted local ACP adapter. These settings apply across projects.
 Re-enter provider keys after restarting STAI.
 
-To run [DemoBank](docs/demos.md), select a model there or configure
-`OPENAI_API_KEY` and `OPENAI_MODEL` at startup. Open a project, choose **Demos →
-Stage DemoBank**, select **DemoApplication run** in **Run Status** and
-click **Run**. Choose **Fetch** in the dialog. Save the project to keep
-its staged classes, Briefs and MCP connection.
+To run [DemoBank](docs/demos.md) in the Workbench, open a project, choose
+**Demos → Stage DemoBank**, select **DemoApplication run** in **Run Status**
+and click **Run**. If you have no default model yet, choose **Settings →
+Models**. Choose **Fetch** to populate the table. Use the **Questions**
+and **Travel** tabs, then choose **Done** to return to the Workbench.
+Save the project to keep the classes, Briefs, MCP connections, verified
+statement and savings. Workbench application exit stages changes for review.
+
+Use [text streams and printing](internal/smalltalk/README.md#printing-and-text-streams)
+to prepare values for display. In Workspace, this expression returns
+`Booking 0042 · USD 12.50`.
+
+```smalltalk
+'Booking {1} · USD {2}' format: {
+    42 printPaddedWith: $0 to: 4.
+    (25 / 2) printShowingDecimalPlaces: 2
+}
+```
 
 For an explicit model, register a named
 connection and choose it by connection ID and exact model ID in Smalltalk.

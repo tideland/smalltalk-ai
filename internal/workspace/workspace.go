@@ -33,12 +33,13 @@ var (
 // State describes service-owned metadata without accessing a borrowed project.
 // Dirty describes staged project state, not browser editing buffers.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-11@3/AC-13.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-11@3/AC-13, J-17@1/AC-09.
 type State struct {
 	DataDirectory string
 	Path          string
 	ID            string
 	Dirty         bool
+	Application   bool
 	Borrowed      bool
 	Closed        bool
 }
@@ -47,12 +48,16 @@ type State struct {
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-16@4/AC-17.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, INC-0002/AC-01.
 type Service struct {
+	settings                    *settingsDialog
 	adapters                    []acp.Adapter
 	adapterError                error
 	panelAgents                 *smalltalk.AgentScope
 	panel                       *object.Object
+	parents                     []*object.Object
+	direct                      bool
+	uiVersion                   uint64
 	projectFileDirectories      bool
 	model                       string
 	providers                   providerRegistry
@@ -124,7 +129,7 @@ func buildSourceBindings(revisions []project.Revision) (object.Bindings, error) 
 
 // Snapshot returns copied workspace metadata and never reads the project.
 //
-// Implements: J-05@1/AC-07.
+// Implements: J-05@1/AC-07, J-17@1/AC-09.
 func (s *Service) Snapshot() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -133,12 +138,12 @@ func (s *Service) Snapshot() State {
 
 // access rejects operations when project access is unavailable under the lock.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-17@1/AC-09.
 func (s *Service) access() error {
 	if s.state.Closed {
 		return ErrClosed
 	}
-	if s.runner != nil {
+	if s.runner != nil || s.state.Application {
 		return ErrBusy
 	}
 	if s.project == nil {
@@ -159,14 +164,14 @@ func (s *Service) UseProjectFileDirectories() {
 // Open opens or exclusively creates one project without replacing an existing one.
 // Failure leaves the current workspace state unchanged.
 //
-// Implements: J-05@1/AC-02, J-10@1/AC-04, J-11@3/AC-13, J-14@1/AC-01.
+// Implements: J-05@1/AC-02, J-10@1/AC-04, J-11@3/AC-13, J-14@1/AC-01, J-17@1/AC-09.
 func (s *Service) Open(path string, create bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Closed {
 		return ErrClosed
 	}
-	if s.runner != nil {
+	if s.runner != nil || s.state.Application {
 		return ErrBusy
 	}
 	if s.project != nil {
@@ -208,12 +213,15 @@ func (s *Service) Open(path string, create bool) error {
 
 // CopySavedProject creates an independent copy from the source's committed state.
 //
-// Implements: J-14@1/AC-05.
+// Implements: J-14@1/AC-05, J-17@1/AC-09, J-17@1/AC-13.
 func (s *Service) CopySavedProject(source, destination string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Closed {
 		return ErrClosed
+	}
+	if s.state.Application {
+		return ErrBusy
 	}
 	var openSource *project.Project
 	if s.project != nil && source == s.state.Path {
@@ -325,7 +333,7 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@5/AC-19, J-16@14/AC-51.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@5/AC-19, J-16@14/AC-51, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-07, J-17@1/AC-22, J-17@3/AC-25, J-17@4/AC-26.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -341,6 +349,20 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 	}
 	for _, c := range s.project.Runtime().BuiltinClasses() {
 		entry := ClassRevision{Class: c.Name(), Builtin: true, CanSubclass: c.CanSubclass(), Methods: c.BuiltinMethods()}
+		switch entry.Class {
+		case "Character":
+			entry.Methods = append(entry.Methods, fileReferences("Character class", []string{"whitespace", "space", "lf", "cr", "tab"})...)
+		case "Object":
+			entry.Methods = append(entry.Methods, fileReferences("Object", []string{"printing", "printOn: stream", "printString", "asString"})...)
+		case "String":
+			entry.Methods = append(entry.Methods, fileReferences("String class", []string{"creation", "streamContents: block"})...)
+			entry.Methods = append(entry.Methods, fileReferences("String", []string{"formatting", "format: fields"})...)
+		case "Integer", "LargeInteger":
+			entry.Methods = append(entry.Methods, fileReferences("Integer", []string{"printing", "printPaddedWith: character to: width", "printStringBase: base"})...)
+		}
+		if entry.Class == "Number" {
+			entry.Methods = append(entry.Methods, fileReferences("Number", []string{"printing", "printShowingDecimalPlaces: count"})...)
+		}
 		if entry.Class == "Object" {
 			entry.Methods = append(entry.Methods,
 				object.MethodReference{Protocol: "project roots", Selector: "assignRoot:", Header: "assignRoot: aSymbol", Owner: "Object", Description: "Bind the receiver once under a project root name. Read it by name in Smalltalk source."},
@@ -354,11 +376,13 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 	}
 	for _, entry := range []ClassRevision{
 		{Class: "DataSource", Builtin: true},
-		{Class: "ReadStream", Superclass: "Object", Builtin: true, Methods: append(fileReferences("ReadStream class", []string{"creation", "on: aString"}), fileReferences("ReadStream", []string{"reading", "next", "next: count", "peek", "upTo: delimiter", "upToEnd", "contents", "atEnd"}, []string{"positioning", "position", "position: offset", "reset"}, []string{"closing", "close"})...)},
-		{Class: "FileStream", Superclass: "Object", Builtin: true, Methods: fileReferences("FileStream",
+		{Class: "Stream", Superclass: "Object", Builtin: true, Methods: fileReferences("Stream", []string{"positioning", "position", "position: offset", "reset"}, []string{"accessing", "contents", "close"})},
+		{Class: "WriteStream", Superclass: "Stream", Builtin: true, Methods: append(fileReferences("WriteStream class", []string{"creation", "new"}), fileReferences("WriteStream", []string{"writing", "print: object", "nextPut: character", "nextPutAll: text", "cr", "lf", "crlf", "space", "tab"})...)},
+		{Class: "ReadStream", Superclass: "Stream", Builtin: true, Methods: append(fileReferences("ReadStream class", []string{"creation", "on: aString"}), fileReferences("ReadStream", []string{"reading", "next", "next: count", "peek", "upTo: delimiter", "upToEnd", "contents", "atEnd"}, []string{"positioning", "position", "position: offset", "reset"}, []string{"closing", "close"})...)},
+		{Class: "FileStream", Superclass: "Stream", Builtin: true, Methods: fileReferences("FileStream",
 			[]string{"reading", "next", "next: count", "peek", "upTo: delimiter", "upToEnd", "contents", "atEnd"},
 			[]string{"positioning", "position", "position: offset", "reset"},
-			[]string{"writing", "nextPut: character", "nextPutAll: text"},
+			[]string{"writing", "nextPut: character", "nextPutAll: text", "print: object", "cr", "lf", "crlf", "space", "tab"},
 			[]string{"closing", "close"},
 		)},
 		{Class: "FileSystem", Builtin: true, Methods: append(fileReferences("FileSystem",
@@ -371,9 +395,9 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			object.MethodReference{Protocol: "compatibility", Selector: "readText:", Header: "readText: aRelativePath", Owner: "FileSystem class", Description: "Read a UTF-8 file from the project data directory."},
 			object.MethodReference{Protocol: "compatibility", Selector: "writeText:contents:", Header: "writeText: aRelativePath contents: aString", Owner: "FileSystem class", Description: "Propose a UTF-8 write for approval after execution."},
 		)},
-		{Class: "MCP", Superclass: "Object", Builtin: true, Methods: fileReferences("MCP", []string{"connections", "connectionNamed: name", "inputSchemaFor: tool", "inputSchemaFor: tool ifUnavailable: block", "callTool: name arguments: arguments"})},
+		{Class: "MCP", Superclass: "Object", Builtin: true, Methods: append(fileReferences("MCP class", []string{"connections", "connectionNamed: aName"}), fileReferences("MCP", []string{"connections", "tools", "toolNames", "descriptionFor: aToolName", "inputSchemaFor: aToolName", "inputSchemaFor: aToolName ifUnavailable: aBlock", "callTool: aToolName arguments: aDictionary"})...)},
 		{Class: "Agents", Superclass: "Object", Builtin: true, Methods: fileReferences("Agents class", []string{"selection", "choose: aSymbol"})},
-		{Class: "Agent", Superclass: "Object", Builtin: true, Methods: fileReferences("Agent", []string{"ACP", "complete: aPrompt", "complete: aPrompt ifUnavailable: block", "newSession", "isConfigured"})},
+		{Class: "Agent", Superclass: "Object", Builtin: true, Methods: fileReferences("Agent class", []string{"ACP", "complete: aPrompt", "complete: aPrompt ifUnavailable: block", "newSession", "isConfigured"})},
 		{Class: "AgentSession", Superclass: "Object", Builtin: true, Methods: fileReferences("AgentSession", []string{"ACP", "complete: aPrompt", "close"})},
 		{Class: "Model", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{{
 			Protocol: "completion", Selector: "complete:", Header: "complete: aPrompt", Owner: "Model class",
@@ -384,10 +408,10 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 		}}},
 		{Class: "Prompt", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "creation", Selector: "new", Header: "new", Owner: "Prompt class"},
-			{Protocol: "composition", Selector: "task:", Header: "task:", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "input:text:", Header: "input:text:", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "output:", Header: "output:", Owner: "Prompt"},
-			{Protocol: "composition", Selector: "rule:", Header: "rule:", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "task:", Header: "task: instructions", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "input:text:", Header: "input: aName text: aString", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "output:", Header: "output: aFormat", Owner: "Prompt"},
+			{Protocol: "composition", Selector: "rule:", Header: "rule: aString", Owner: "Prompt"},
 			{Protocol: "composition", Selector: "brief:", Header: "brief: aName", Owner: "Prompt"},
 			{Protocol: "composition", Selector: "brief:improving:", Header: "brief: aName improving: anInstruction", Owner: "Prompt"},
 			{Protocol: "composition", Selector: "brief:revision:", Header: "brief: aName revision: aVersion", Owner: "Prompt"},
@@ -428,7 +452,9 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			classes = append(classes, entry)
 		}
 	}
-	return append(classes, uiClassReferences()...), nil
+	classes = append(classes, uiClassReferences()...)
+	describeServices(classes)
+	return classes, nil
 }
 
 const deletedClassRevision = "smalltalk-ai/deleted-class/v1"
@@ -562,13 +588,20 @@ func (s *Service) Revision(kind, identifier string, version int) (project.Revisi
 
 // Save durably commits project changes and clears dirty state only on success.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-04.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-04, J-17@1/AC-09, J-17@1/AC-11.
 func (s *Service) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return err
 	}
+	return s.saveOwned()
+}
+
+// saveOwned commits a verified boundary while the workspace lock is held.
+//
+// Implements: J-17@1/AC-11, J-17@1/AC-12.
+func (s *Service) saveOwned() error {
 	if err := s.project.Save(); err != nil {
 		return err
 	}
@@ -579,7 +612,7 @@ func (s *Service) Save() error {
 
 // Close releases the project without saving and requires explicit staged discard.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10.
 func (s *Service) Close(discard bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -595,6 +628,7 @@ func (s *Service) Close(discard bool) error {
 	s.learningName, s.learningState, s.pendingLearned = "", "", nil
 	err := s.project.Close()
 	s.project = nil
+	s.direct = false
 	s.clearPanel()
 	s.savedExecutions = nil
 	s.run = nil
@@ -664,7 +698,7 @@ func (s *Service) StartSourceWithBriefs(agentRef, queryRef agent.Reference, sele
 
 // startSource submits a staged workspace expression or entry method under the service lock.
 //
-// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05, J-16@4/AC-16.
+// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05, J-16@4/AC-16, J-17@1/AC-08, J-17@1/AC-11.
 func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
@@ -717,7 +751,7 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		deadline = 45 * time.Second
 	}
 	rollback := s.project.SourceRollback()
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), object.DirectUIKey{}, s.direct), deadline)
 	s.clearPanel()
 	s.clearSourceObservation()
 	directory, projectPath := s.state.DataDirectory, s.state.Path
@@ -1207,10 +1241,13 @@ func (s *Service) release() error {
 // Release cancels and joins the runner, including terminal runs still borrowing.
 // It does not save or close the project; repeated release is harmless.
 //
-// Implements: J-05@1/AC-07, J-12@1/AC-06.
+// Implements: J-05@1/AC-07, J-12@1/AC-06, J-17@1/AC-09.
 func (s *Service) Release() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
 	if s.state.Closed {
 		return ErrClosed
 	}
@@ -1256,10 +1293,13 @@ func (s *Service) RunSnapshot() *agent.Record {
 
 // Cancel explicitly signals the latest run without returning project ownership.
 //
-// Implements: J-05@1/AC-07.
+// Implements: J-05@1/AC-07, J-17@1/AC-09.
 func (s *Service) Cancel() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
 	if s.state.Closed {
 		return ErrClosed
 	}

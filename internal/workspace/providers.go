@@ -60,8 +60,13 @@ type providerRegistry struct {
 
 // ConfigureProviders restores provider connections and model preferences.
 //
-// Implements: J-12@1/AC-03, J-16@6/AC-24, J-16@6/AC-26, J-16@13/AC-47.
+// Implements: J-12@1/AC-03, J-16@6/AC-24, J-16@6/AC-26, J-16@13/AC-47, J-17@1/AC-09.
 func (s *Service) ConfigureProviders(directory, environmentKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
 	r := &s.providers
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,8 +181,20 @@ func (s *Service) RegisterProvider(id, key string) error {
 
 // RegisterEndpoint pins a connection to one base and stores only its session key in memory.
 //
-// Implements: J-16@6/AC-24.
+// Implements: J-16@6/AC-24, J-17@1/AC-09, INC-0002/AC-02.
 func (s *Service) RegisterEndpoint(id, base, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
+	return s.registerEndpointLocked(id, base, key)
+}
+
+// registerEndpointLocked pins the endpoint and retains only a session key.
+//
+// Implements: INC-0002/AC-02.
+func (s *Service) registerEndpointLocked(id, base, key string) error {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	if !validConnection(id) || id == "environment" || !validBase(base) || !utf8.ValidString(key) || len(key) > 4096 || strings.ContainsFunc(key, unicode.IsControl) {
 		return errors.New("invalid provider name, API base or credential")
@@ -211,8 +228,20 @@ func (s *Service) RegisterEndpoint(id, base, key string) error {
 
 // SetDefaultModel persists an exact catalog choice for subsequent calls.
 //
-// Implements: J-16@6/AC-25.
+// Implements: J-16@6/AC-25, J-17@1/AC-09, INC-0002/AC-02.
 func (s *Service) SetDefaultModel(id, model string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
+	return s.setDefaultModelLocked(id, model)
+}
+
+// setDefaultModelLocked selects a model from the current catalog.
+//
+// Implements: INC-0002/AC-02.
+func (s *Service) setDefaultModelLocked(id, model string) error {
 	r := &s.providers
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -227,8 +256,20 @@ func (s *Service) SetDefaultModel(id, model string) error {
 
 // RemoveProvider deletes a managed provider and forgets its key and default.
 //
-// Implements: J-16@6/AC-25.
+// Implements: J-16@6/AC-25, J-17@1/AC-09, INC-0002/AC-02.
 func (s *Service) RemoveProvider(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
+	return s.removeProviderLocked(id)
+}
+
+// removeProviderLocked deletes a provider together with its credential.
+//
+// Implements: INC-0002/AC-02.
+func (s *Service) removeProviderLocked(id string) error {
 	r := &s.providers
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -272,7 +313,7 @@ func (s *Service) defaultModel() (object.ModelHandle, smalltalk.TextCompletion, 
 
 // DiscoverModels refreshes one connection and keeps its previous catalog on failure.
 //
-// Implements: J-12@1/AC-03.
+// Implements: J-12@1/AC-03, INC-0002/AC-02.
 func (s *Service) DiscoverModels(ctx context.Context, id string) ([]string, error) {
 	r := &s.providers
 	r.mu.Lock()
@@ -286,6 +327,13 @@ func (s *Service) DiscoverModels(ctx context.Context, id string) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
+	return r.publishModels(id, base, key, models)
+}
+
+// publishModels accepts a catalog only for the endpoint and credential that requested it.
+//
+// Implements: INC-0002/AC-02.
+func (r *providerRegistry) publishModels(id, base, key string, models []string) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.keys[id] != key || r.connections[id].Base != base {

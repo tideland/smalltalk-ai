@@ -232,7 +232,7 @@ input, select, textarea { background: #2e3440; color: #eceff4; }
 
 header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
 
-#interaction-dialog {
+#interaction-dialog, .panel-background {
  position: fixed;
  inset: var(--ui-y) var(--ui-x);
  margin: 0;
@@ -243,7 +243,7 @@ header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
  max-height: none;
  padding: 0;
 }
-#interaction-dialog[open] { display: flex; flex-direction: column; }
+#interaction-dialog[open], .panel-background { display: flex; flex-direction: column; }
 .interaction-titlebar {
  display: flex;
  flex: none;
@@ -299,6 +299,7 @@ header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
  border-radius: 4px;
 }
 #interaction-dialog > [role="alert"]:empty { display: none; }
+#mcp-tools:empty, #mcp-details:empty, #mcp-status:empty,
 #historical-briefs:empty { display: none; }
 #workbench-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -322,3 +323,114 @@ header #active-run{flex:0 0 auto;color:#a3d8e6;font-weight:650}
 .ai-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)); gap:5px }
 .ai-actions button { min-width:0; white-space:normal }
 .app-dialog p, #model-default { overflow-wrap:anywhere }
+.interaction-cell.reader {display:block;white-space:normal;}
+.reader table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;}
+.reader :is(td,th) {padding:.4rem;border-bottom:1px solid #4c566a;text-align:left;}
+.reader th {position:sticky;top:0;background:#434c5e;color:white;}
+.reader iframe {width:100%;height:16rem;border:none;}
+.interaction-cell :is(textarea,.cm-editor) {width:100%;height:100%;box-sizing:border-box;}
+
+#interaction-dialog > details {max-height:30vh;overflow:auto;padding:.4rem;}
+.panel-background {z-index:1000;}
+.interaction-cell textarea {
+ color:inherit; background:#3b4252; border:1px solid #66758d; border-radius:4px;
+ resize:none; padding:.45rem; font:inherit;
+}
+.interaction-cell input[type="checkbox"] {width:auto;accent-color:#88c0d0;}
+.interaction-cell select[size] {max-height:100%;}
+.interaction-cell :is(button,input,select,textarea):focus-visible,
+.interaction-cell summary:focus-visible {outline:2px solid #88c0d0;outline-offset:-2px;}
+.interaction-cell :is([aria-selected="true"],[aria-checked="true"]) {background:#5e81ac;}
+.interaction-cell [role="tablist"] {display:flex;flex:none;overflow:auto;gap:.25rem;}
+.interaction-cell [role="tab"] {width:auto;min-width:max-content;border-radius:.35rem .35rem 0 0;}
+.interaction-cell [role="tab"][aria-selected="true"] {border-bottom:2px solid #88c0d0;}
+.interaction-cell [role="radio"] {width:auto;}
+.interaction-cell [role="radio"]::before {content:"○ ";}
+.interaction-cell [role="radio"][aria-checked="true"]::before {content:"◉ ";}
+.interaction-cell [role="tree"] :is(button,summary) {text-align:left;cursor:pointer;}
+.interaction-cell [role="tree"] details {padding-inline-start:1rem;}
+.interaction-choices, .interaction-group {
+ flex-direction:column;justify-content:flex-start;align-items:stretch;
+}
+.interaction-group {border:1px solid #4c566a;}
+.interaction-group > strong {padding:.4rem .6rem;}
+.interaction-cell .interaction-grid {min-height:4rem;padding:.3rem;}
+.interaction-menu-cell {overflow:visible;}
+.interaction-menu {position:relative;width:100%;}
+.interaction-menu summary {cursor:pointer;background:#3b4252;padding:.45rem;border-radius:.35rem;}
+.interaction-menu [role="menu"] {
+ position:absolute;z-index:4;background:#2e3440;max-height:35vh;overflow:auto;
+ min-width:100%;border:1px solid #66758d;border-radius:.35rem;padding:.2rem;
+}
+.interaction-menu [role="menuitem"] {display:block;text-align:left;margin:.15rem 0;}
+.interaction-cell .cm-gutters {background:#2e3440;color:#d8dee9;border:0;}
+.interaction-cell .cm-scroller {white-space:pre-wrap;}
+.interaction-cell .cm-content {min-width:0;}
+.reader :is(code,pre) {color:#b4d7e8;}
+.reader pre {background:#3b4252;padding:.6rem;white-space:pre-wrap;}
+.reader details summary {cursor:pointer;padding:.4rem;}
+.reader li {list-style-position:inside;}
+.reader iframe {background:#fff;}
+body[data-direct="true"] > :is(header,#message,#workspace) {visibility:hidden;}
+
+/* Application Settings are host controls outside the Smalltalk grid. Implements: INC-0002/AC-01. */
+.interaction-titlebar h2 { flex: 1; min-width: 0; }
+.interaction-titlebar [aria-label="Settings"] {
+ font-size: 1rem;
+ font-weight: 500;
+ white-space: nowrap;
+ padding-inline: .8rem;
+}
+#application-settings {
+ width: min(42rem, 94vw);
+ max-width: 94vw;
+ max-height: 92vh;
+ padding: 0;
+ box-sizing: border-box;
+}
+#application-settings[open] { display: flex; flex-direction: column; }
+#application-settings::backdrop { background: #171d29a6; }
+#application-settings .interaction-titlebar span {
+ max-width: 50%;
+ text-overflow: ellipsis;
+ overflow: hidden;
+ white-space: nowrap;
+ color: #d8dee9;
+}
+#application-settings [role="tablist"] {
+ display: flex;
+ margin: .75rem 1rem 0;
+ border-bottom: 1px solid #66758d;
+}
+#application-settings [role="tab"] {
+ flex: 1;
+ margin: 0 2px;
+ border-radius: 4px 4px 0 0;
+ border-bottom: none;
+ padding-block: .6rem;
+}
+#application-settings [aria-selected="true"] { background: #5e81ac; color: white; }
+#application-settings :focus-visible { outline: 2px solid #88c0d0; outline-offset: -2px; }
+#application-settings .settings-content { padding: 0 1rem 1rem; overflow: auto; height: 31rem; }
+#application-settings p { color: #d8dee9; line-height: 1.4; }
+#application-settings :is(p, pre):empty { display: none; }
+#application-settings pre { background: #242933; padding: .7rem; }
+#application-settings .dialog-actions {
+ padding: .5rem 1rem;
+ background: #3b4252;
+ border-top: 1px solid #66758d;
+ align-items: center;
+ gap: 1rem;
+}
+#application-settings .dialog-actions button { background: #4c647e; overflow-wrap: anywhere; }
+#settings-status { flex: 1; margin: 0; }
+#application-settings #settings-status[data-error="true"] { color: #f3c4c9; }
+#application-settings :disabled, .interaction-titlebar button:disabled { opacity: .6; cursor: default; }
+
+/* Keep the token colour visible through syntax diagnostics. Implements: J-17@2/AC-24. */
+.cm-content .st-syntax-error {
+ text-decoration: underline wavy #ef808c;
+ text-underline-offset: 3px;
+ text-decoration-skip-ink: none;
+}
+#diagnostic-source { flex: 1; min-height: 0; border: 1px solid #4c566a; }

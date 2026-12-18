@@ -74,8 +74,20 @@ func (s *Service) checkAgentLocked(a acp.Adapter) error {
 
 // AddAgent registers a trusted, installed adapter without starting it.
 //
-// Implements: J-16@6/AC-26, J-16@11/AC-41.
+// Implements: J-16@6/AC-26, J-16@11/AC-41, J-17@1/AC-09, INC-0002/AC-03.
 func (s *Service) AddAgent(a acp.Adapter) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
+	return s.addAgentLocked(a)
+}
+
+// addAgentLocked registers a validated adapter without launching it.
+//
+// Implements: INC-0002/AC-03.
+func (s *Service) addAgentLocked(a acp.Adapter) error {
 	r := &s.providers
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -92,8 +104,20 @@ func (s *Service) AddAgent(a acp.Adapter) error {
 // ChooseAgent sets the preferred adapter or removes it from future selections.
 // Startup adapters are disabled locally without changing the environment.
 //
-// Implements: J-16@6/AC-26.
+// Implements: J-16@6/AC-26, J-17@1/AC-09, INC-0002/AC-03.
 func (s *Service) ChooseAgent(name string, remove bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
+	return s.chooseAgentLocked(name, remove)
+}
+
+// chooseAgentLocked updates host agent preferences for subsequent sessions.
+//
+// Implements: INC-0002/AC-03.
+func (s *Service) chooseAgentLocked(name string, remove bool) error {
 	r := &s.providers
 	r.mu.Lock()
 	defer r.mu.Unlock()

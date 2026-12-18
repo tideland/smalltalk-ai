@@ -85,7 +85,7 @@ func TestGeneratedProjectSource(t *testing.T) {
 
 // TestFileStreams verifies confined navigation, UTF-8 positions and owner approval.
 //
-// Verifies: J-13@1/AC-08, J-13@1/AC-09, J-16@14/AC-50.
+// Verifies: J-13@1/AC-08, J-13@1/AC-09, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-03.
 func TestFileStreams(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	check(t, err)
@@ -120,7 +120,7 @@ func TestFileStreams(t *testing.T) {
 	}
 	check(t, s.ApplyFileWrite(proposal.ID, false))
 	run(`(FileSystem workingDirectory / 'reports' / 'a.txt') writeStreamDo: [:stream |
-		stream nextPutAll: 'ä😃c'. stream position: 1. stream nextPut: 'ß'].
+		stream nextPutAll: 'ä😃c'. stream position: 1. stream nextPut: $ß].
 		^ true`, agent.Succeeded)
 	proposal = s.PendingFileWrite()
 	if proposal == nil || proposal.Directory {

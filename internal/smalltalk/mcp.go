@@ -14,10 +14,10 @@ import (
 // Implements: J-15@1/AC-05, J-16@5/AC-22.
 type MCPResolver func(string) (MCPCall, error)
 
-// MCPCall invokes a tool with JSON arguments or returns its schema for nil arguments.
+// MCPCall distinguishes metadata requests from explicit tool invocations.
 //
-// Implements: J-15@1/AC-05, J-16@5/AC-22.
-type MCPCall func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+// Implements: J-15@1/AC-05, J-16@5/AC-22, J-17@4/AC-26.
+type MCPCall func(ctx context.Context, selector, tool string, arguments json.RawMessage) (json.RawMessage, error)
 
 // mcpConnection creates a transient receiver scoped to the current execution.
 //
@@ -60,10 +60,39 @@ func (f *frame) callMCP(call MCPCall, args []*object.Object) (*object.Object, er
 		return nil, err
 	}
 	data, _ := encoded.Text()
-	reply, err := call(f.ctx, tool, json.RawMessage(data))
+	reply, err := call(f.ctx, "callTool:arguments:", tool, json.RawMessage(data))
 	if err != nil {
 		return nil, err
 	}
+	return f.decodeMCP(reply)
+}
+
+// discoverMCP returns ordinary Smalltalk collections or a named description.
+//
+// Implements: J-17@4/AC-26.
+func (f *frame) discoverMCP(call MCPCall, selector string, args []*object.Object) (*object.Object, error) {
+	var tool string
+	if selector == "descriptionFor:" {
+		tool, _ = args[0].Text()
+		if args[0].Class().Name() != "String" || tool == "" {
+			return nil, errors.New("descriptionFor: requires a tool name String")
+		}
+	}
+	reply, err := call(f.ctx, selector, tool, nil)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := f.decodeMCP(reply)
+	if err != nil {
+		return nil, err
+	}
+	return f.rt.SendContext(f.ctx, doc, "asObject")
+}
+
+// decodeMCP charges discovery and call results to the same execution budget.
+//
+// Implements: J-17@4/AC-26, J-15@1/AC-05.
+func (f *frame) decodeMCP(reply json.RawMessage) (*object.Object, error) {
 	return classlib.DecodeJSON(f.ctx, f.rt, f.rt.String(string(reply)), MaxSource, MaxDepth, func() bool {
 		if f.budget.steps <= 0 {
 			return false

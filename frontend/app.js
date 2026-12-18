@@ -4,6 +4,8 @@ import {EditorState} from '@codemirror/state';
 import {indentUnit} from '@codemirror/language';
 import {EditorView, drawSelection, keymap, lineNumbers} from '@codemirror/view';
 import {defaultKeymap, history, historyKeymap, indentWithTab} from '@codemirror/commands';
+import {smalltalkLanguage} from './smalltalk.js';
+import {syntaxCheck} from './syntax-check.js';
 import './style.css';
 
 const token = location.hash.slice(1);
@@ -11,7 +13,7 @@ const message = document.querySelector('#message');
 const layoutKey = 'smalltalk-ai.layout.v1';
 let state = {}, editor, workspaceEditor, projectContent, activityContent, inspectorContent, protocolContent, methodsContent, suppress = false, latestRun;
 let briefEditor, briefDraft, cancellingRun, pendingFileWrite;
-let catalog = {}, modelConfiguration, inspectedExecution, inspectedAgent, latestOutcome;
+let catalog = {}, workbenchConnections, inspectedExecution, inspectedAgent, latestOutcome;
 let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, observedPreview;
 let transcriptText = "", modelOutputText = "";
 let propertiesContent, allMethodsContent;
@@ -52,7 +54,7 @@ function ask({title, text = '', inputs = [], confirmLabel,validate}) {
  const cancel = form.querySelector('[value="cancel"]');
  const accept = form.querySelector('[value="confirm"]');
  cancel.autofocus = inputs.length === 0;
- container.replaceChildren(...inputs.map(({name,label,value = '',options,required = true,placeholder,type='text'},index)=>{
+ container.replaceChildren(...inputs.map(({name,label,value = '',options,required = true,placeholder,type='text',readOnly=false},index)=>{
   const field = document.createElement('label');
   const input = document.createElement(options ? 'select' : 'input');
   if (options) {
@@ -67,6 +69,7 @@ function ask({title, text = '', inputs = [], confirmLabel,validate}) {
   field.textContent = label;
   if (!options) {
    input.type=type;
+   input.readOnly=readOnly;
    if(type==='password')input.autocomplete='new-password';
   }
   input.name = name;
@@ -83,6 +86,29 @@ function ask({title, text = '', inputs = [], confirmLabel,validate}) {
   return field;
  }));
  const validation = new AbortController();
+ if(inputs.length && document.querySelector('#application-settings[open]')){
+  let edited=false;
+  const guard=event=>{
+   if(accept.disabled){event.preventDefault();return;}
+   if(!edited)return;
+   event.preventDefault();
+   const discard=document.createElement('dialog');
+   discard.className='app-dialog';
+   discard.setAttribute('aria-label','Discard changes?');
+   discard.innerHTML='<form method="dialog"><h2>Discard changes?</h2><p>Your edits in this step will be lost.</p><div class="dialog-actions"><button autofocus>Keep editing</button><button value="discard">Discard</button></div></form>';
+   discard.onclose=()=>{
+    if(discard.returnValue==='discard')dialog.close('cancel');
+    discard.remove();
+   };
+   document.body.append(discard);
+   discard.showModal();
+   validation.signal.addEventListener('abort',()=>discard.remove(),{once:true});
+  };
+  const options={signal:validation.signal};
+  form.addEventListener('input',()=>{edited=true;},options);
+  form.addEventListener('submit',event=>{if(event.submitter===cancel)guard(event);},options);
+  dialog.addEventListener('cancel',guard,options);
+ }
  if (validate) {
   const alert = document.createElement('p');
   alert.setAttribute('role','alert');
@@ -94,7 +120,7 @@ function ask({title, text = '', inputs = [], confirmLabel,validate}) {
    if (accept.disabled) return;
    accept.disabled = true;
    const values = Object.fromEntries(new FormData(form));
-   const fields = container.querySelectorAll('input');
+   const fields = container.querySelectorAll('input:not([readonly])');
    for(const input of fields)input.readOnly=true;
    try {
     await validate(values);
@@ -226,17 +252,24 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
  activeProtocol = method?.protocol;
  const sourceText = sourceDefinition ? (method?.source ?? '') : value.Text;
 	// Intentional document replacement after load/discard; routine updates never enter here.
-	editor.setState(makeState(sourceText));
+	editor.setState(makeState(sourceText, sourceDefinition ? 'method' : 'workspace'));
 	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.classVariables.value=(sourceDefinition?.classVariables??[]).join(' ');fields.slots.value=(sourceDefinition?.slots??[]).join(' ');}
-	if(workspaceEditor)workspaceEditor.setState(makeState(workspace));
+	if(workspaceEditor)workspaceEditor.setState(makeState(workspace,'workspace'));
  baseline = sourceDefinition && base.Text === value.Text
   ? {...base, Text:JSON.stringify({...JSON.parse(value.Text), slots: sourceDefinition.slots ?? []})} : base;
  suppress = false;if(persist)changed();
 }
-function makeState(doc, readOnly = false, onChange = changed) {
+// makeState keeps plain text, method and expression editors independent.
+// Implements: J-17@2/AC-23, J-17@2/AC-24.
+function makeState(doc, kind = 'method', onChange = changed, label = '') {
  const extensions = [EditorState.tabSize.of(4),indentUnit.of('    '),lineNumbers(),drawSelection(),EditorView.lineWrapping];
- if (readOnly) {
-  extensions.push(EditorState.readOnly.of(true),EditorView.editable.of(false),EditorView.contentAttributes.of({'aria-label':'Built-in method reference',tabindex:'0'}));
+ if (kind !== 'text') {
+  extensions.push(smalltalkLanguage(kind === 'method'));
+  if (!label) extensions.push(syntaxCheck((Source, signal) =>
+   api('check-syntax', {Name:kind, Source}, signal)));
+ }
+ if (label) {
+  extensions.push(EditorState.readOnly.of(true),EditorView.editable.of(false),EditorView.contentAttributes.of({'aria-label':label,tabindex:'0'}));
  } else {
   extensions.push(history(),keymap.of([indentWithTab,...defaultKeymap,...historyKeymap]),
    EditorView.updateListener.of(update=>{if(update.docChanged)onChange();}));
@@ -431,6 +464,39 @@ const browserReferences = new Map([
 function selectedClassReference() {
  return browserReferences.get(selectedBuiltin) ?? classes.find(item=>item.Class===selectedBuiltin && item.Builtin);
 }
+// Show the send beside its contract. The receiver is explicit even for class messages.
+// Implements: J-17@3/AC-25.
+const sampleSends = new Map([
+ ['MCP class/connectionNamed:', "MCP connectionNamed: 'Kiwi'"],
+ // Implements: J-17@4/AC-26.
+ ['MCP/tools', "connection tools do: [:tool | Transcript show: (tool at: 'name')]"],
+ ['MCP/toolNames', "connection toolNames"],
+ ['MCP/descriptionFor:', "connection descriptionFor: 'search-flight'"],
+ ['MCP/inputSchemaFor:', "connection inputSchemaFor: 'search-flight'"],
+ ['MCP/inputSchemaFor:ifUnavailable:', "connection inputSchemaFor: 'search-flight' ifUnavailable: [:reason | Transcript show: reason. nil]"],
+ ['MCP/callTool:arguments:', "connection callTool: 'search-flight' arguments: arguments"],
+ ['Agents class/choose:', 'Agents choose: #Hermes'],
+ ['Agent class/complete:ifUnavailable:', 'Agent complete: prompt ifUnavailable: [:reason | reason]'],
+ ['Prompt/task:', "prompt task: 'Summarize the itinerary.'"],
+ ['Prompt/input:text:', "prompt input: 'Route' text: 'Bremen to Rome'"],
+ ['Prompt/rule:', "prompt rule: 'Use USD.'"],
+ ['Prompt/output:', "prompt output: 'A single paragraph.'"],
+ ['Prompt/brief:', 'prompt brief: #EditorialPolicy'],
+ ['Prompt/brief:revision:', 'prompt brief: #EditorialPolicy revision: 2'],
+ ['Dictionary/keysAndValuesDo:', 'bookings keysAndValuesDo: [:date :amount | Transcript show: date asString]'],
+ ['UIButton/requires:', 'button requires: #Agent'],
+ ['UIButton/onAction:', 'button onAction: [panel close]'],
+ ['String/format:', "'Hello {1}' format: {name}"],
+ ['String class/streamContents:', "String streamContents: [:out | out nextPutAll: 'Total '. out print: total]"],
+ ['Integer/printPaddedWith:to:', '42 printPaddedWith: $0 to: 4'],
+ ['Number/printShowingDecimalPlaces:', 'amount printShowingDecimalPlaces: 2']
+]);
+function methodReferenceText({Header,Owner,Selector,Description}) {
+ const receiver=Owner.endsWith(' class') ? Owner.slice(0,-6) : 'receiver';
+ const send=sampleSends.get(Owner+'/'+Selector) ?? receiver+' '+Header;
+ return Header+'\n    "'+Description+'\n\n    Usage: '+send+
+  '\n    Implemented internally by the runtime ('+Owner+')."';
+}
 function renderBuiltinReference() {
  const entries = selectedClassReference()?.Methods ?? [];
  if (builtinReference) builtinReference.dom.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin);
@@ -453,9 +519,9 @@ function renderBuiltinReference() {
  const method = methods.find(entry => entry.Selector === builtinSelector);
  if (builtinReference) {
   const text = method
-   ? `${method.Header}\n    " ${method.Description}\n    Implemented internally by the runtime (${method.Owner}). "`
+   ? methodReferenceText(method)
    : selectedClassReference()?.Description ?? 'No runtime methods.';
-  if (builtinReference.state.doc.toString() !== text) builtinReference.setState(makeState(text,true));
+  if (builtinReference.state.doc.toString() !== text) builtinReference.setState(makeState(text,method?'method':'text',null,'Built-in method reference'));
   builtinReference.requestMeasure();
  }
 }
@@ -617,7 +683,7 @@ async function openBrief(ref) {
   : {Kind:'brief',Identifier:'',Version:0,Text:''};
  projectContent.querySelector('#brief-name').value = briefDraft.Identifier;
  projectContent.querySelector('#brief-name').readOnly = Boolean(ref);
- briefEditor.setState(makeState(briefDraft.Text,false,()=>{}));
+ briefEditor.setState(makeState(briefDraft.Text,'text',()=>{}));
  const history = projectContent.querySelector('#brief-history');
  history.replaceChildren(...(catalog.Briefs ?? []).filter(item=>item.Identifier === briefDraft.Identifier)
   .map(item=>new Option('Revision '+item.Version,item.Version)));
@@ -713,7 +779,7 @@ async function mergeBrief() {
  briefDraft = undefined;
  await openBrief({Identifier:Name,Version:proposal.Version});
  briefMergeBase = proposal;
- briefEditor.setState(makeState(proposal.Text,false,()=>{}));
+ briefEditor.setState(makeState(proposal.Text,'text',()=>{}));
  report('Review the merge proposal, resolve any notes, and stage the revision.');
 }
 
@@ -922,8 +988,8 @@ function navigationButton(label, selected, action) {
  button.onclick = action;
  return button;
 }
-async function api(Action, extra = {}) {
- const response = await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Workspace-Token':token},body:JSON.stringify({Action,ProjectID:state.ID ?? '',...extra})});
+async function api(Action, extra = {}, signal) {
+ const response = await fetch('/api',{method:'POST',signal,headers:{'Content-Type':'application/json','X-Workspace-Token':token},body:JSON.stringify({Action,ProjectID:state.ID ?? '',...extra})});
  const value = await response.json().catch(()=>({error:`HTTP ${response.status}`}));
  if (!response.ok) {
   const hints = {
@@ -938,6 +1004,7 @@ async function api(Action, extra = {}) {
 async function refresh() {
  const next = await api('state');
  renderState(next);
+ if(interactionView)return;
  if (next.ID) {
   const identity = {ProjectID:next.ID};
   try {
@@ -967,6 +1034,7 @@ function renderState(next, recover = true) {
  const projectChanged = state.ID !== next.ID;
  const accessChanged = state.Borrowed !== next.Borrowed;
  if (projectChanged) {
+  showDiagnosticSource();
   branchExpansion.clear();
   classes = [];
   technicalTests = [];
@@ -975,8 +1043,8 @@ function renderState(next, recover = true) {
   catalog = {};
   briefDraft = cancellingRun = pendingFileWrite = undefined;
   showBriefEditor(false);
-  briefEditor?.setState(makeState('',false,()=>{}));
-  clearMCP();
+  briefEditor?.setState(makeState('','text',()=>{}));
+  workbenchConnections.clearMCP();
   renderTranscript("");
   latestRun = latestOutcome = inspectedExecution = inspectedAgent = selectedBuiltin = undefined;
   modelOutputText = "";
@@ -986,8 +1054,8 @@ function renderState(next, recover = true) {
  }
  state = next;
  if (projectView === 'mcp' && (projectChanged || accessChanged)) {
-  renderMCP();
-  if (next.ID && !next.Borrowed) void refreshMCP().catch(error=>report(error.message,true));
+  workbenchConnections.renderMCP();
+  if (next.ID && !next.Borrowed) void workbenchConnections.refreshMCP().catch(error=>report(error.message,true));
  }
  renderProjectTitle();
  renderNavigation();
@@ -1076,7 +1144,7 @@ async function closeProject(destination, beforeClose) {
  return true;
 }
 
-const projectViewTitles = {tree:'Project', run:'Run Status', model:'Models', brief:'Briefs', mcp:'MCP'};
+const projectViewTitles = {tree:'Project', run:'Run Status', model:'Models', agent:'Agents', brief:'Briefs', mcp:'MCP'};
 let projectView = 'tree';
 
 function renderProjectTitle() {
@@ -1247,6 +1315,32 @@ async function runEntry() {
  report(`Run ${value.ID} submitted.`);
 }
 
+// Shared Workbench and application connection editors. Implements: INC-0002/AC-02, INC-0002/AC-03, INC-0002/AC-04.
+const modelsHTML = `  <label>Providers <select id="model-providers" size="3"></select></label>
+  <div class="ai-actions">
+   <button id="add-provider">Add provider</button><button id="provider-key">Set API key</button>
+   <button id="remove-provider">Remove provider</button><button id="refresh-models">Refresh models</button>
+  </div>
+  <p id="model-configuration" role="status"></p>
+  <label>Models <select id="provider-models" size="4"></select></label>
+  <button id="default-model">Use model</button>
+  <p id="model-default"></p>`;
+const agentsHTML = `  <label>ACP agents <select id="agent-list" size="3"></select></label>
+  <div class="ai-actions">
+   <button id="add-agent">Add agent</button><button id="default-agent">Make default</button>
+   <button id="remove-agent">Remove agent</button>
+  </div>
+  <p id="acp-configuration" role="status"></p>`;
+const mcpHTML = `  <label>Connections <select id="mcp-connections" size="5"></select></label>
+  <pre id="mcp-details"></pre>
+  <button id="mcp-add">Add Connection</button>
+  <button id="mcp-edit">Edit Connection</button>
+  <button id="mcp-remove">Remove Connection</button>
+  <button id="mcp-test">Test Connection</button>
+  <button id="mcp-inspect">Inspect Tools</button>
+  <p id="mcp-status" role="status"></p>
+  <pre id="mcp-tools" aria-label="MCP tools"></pre>`;
+
 function projectPanel() {
  projectContent = element(`<h2 id="project-title">Project</h2>
  <div id="tree" class="project-lists" data-project-view="tree"></div>
@@ -1267,32 +1361,13 @@ function projectPanel() {
   <button id="restore-brief" hidden>Restore this revision</button>
  </section>
  <section class="project-settings" data-project-view="model" hidden>
-  <label>Providers <select id="model-providers" size="3"></select></label>
-  <div class="ai-actions">
-   <button id="add-provider">Add provider</button><button id="provider-key">Set API key</button>
-   <button id="remove-provider">Remove provider</button><button id="refresh-models">Refresh models</button>
-  </div>
-  <p id="model-configuration" role="status"></p>
-  <label>Models <select id="provider-models" size="4"></select></label>
-  <button id="default-model">Use model</button>
-  <p id="model-default"></p>
-  <label>ACP agents <select id="agent-list" size="3"></select></label>
-  <div class="ai-actions">
-   <button id="add-agent">Add agent</button><button id="default-agent">Make default</button>
-   <button id="remove-agent">Remove agent</button>
-  </div>
-  <p id="acp-configuration" role="status"></p>
+  ${modelsHTML}
+ </section>
+ <section class="project-settings" data-project-view="agent" hidden>
+  ${agentsHTML}
  </section>
  <section class="project-settings" data-project-view="mcp" hidden>
-  <label>Connections <select id="mcp-connections" size="5"></select></label>
-  <pre id="mcp-details"></pre>
-  <button id="mcp-add">Add Connection</button>
-  <button id="mcp-edit">Edit Connection</button>
-  <button id="mcp-remove">Remove Connection</button>
-  <button id="mcp-test">Test Connection</button>
-  <button id="mcp-inspect">Inspect Tools</button>
-  <p id="mcp-status" role="status"></p>
-  <pre id="mcp-tools" aria-label="MCP tools"></pre>
+  ${mcpHTML}
  </section>
  <section class="project-settings" data-project-view="run" hidden>
   <p id="run-state" role="status"></p>
@@ -1312,24 +1387,8 @@ function projectPanel() {
  </section>`);
  projectContent.classList.add('project-panel');
  showProjectView(projectView);
- renderModelConfiguration();
+ workbenchConnections=connectionEditors(projectContent,api,action,report);
  const on=(id,handler)=>projectContent.querySelector('#'+id).onclick=()=>action(handler);
- aiField('model-providers').onchange=renderProviderModels;
- aiField('agent-list').onchange=renderAgentButtons;
- on('add-provider',()=>setupProvider());
- on('provider-key',()=>setupProvider(selectedProvider()));
- on('remove-provider',removeProvider);
- on('refresh-models',()=>discoverProvider(aiField('model-providers').value));
- on('default-model',()=>chooseDefaultModel(aiField('model-providers').value,aiField('provider-models').value));
- on('add-agent',setupAgent);
- on('default-agent',()=>changeAgent(false));
- on('remove-agent',()=>changeAgent(true));
- on('mcp-add',()=>editMCP(false));
- on('mcp-edit',()=>editMCP(true));
- on('mcp-remove',removeMCP);
- on('mcp-test',()=>inspectMCP(false));
- on('mcp-inspect',()=>inspectMCP(true));
- projectContent.querySelector('#mcp-connections').onchange = ()=>renderMCP();
  on('apply-file-write',async()=>{
   const write = pendingFileWrite;
   if (!write) throw Error('There is no verified file write to apply.');
@@ -1378,7 +1437,7 @@ function projectPanel() {
  projectContent.querySelector('#restore-brief').onclick = ()=>action(async()=>{
   if (!briefDraft?.Version) return;
   if (briefChanged() && !await ask({title:'Restore this Brief revision?',text:'Your current unstaged edits will be discarded.',confirmLabel:'Restore Revision'})) return;
-  briefEditor.setState(makeState(briefDraft.Text,false,()=>{}));
+  briefEditor.setState(makeState(briefDraft.Text,'text',()=>{}));
   await stageBrief();
  });
  projectContent.querySelector('#brief-select').onchange = event=>action(async()=>{
@@ -1480,13 +1539,13 @@ async function stageBrief() {
 function editorPanel() {
  const content = element(`<div class="editor-toolbar"><strong id="method-path"></strong><button id="stage">Stage class changes</button><span id="buffer-state"></span></div>
  <div id="editor"></div><div id="builtin-reference-panel"><div class="editor-toolbar"><strong>Built-in reference</strong><button id="leave-builtin-reference">Back to editor</button></div><div id="builtin-reference"></div></div><div id="brief-editor-panel"><div class="editor-toolbar"><strong id="brief-editor-title"></strong><button id="brief-stage">Stage Brief revision</button><button id="leave-brief-editor">Back to source</button></div><div id="brief-text"></div></div>`);
- builtinReference = new EditorView({state:makeState('',true),parent:content.querySelector('#builtin-reference')});
+ builtinReference = new EditorView({state:makeState('','method',null,'Built-in method reference'),parent:content.querySelector('#builtin-reference')});
  content.querySelector('#leave-builtin-reference').onclick = () => {
   selectedBuiltin = undefined;
   renderNavigation();
   editor.focus();
  };
- briefEditor = new EditorView({state:makeState('',false,()=>{}),parent:content.querySelector('#brief-text')});
+ briefEditor = new EditorView({state:makeState('','text',()=>{}),parent:content.querySelector('#brief-text')});
  content.querySelector('#brief-stage').onclick = ()=>action(stageBrief);
  content.querySelector('#leave-brief-editor').onclick = ()=>showBriefEditor(false);
  methodPath = content.querySelector('#method-path');
@@ -1672,70 +1731,460 @@ const interactionDialog = document.querySelector('#interaction-dialog');
 const interactionGrid = interactionDialog.querySelector('.interaction-grid');
 let interactionView, interactionLauncher, lastInterfaceRun;
 
+const sourceEditors = new Map(), panelFocus = new Map();
+let directApplication=document.body.dataset.direct==='true';
+let directFinished=false, batchRetry=false, refreshConnectionsOnExit=false;
+function clearEditors(){
+ for(const editor of sourceEditors.values()) editor.destroy();
+ sourceEditors.clear();
+}
+
+function showDiagram(cell,source){
+ const frame=document.createElement('iframe');
+ frame.title='Mermaid diagram';
+ frame.sandbox='allow-scripts';
+ frame.onload=()=>frame.contentWindow.postMessage(source,'*');
+ frame.src='/assets/diagram.html';
+ const details=document.createElement('details');
+ const summary=document.createElement('summary');
+ summary.textContent='Diagram source';
+ const pre=document.createElement('pre');
+ pre.textContent=source;
+ details.append(summary,pre);
+ cell.append(frame,details);
+}
+
+function showMarkdown(cell,text){
+ const pieces=text.split(/^```mermaid[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gm);
+ pieces.forEach((part,index)=>{
+  if(index%2) return showDiagram(cell,part);
+  let code;
+  for(const line of part.split('\n')){
+   if(line.startsWith('```')){
+    if(code) code=null;
+    else {code=document.createElement('pre');cell.append(code);}
+    continue;
+   }
+   if(code){code.append(line+'\n');continue;}
+   const heading=line.match(/^(#{1,6}) /);
+   const item=document.createElement(heading?'h'+heading[1].length:/^[-*] /.test(line)?'li':'p');
+   const body=line.replace(/^(?:#{1,6}|[-*]) /,'');
+   for(const chunk of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)){
+    const width=chunk.startsWith('**')?2:chunk.startsWith('`')?1:0;
+    if(!width){item.append(chunk);continue;}
+    const span=document.createElement(width===2?'strong':'code');
+    span.textContent=chunk.slice(width,-width);
+    item.append(span);
+   }
+   cell.append(item);
+  }
+ });
+}
+
+const agentStatus=document.createElement('details');
+const agentSummary=document.createElement('summary');
+const agentPlan=document.createElement('pre');
+const agentTools=document.createElement('div');
+agentStatus.hidden=true;
+agentStatus.append(agentSummary,agentPlan,agentTools);
+const cancelTurn=document.createElement('button');
+cancelTurn.textContent='Cancel action';
+cancelTurn.hidden=true;
+cancelTurn.onclick=()=>interactionAbort?.abort();
+interactionGrid.before(agentStatus,cancelTurn);
+
+function activity(event){
+ const update=event.activity;
+ agentStatus.hidden=false;
+ agentSummary.textContent=event.agent+' · '+(update.Status||'Working');
+ if(update.Entries) agentPlan.textContent=update.Entries.map(e=>e.Status+' · '+e.Content).join('\n');
+ if(update.ToolCallID){
+  let row=[...agentTools.children].find(r=>r.dataset.tool===update.ToolCallID);
+  if(!row){row=document.createElement('p');row.dataset.tool=update.ToolCallID;agentTools.append(row);}
+  row.dataset.title=update.Title||row.dataset.title||update.ToolCallID;
+  row.textContent=row.dataset.title+' · '+update.Status;
+ }
+}
+
+function question(event,signal){
+ const dialog=document.createElement('dialog');
+ dialog.className='app-dialog dialog-fields';
+ const form=document.createElement('form');
+ const title=document.createElement('h2');
+ title.textContent=event.agent+' · '+event.question;
+ form.append(title,'Review before submitting. Never enter credentials or payment details.');
+ const fields=new Map();
+ for(const [name,field] of Object.entries(event.form.Properties)){
+  const label=document.createElement('label');
+  label.textContent=field.Title||name;
+  const input=document.createElement(field.Enum?'select':'input');
+  if(field.Enum)input.append(new Option('Choose…',''),...field.Enum.map(t=>new Option(t,t)));
+  else {input.minLength=field.MinLength;input.maxLength=Math.min(4096,field.MaxLength??4096);}
+  input.required=event.form.Required?.includes(name)??false;
+  fields.set(name,input);
+  label.append(input,field.Description||'');
+  form.append(label);
+ }
+ const error=document.createElement('p');
+ form.append(error);
+ for(const [action,text] of [['accept','Submit'],['decline','Decline'],['cancel','Cancel']]){
+  const button=document.createElement('button');
+  button.type='submit';button.value=action;button.textContent=text;button.formNoValidate=action!=='accept';
+  form.append(button);
+ }
+ const stop=document.createElement('button');
+ stop.type='button';
+ stop.textContent='Stop action';
+ stop.onclick=()=>interactionAbort?.abort();
+ form.append(stop);
+ let pending=false;
+ async function answer(action){
+  if(pending)return;
+  pending=true;
+  const content=action==='accept'?Object.fromEntries([...fields].filter(([,i])=>i.value).map(([k,i])=>[k,i.value])):undefined;
+  try{await api('answer-form',{Name:event.key,Answer:{action,content}});dialog.remove();}
+  catch{error.textContent='Invalid or expired response. Check your fields.';pending=false;}
+ }
+ form.onsubmit=e=>{e.preventDefault();answer(e.submitter?.value??'accept');};
+ dialog.oncancel=e=>{e.preventDefault();answer('cancel');};
+ dialog.append(form);document.body.append(dialog);dialog.showModal();
+ signal.addEventListener('abort',()=>dialog.remove(),{once:true});
+}
+
+const panelBackgrounds = [];
+const scrollOffsets = new Map(), sourceStates = new Map(), expandedBranches = new Map();
+
+// A child replaces the active grid. Its previous surface remains visible and inert.
+function switchPanel(view) {
+ if (!interactionView || interactionView.ID===view.ID) return;
+ const parent=panelBackgrounds.findIndex(item=>item.id===view.ID);
+ if(parent!==-1){
+  for(const entry of panelBackgrounds.splice(parent))entry.node.remove();
+  return;
+ }
+ const node=document.createElement('div');
+ node.className='app-dialog panel-background';
+ node.style.cssText=interactionDialog.style.cssText;
+ node.inert=true;
+ node.setAttribute('aria-hidden','true');
+ node.append(interactionDialog.querySelector('.interaction-titlebar').cloneNode(true),interactionGrid.cloneNode(true));
+ for(const element of node.querySelectorAll('[id]'))element.removeAttribute('id');
+ for(const frame of node.querySelectorAll('iframe'))frame.remove();
+ document.body.append(node);
+ panelBackgrounds.push({id:interactionView.ID,node});
+}
+
+function disposeInteraction(){
+ clearEditors();
+ for(const entry of panelBackgrounds.splice(0))entry.node.remove();
+ for(const map of [scrollOffsets,sourceStates,expandedBranches,panelFocus])map.clear();
+ interactionView=undefined;
+ interactionGrid.replaceChildren();
+ interactionDialog.close();
+}
+
+function finishView(view){
+ if(view?.ID){renderInteraction(view);return;}
+ disposeInteraction();
+ if(directApplication){
+  directFinished=true;
+  source.close();
+  document.body.replaceChildren('Application saved and closed. You can close this tab.');
+  return;
+ }
+ interactionLauncher?.focus();
+ if(refreshConnectionsOnExit){
+  refreshConnectionsOnExit=false;
+  workbenchConnections.readProviders().catch(error=>report(error.message,true));
+  if(projectViewHost==='mcp')workbenchConnections.refreshMCP().catch(error=>report(error.message,true));
+ }
+ refresh().catch(error=>report(error.message,true));
+}
+
+function rememberFocus(){
+ const active=document.activeElement;
+ if(!interactionView || !active?.dataset.control)return;
+ panelFocus.set(interactionView.ID,{
+  id:active.dataset.control,choice:active.dataset.choice,
+  start:active.selectionStart,end:active.selectionEnd
+ });
+}
+
+function restoreFocus(){
+ if(!interactionView || interactionGrid.inert)return;
+ const focus=panelFocus.get(interactionView.ID);
+ const element=focus && [...interactionGrid.querySelectorAll('[data-control]')].find(
+  item=>item.dataset.control===focus.id && item.dataset.choice===focus.choice);
+ if(element){
+  element.focus({preventScroll:true});
+  if(focus.start!=null)element.setSelectionRange(focus.start,focus.end);
+ }else closeButton.focus({preventScroll:true});
+}
+
 function renderInteraction(view) {
- interactionView = view;
+ rememberFocus();
+ switchPanel(view);
+ for(const [id,editor] of sourceEditors)sourceStates.set(id,editor.state);
+ for(const el of interactionGrid.querySelectorAll('[data-cell]'))scrollOffsets.set(el.dataset.cell,[el.scrollLeft,el.scrollTop]);
+ clearEditors();
+ interactionView=view;
+ syncSettingsButton();
  interactionDialog.style.setProperty('--ui-x',view.Horizontal+'%');
  interactionDialog.style.setProperty('--ui-y',view.Vertical+'%');
- interactionGrid.style.setProperty('--ui-columns',view.Columns);
- interactionGrid.style.setProperty('--ui-rows',view.Rows);
- interactionDialog.querySelector('h2').textContent = view.Text || 'Interaction';
- interactionDialog.querySelector('[role="alert"]').textContent = '';
- const focus = document.activeElement?.dataset.control;
- interactionGrid.replaceChildren(...(view.Children ?? []).filter(control=>!control.Hidden).map(control=>{
-  const cell = document.createElement('div');
-  cell.style.gridColumn = `${control.Column} / span ${control.Width}`;
-  cell.style.gridRow = `${control.Row} / span ${control.Height}`;
-  cell.style.color = control.Foreground;
-  cell.style.backgroundColor = control.Background;
-  cell.className = 'interaction-cell';
-  const label = control.Text || control.Kind.slice(2);
-  if (control.Kind === 'UIButton') {
-   const button = document.createElement('button');
-   button.dataset.control = control.ID;
-   button.textContent = label;
-   button.style.color = control.Foreground;
-   button.style.backgroundColor = control.Background;
-   button.onclick = ()=>sendInteraction(control.ID,'');
-   cell.append(button);
-  } else if (control.Kind === 'UIList') {
-   const select = document.createElement('select');
-   select.dataset.control = control.ID;
-   select.setAttribute('aria-label',label);
-   select.append(new Option('Select an item','',true,true));
-   select.options[0].disabled = true;
-   for (const item of control.Items ?? []) select.append(new Option(item,item));
-   if (control.Value) select.value = control.Value;
-   select.onchange = ()=>sendInteraction(control.ID,select.value);
-   cell.append(select);
-  } else if (control.Kind === 'UITextInput') {
-   const input = document.createElement('input');
-   input.dataset.control = control.ID;
-   input.setAttribute('aria-label',label);
-   input.placeholder = control.Text;
-   input.maxLength = 4096;
-   input.value = control.Value;
-   cell.append(input);
-  } else if (control.Kind === 'UIProgressBar') {
-   const progress = document.createElement('progress');
-   progress.setAttribute('aria-label',label);
-   progress.max = control.Maximum;
-   progress.value = control.Progress;
-   cell.append(progress,` ${label} · ${control.Progress}/${control.Maximum}`);
-  } else {
-   cell.textContent = control.Text;
-   if (control.Kind === 'UITextOutput') {
-    cell.setAttribute('role','status');
-    if (control.Height > 2) cell.classList.add('interaction-output');
-   }
-  }
-  return cell;
- }));
- if (!interactionDialog.open) {
-  interactionLauncher = document.activeElement;
+ interactionDialog.querySelector('h2').textContent=view.Text || 'Interaction';
+ interactionDialog.querySelector('[role="alert"]').textContent='';
+ renderGrid(view,interactionGrid);
+ if(!interactionDialog.open){
+  interactionLauncher=document.activeElement;
   interactionDialog.showModal();
- } else if (focus) {
-  interactionGrid.querySelector(`[data-control="${focus}"]`)?.focus();
  }
+ for(const el of interactionGrid.querySelectorAll('[data-cell]')){
+  const offset=scrollOffsets.get(el.dataset.cell);
+  if(offset)el.scrollTo(...offset);
+ }
+ restoreFocus();
+}
+
+function renderGrid(view,grid){
+ grid.classList.add('interaction-grid');
+ grid.style.setProperty('--ui-columns',view.Columns);
+ grid.style.setProperty('--ui-rows',view.Rows);
+ grid.replaceChildren(...(view.Children??[]).filter(child=>!child.Hidden).map(renderCell));
+}
+
+function renderTable(cell,control,label){
+ cell.classList.add('reader');
+ const table=document.createElement('table');
+ table.setAttribute('aria-label',label);
+ const header=table.createTHead().insertRow();
+ for(const text of control.Items??[]){
+  const th=document.createElement('th');
+  th.scope='col';
+  th.textContent=text;
+  header.append(th);
+ }
+ const body=table.createTBody();
+ if(!control.Table?.length && control.Text){
+  const cell=body.insertRow().insertCell();
+  cell.colSpan=control.Items?.length||1;
+  cell.textContent=control.Text;
+ }
+ for(const row of control.Table??[]){
+  const tr=body.insertRow();
+  for(const text of row)tr.insertCell().textContent=text;
+ }
+ cell.append(table);
+}
+
+function choiceButton(control,item,role){
+ const button=document.createElement('button');
+ button.dataset.control=control.ID;
+ button.dataset.choice=item;
+ button.textContent=item;
+ button.setAttribute('role',role);
+ if(role!=='menuitem')button.setAttribute(role==='radio'?'aria-checked':'aria-selected',String(control.Value===item));
+ button.onclick=()=>sendInteraction(control.ID,item);
+ return button;
+}
+
+function renderChoices(cell,control,label){
+ const tabs=control.Kind==='UITabs';
+ const group=document.createElement('div');
+ group.setAttribute('role',tabs?'tablist':'radiogroup');
+ group.setAttribute('aria-label',label);
+ const buttons=(control.Items??[]).map(item=>choiceButton(control,item,tabs?'tab':'radio'));
+ for(const [index,button] of buttons.entries()){
+  button.tabIndex=(control.Value?control.Value===button.dataset.choice:index===0)?0:-1;
+  button.onkeydown=event=>{
+   const next={ArrowDown:index+1,ArrowRight:index+1,ArrowUp:index-1,ArrowLeft:index-1,Home:0,End:buttons.length-1}[event.key];
+   if(next===undefined)return;
+   event.preventDefault();
+   const target=buttons[(buttons.length+next)%buttons.length];
+   target.focus();
+   target.click();
+  };
+  group.append(button);
+ }
+ cell.classList.add('interaction-choices');
+ cell.append(group);
+ const page=control.Children?.find(p=>!p.Hidden);
+ if(page){
+  const grid=document.createElement('div');
+  grid.setAttribute('role','tabpanel');
+  grid.setAttribute('aria-label',page.Text);
+  grid.dataset.cell=page.ID;
+  renderGrid(page,grid);
+  cell.append(grid);
+ }
+}
+
+function renderMenu(cell,control,label){
+ const menu=document.createElement('details');
+ const title=document.createElement('summary');
+ title.textContent=label;
+ title.dataset.control=control.ID;
+ const options=document.createElement('div');
+ options.setAttribute('role','menu');
+ options.setAttribute('aria-label',label);
+ for(const item of control.Items??[]){
+  const button=choiceButton(control,item,'menuitem');
+  button.onclick=()=>{menu.open=false;title.focus();sendInteraction(control.ID,item);};
+  options.append(button);
+ }
+ menu.className='interaction-menu';
+ menu.append(title,options);
+ menu.onkeydown=event=>{
+  if(menu.open&&event.key==='Escape'){
+   event.preventDefault();
+   menu.open=false;
+   title.focus();
+  }
+ };
+ menu.onfocusout=event=>{if(!menu.contains(event.relatedTarget))menu.open=false;};
+ cell.classList.add('interaction-menu-cell');
+ cell.append(menu);
+}
+
+// Paths share branch nodes. Only declared items dispatch selections.
+function renderTree(cell,control,label){
+ const tree=document.createElement('div');
+ tree.setAttribute('role','tree');
+ tree.setAttribute('aria-label',label);
+ const branches=new Map();
+ for(const item of control.Items??[]){
+  const parts=item.split('/');
+  const leaf=parts.pop();
+  let parent=tree,path='';
+  for(const part of parts){
+   path+=part+'/';
+   if(!branches.has(path)){
+    const branch=document.createElement('details');
+    const title=document.createElement('summary');
+    title.textContent=part;
+    const key=control.ID+':'+path;
+    branch.open=expandedBranches.get(key)??true;
+    branch.ontoggle=()=>expandedBranches.set(key,branch.open);
+    branch.append(title);
+    parent.append(branch);
+    branches.set(path,branch);
+   }
+   parent=branches.get(path);
+  }
+  const button=choiceButton(control,item,'treeitem');
+  button.textContent=leaf;
+  parent.append(button);
+ }
+ cell.classList.add('reader');
+ cell.append(tree);
+}
+
+function renderCell(control){
+ const cell=document.createElement('div');
+ cell.style.gridColumn=`${control.Column} / span ${control.Width}`;
+ cell.style.gridRow=`${control.Row} / span ${control.Height}`;
+ cell.style.color=control.Foreground;
+ cell.style.backgroundColor=control.Background;
+ cell.className='interaction-cell';
+ cell.dataset.cell=control.ID;
+ const label=control.Text||control.Kind.slice(2);
+ switch(control.Kind){
+ case 'UIPanel':{
+  cell.classList.add('interaction-group');
+  cell.setAttribute('role','group');
+  cell.setAttribute('aria-label',label);
+  if(control.Text){
+   const heading=document.createElement('strong');
+   heading.textContent=control.Text;
+   cell.append(heading);
+  }
+  const grid=document.createElement('div');
+  renderGrid(control,grid);
+  cell.append(grid);
+  break;
+ }
+ case 'UITable': renderTable(cell,control,label); break;
+ case 'UIMarkdown':
+ case 'UIMermaid':
+  cell.classList.add('reader');
+  (control.Kind==='UIMarkdown'?showMarkdown:showDiagram)(cell,control.Text);
+  break;
+ case 'UISource':{
+  const previous=sourceStates.get(control.ID);
+  const state=previous?.doc.toString()===control.Value?previous:makeState(control.Value,'workspace',()=>{});
+  const editor=new EditorView({state,parent:cell});
+  sourceEditors.set(control.ID,editor);
+  editor.contentDOM.dataset.control=control.ID;
+  editor.contentDOM.setAttribute('aria-label',label);
+  if(control.Editable)editor.contentDOM.onblur=()=>{
+   if(editor.state.doc.toString()!==control.Value)sendInteraction(control.ID,'');
+  };
+  break;
+ }
+ case 'UITabs':
+ case 'UIRadio':renderChoices(cell,control,label);break;
+ case 'UITree':renderTree(cell,control,label);break;
+ case 'UIMenu':renderMenu(cell,control,label);break;
+ case 'UIButton':{
+  const button=document.createElement('button');
+  button.dataset.control=control.ID;
+  button.textContent=label;
+  button.style.color=control.Foreground;
+  button.style.backgroundColor=control.Background;
+  button.onclick=()=>sendInteraction(control.ID,'');
+  cell.append(button);
+  break;
+ }
+ case 'UIList':
+ case 'UIDropdown':{
+  const select=document.createElement('select');
+  if(control.Kind==='UIList')select.size=Math.min(8,(control.Items?.length??0)+1);
+  select.dataset.control=control.ID;
+  select.setAttribute('aria-label',label);
+  select.append(new Option('Select an item','',true,true));
+  select.options[0].disabled=true;
+  for(const item of control.Items??[])select.append(new Option(item,item));
+  if(control.Value)select.value=control.Value;
+  select.onchange=()=>sendInteraction(control.ID,select.value);
+  cell.append(select);
+  break;
+ }
+ case 'UITextInput':
+ case 'UITextArea':
+ case 'UICheckbox':{
+  const input=document.createElement(control.Kind==='UITextArea'?'textarea':'input');
+  if(control.Kind==='UICheckbox'){
+   input.type='checkbox';
+   input.checked=control.Value==='true';
+   const field=document.createElement('label');
+   field.append(input,label);
+   cell.append(field);
+  }else{
+   input.placeholder=control.Text;
+   input.maxLength=16384;
+   input.value=control.Value;
+   cell.append(input);
+  }
+  input.dataset.control=control.ID;
+  input.setAttribute('aria-label',label);
+  if(control.Editable)input.onchange=()=>sendInteraction(control.ID,'');
+  break;
+ }
+ case 'UIProgressBar':{
+  const progress=document.createElement('progress');
+  progress.setAttribute('aria-label',label);
+  progress.max=control.Maximum;
+  progress.value=control.Progress;
+  cell.append(progress,` ${label} · ${control.Progress}/${control.Maximum}`);
+  break;
+ }
+ default:
+  cell.textContent=control.Text;
+  if(control.Kind==='UITextOutput'||control.Kind==='UIStatus'){
+   cell.setAttribute('role','status');
+   if(control.Height>2)cell.classList.add('interaction-output');
+  }
+ }
+ return cell;
 }
 
 let interactionAbort;
@@ -1756,7 +2205,9 @@ async function interactionEvent(payload,signal) {
   buffer = lines.pop();
   for (const line of lines) {
    const event = JSON.parse(line);
-   if (event.error) throw Error(event.error);
+   if(event.activity){activity(event);continue;}
+   if(event.form){question(event,signal);continue;}
+   if(event.error)throw Object.assign(Error(event.error),{view:event.view});
    if (event.result) return event.result;
    if (interactionView?.ID === payload.Panel && interactionDialog.open) {
     renderInteraction(event.progress);
@@ -1767,38 +2218,311 @@ async function interactionEvent(payload,signal) {
  }
 }
 
-let interactionPending = false;
-async function sendInteraction(Control, Name) {
- if (interactionPending || !interactionView) return;
- interactionPending = true;
- const Panel = interactionView.ID;
- const Values = Object.fromEntries([...interactionGrid.querySelectorAll('input[data-control]')].map(input=>[input.dataset.control,input.value]));
- try {
-  interactionAbort = new AbortController();
-  interactionGrid.inert = true;
-  const view = await interactionEvent({Panel,Control,Name,Values},interactionAbort.signal);
-  if (interactionView?.ID === Panel && interactionDialog.open) renderInteraction(view);
- } catch (error) {
-  if (interactionView?.ID === Panel && interactionDialog.open) {
-   interactionGrid.replaceChildren();
-   interactionDialog.querySelector('[role="alert"]').textContent = error.message + ' Close this dialog and run the application again.';
+let interactionPending=false;
+
+// Give a reloaded tab its old Settings lease without sharing it across fresh navigations.
+// Implements: INC-0002/AC-01.
+function settingsOwner(){
+ const key='stai.settings.owner';
+ let owner=crypto.randomUUID();
+ try{
+  if(performance.getEntriesByType('navigation')[0]?.type==='reload')owner=sessionStorage.getItem(key)||owner;
+  sessionStorage.setItem(key,owner);
+ }catch{/* The server expires abandoned leases when storage is disabled. */}
+ return owner;
+}
+const Owner=settingsOwner();
+const settingsButton=document.createElement('button');
+settingsButton.type='button';
+settingsButton.textContent='⚙ Settings';
+settingsButton.setAttribute('aria-label','Settings');
+const closeButton=interactionDialog.querySelector('.interaction-titlebar button');
+closeButton.before(settingsButton);
+settingsButton.onpointerdown=event=>{
+ // Keep field focus until input dispatch is suspended, including CodeMirror blur handlers.
+ if(event.button===0)event.preventDefault();
+};
+settingsButton.onclick=openSettings;
+
+function syncSettingsButton(){
+ const nested=interactionView?.Nested;
+ settingsButton.hidden=batchRetry||nested||!(directApplication||interactionView?.Application);
+ settingsButton.disabled=settingsButton.hidden||interactionPending;
+ settingsButton.title=interactionPending?'Wait for the current action to finish.':'Configure models, agents and MCP connections';
+}
+
+// Only capability-dependent buttons can change while Settings owns input.
+// Leave application inputs, CodeMirror instances and scroll containers mounted.
+// Implements: INC-0002/AC-05.
+function updateSettingsView(view){
+ if(!view?.ID||view.ID!==interactionView?.ID){finishView(view);return;}
+ function updateGrid(grid,panel){
+  const cells=new Map([...grid.children].map(cell=>[cell.dataset.cell,cell]));
+  let previous=null;
+  for(const control of panel.Children??[]){
+   let cell=cells.get(String(control.ID));
+   if(control.Hidden){
+    if(control.Kind==='UIButton')cell?.remove();
+    continue;
+   }
+   if(!cell&&control.Kind==='UIButton'){
+    cell=renderCell(control);
+    grid.insertBefore(cell,previous?previous.nextSibling:grid.firstChild);
+   }
+   if(!cell)continue;
+   previous=cell;
+   const page=control.Kind==='UITabs'?control.Children?.find(child=>!child.Hidden):control;
+   const childGrid=cell.querySelector(':scope > .interaction-grid');
+   if(page&&childGrid)updateGrid(childGrid,page);
   }
- } finally {
-  interactionGrid.inert = false;
-  interactionAbort = undefined;
-  interactionPending = false;
+ }
+ updateGrid(interactionGrid,view);
+ interactionView=view;
+}
+
+function settingsDialog(){
+ const dialog=document.createElement('dialog');
+ dialog.id='application-settings';
+ dialog.className='app-dialog';
+ dialog.setAttribute('aria-labelledby','settings-title');
+ const tabs=['Models','Agents','MCP'];
+ const sections=[modelsHTML+'<p id="destination"></p>',agentsHTML,mcpHTML+'<p id="pending"></p>'];
+ dialog.innerHTML=`
+  <div class="interaction-titlebar">
+   <h2 id="settings-title">Settings</h2>
+   <span></span>
+   <button aria-label="Close settings">×</button>
+  </div>
+  <div role="tablist" aria-label="Settings">
+   ${tabs.map(name=>`<button role="tab" id="settings-tab-${name}" aria-controls="settings-panel-${name}">${name}</button>`).join('')}
+  </div>
+  <div class="settings-content">
+   ${sections.map((html,i)=>`<section class="project-settings" role="tabpanel" id="settings-panel-${tabs[i]}" aria-labelledby="settings-tab-${tabs[i]}">
+    <p>${i===2?'Connections belong to this project.':'Changes apply to all projects in this data directory.'}</p>
+    ${html.replaceAll('id="','id="settings-')}
+   </section>`).join('')}
+  </div>
+  <div class="dialog-actions"><p id="settings-status" role="status"></p><button></button></div>`;
+ const project=state.Path?.split(/[\\/]/).pop()?.replace(/\.db$/,'')||'application';
+ dialog.querySelector('.interaction-titlebar span').textContent=project;
+ dialog.querySelector('.dialog-actions button').textContent='Return to '+project;
+ dialog.querySelector('#settings-mcp-remove').remove();
+ const test=document.createElement('button');
+ test.id='settings-test-agent';
+ test.textContent='Test agent';
+ dialog.querySelector('#settings-add-agent').after(test);
+ const buttons=[...dialog.querySelectorAll('[role=tab]')];
+ function select(active){
+  for(const button of buttons){
+   button.tabIndex=button===active?0:-1;
+   button.setAttribute('aria-selected',String(button===active));
+   dialog.querySelector('#'+button.getAttribute('aria-controls')).hidden=button!==active;
+  }
+  dialog.querySelector('#settings-status').textContent='';
+  dialog.querySelector('.settings-content').scrollTop=0;
+ }
+ for(const [index,button] of buttons.entries()){
+  button.onclick=()=>select(button);
+  button.onkeydown=event=>{
+   const next={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:buttons.length-1}[event.key];
+   if(next===undefined)return;
+   event.preventDefault();
+   const target=buttons[(next+buttons.length)%buttons.length];
+   select(target);
+   target.focus();
+  };
+ }
+ buttons[0].autofocus=true;
+ select(buttons[0]);
+ return dialog;
+}
+
+async function openSettings(){
+ if(!interactionView||interactionPending||settingsButton.disabled)return;
+ const focus=document.activeElement;
+ const owner={Owner,ProjectID:state.ID,Panel:interactionView.ID,Version:interactionView.Version};
+ const dialog=settingsDialog();
+ const status=dialog.querySelector('#settings-status');
+ const alert=interactionDialog.querySelector('[role=alert]');
+ let busy=false, lease, heartbeat, recovering=false, requests=0;
+ const notice=(message,error=false)=>{
+  status.textContent=message;
+  status.dataset.error=String(error);
+ };
+ function release(){
+  clearInterval(heartbeat);
+  dialog.close();
+  dialog.remove();
+  interactionPending=false;
+  interactionGrid.inert=false;
+  syncSettingsButton();
+  if(interactionDialog.open){
+   const target=focus?.isConnected&&interactionGrid.contains(focus)?focus:settingsButton;
+   target.focus({preventScroll:true});
+  }
+ }
+ async function recover(){
+  if(recovering)return;
+  recovering=true;
+  const editor=document.querySelector('#workbench-dialog');
+  if(editor.open)editor.close('cancel');
+  clearInterval(heartbeat);
+  try{
+   const {view}=await api('resume-ui',{Owner});
+   updateSettingsView(view);
+   alert.textContent='Settings interrupted. Reopen Settings to check which changes were saved.';
+   release();
+  }catch{
+   recovering=false;
+   notice('Connection lost. Reconnect and close Settings to check the application state.',true);
+  }
+ }
+ async function request(Operation,extra={}){
+  requests++;
+  try{
+   const response=await api('settings',{...extra,...owner,...lease,Operation});
+   lease.Sequence=response.Sequence;
+   return response.Result;
+  }catch(error){
+   if(error instanceof TypeError||error.message.includes('Settings expired or changed'))await recover();
+   throw error;
+  }finally{requests--;}
+ }
+ async function perform(operation){
+  if(busy||recovering)return;
+  busy=true;
+  const previous=document.activeElement;
+  const exits=dialog.querySelectorAll('.interaction-titlebar button,.dialog-actions button');
+  for(const button of exits)button.disabled=true;
+  const content=dialog.querySelector('.settings-content');
+  const tabs=dialog.querySelector('[role=tablist]');
+  notice('');
+  content.inert=tabs.inert=true;
+  dialog.setAttribute('aria-busy','true');
+  try{await operation();}
+  catch(error){notice(error.message,true);}
+  finally{
+   for(const button of exits)button.disabled=false;
+   content.inert=tabs.inert=false;
+   dialog.removeAttribute('aria-busy');
+   if(previous?.isConnected)previous.focus({preventScroll:true});
+   busy=false;
+  }
+ }
+ async function close(){
+  if(busy||recovering)return;
+  busy=true;
+  try{
+   clearInterval(heartbeat);
+   const view=await api('close-settings',{...owner,...lease});
+   updateSettingsView(view);
+   release();
+  }catch{await recover();}
+  finally{busy=false;}
+ }
+ interactionPending=true;
+ syncSettingsButton();
+ interactionGrid.inert=true;
+ alert.textContent='';
+ try{
+  const {Dialog,Sequence}=await api('open-settings',owner);
+  lease={Dialog,Sequence};
+  refreshConnectionsOnExit=!directApplication;
+  heartbeat=setInterval(()=>{
+   if(requests||recovering)return;
+   const pending=lease.Sequence;
+   api('settings',{...owner,...lease,Operation:'keep-alive'}).catch(error=>{
+    if(dialog.open&&!requests&&pending===lease.Sequence&&(error instanceof TypeError||error.message.includes('Settings expired or changed')))void recover();
+   });
+  },30000);
+  dialog.oncancel=event=>{event.preventDefault();void close();};
+  dialog.querySelector('.interaction-titlebar button').onclick=close;
+  dialog.querySelector('.dialog-actions button').onclick=close;
+  const controls=connectionEditors(dialog,request,perform,notice,true);
+  document.body.append(dialog);
+  dialog.showModal();
+  await perform(async()=>{
+   await controls.readProviders();
+   await controls.refreshMCP();
+  });
+ }catch(error){
+  if(lease||error instanceof TypeError){
+   await recover();
+   if(!dialog.open&&interactionPending){release();alert.textContent='Reconnect to check Settings.';}
+  }
+  else{release();alert.textContent=error.message;}
  }
 }
 
-interactionDialog.querySelector('button').onclick = ()=>interactionDialog.close();
-interactionDialog.addEventListener('close',()=>{
- interactionAbort?.abort();
- const Panel = interactionView?.ID;
- interactionView = undefined;
- interactionGrid.replaceChildren();
- interactionLauncher?.focus();
- if (Panel && state.ID) api('close-ui',{Panel}).catch(error=>report(error.message,true));
-});
+
+// A dropped response may still have changed the server's view. Never repeat the callback.
+async function recoverInteraction(error){
+ const alert=interactionDialog.querySelector('[role="alert"]');
+ const message=error.name==='AbortError'?'Action cancelled.':error.message;
+ let view=error.view;
+ if(!view){
+  try{view=(await api('resume-ui',{Owner})).view;}
+  catch{alert.textContent=message+' Reconnect to check the application state.';return;}
+ }
+ if(!view.ID){
+  finishView(view);
+  if(!directApplication)report(message,true);
+  return;
+ }
+ renderInteraction(view);
+ alert.textContent=message;
+}
+
+async function sendInteraction(Control,Name){
+ if(interactionPending||!interactionView)return;
+ interactionPending=true;
+ syncSettingsButton();
+ rememberFocus();
+ const Panel=interactionView.ID;
+ const Version=interactionView.Version;
+ const Values=Object.fromEntries([...interactionGrid.querySelectorAll('input[data-control],textarea[data-control]')].map(input=>[
+  input.dataset.control,input.type==='checkbox'?String(input.checked):input.value
+ ]));
+ for(const [id,editor] of sourceEditors)Values[id]=editor.state.doc.toString();
+ agentPlan.textContent='';
+ agentTools.replaceChildren();
+ cancelTurn.hidden=false;
+ try{
+  interactionAbort=new AbortController();
+  interactionGrid.inert=true;
+  const view=await interactionEvent({Panel,Version,Control,Name,Values},interactionAbort.signal);
+  if(interactionView?.ID===Panel&&interactionDialog.open)finishView(view);
+ }catch(error){
+  if(interactionView?.ID===Panel&&interactionDialog.open)await recoverInteraction(error);
+ }finally{
+  interactionGrid.inert=false;
+  interactionAbort?.abort();
+  cancelTurn.hidden=true;
+  agentStatus.hidden=true;
+  interactionAbort=undefined;
+  interactionPending=false;
+  syncSettingsButton();
+  restoreFocus();
+ }
+}
+
+async function closeInteraction(){
+ if(!interactionView)return;
+ if(interactionPending){interactionAbort?.abort();return;}
+ interactionPending=true;
+ syncSettingsButton();
+ interactionGrid.inert=true;
+ try{finishView(await api('close-ui',{Panel:interactionView.ID,Version:interactionView.Version}));}
+ catch(error){await recoverInteraction(error);}
+ finally{
+  interactionPending=false;
+  syncSettingsButton();
+  interactionGrid.inert=false;
+  restoreFocus();
+ }
+}
+closeButton.onclick=closeInteraction;
+interactionDialog.oncancel=e=>{e.preventDefault();closeInteraction();};
 
 async function launchWorkspaceUI() {
  const Text = workspaceEditor.state.doc.toString();
@@ -1807,7 +2531,7 @@ async function launchWorkspaceUI() {
  renderInteraction(await api('launch-ui',{Revision:{Text},Query}));
 }
 
-function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState(''),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
+function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState('','workspace'),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
 function renderTranscript(text) {
  transcriptText = text;
  const output = document.querySelector('#transcript-output');
@@ -1844,91 +2568,41 @@ function inspectorPanel() {
  renderInspector();
  return {element:inspectorContent,init(){},dispose(){inspectorContent=null;}};
 }
+// The Debugger only shows a snapshot when a diagnostic matches the loaded revision.
+// Implements: J-17@2/AC-23.
+let diagnosticEditor, diagnosticTitle;
+function showDiagnosticSource(snapshot) {
+ if (!diagnosticEditor) return;
+ diagnosticTitle.textContent = snapshot?.title ?? 'No matching source location. See Evaluations for execution details.';
+ const container = diagnosticEditor.dom.parentElement;
+ container.hidden = !snapshot;
+ diagnosticEditor.setState(makeState(snapshot?.text ?? '',snapshot?.kind ?? 'method',null,'Diagnostic source'));
+ if (snapshot) diagnosticEditor.dispatch({selection:snapshot.selection,scrollIntoView:true});
+}
 function debuggerPanel() {
- const content = element('<p>Stepping and breakpoints are unavailable. See Evaluations for the execution trace.</p>');
- return {element:content,init(){},dispose(){}};
-}
-let mcpConnections = [];
-let mcpReload = 0;
-const mcpField = id=>projectContent.querySelector('#mcp-'+id);
-function clearMCP() {
- mcpReload++;
- mcpConnections = [];
- mcpField('connections').replaceChildren();
- renderMCP();
-}
-function renderMCP() {
- const selected = mcpConnections.find(item=>item.Name===mcpField('connections').value);
- mcpField('details').textContent = selected
-  ? selected.Endpoint + (selected.TokenEnv ? '\nBearer token: '+selected.TokenEnv : '\nAuthentication: None')
-  : '';
- mcpField('status').textContent = '';
- mcpField('tools').textContent = '';
- mcpField('add').disabled = !state.ID || state.Borrowed;
- for (const id of ['edit','remove','test','inspect']) mcpField(id).disabled = !selected || state.Borrowed;
-}
-async function refreshMCP(preferred = mcpField('connections').value) {
- const revision = ++mcpReload;
- const projectID = state.ID;
- if (!projectID || state.Borrowed) { clearMCP(); return; }
- const connections = await api('mcp-connections');
- if (revision !== mcpReload || projectID !== state.ID) return;
- mcpConnections = connections;
- const list = mcpField('connections');
- list.replaceChildren(...connections.map(item=>new Option(item.Name,item.Name)));
- list.value = connections.some(item=>item.Name===preferred) ? preferred : connections[0]?.Name ?? '';
- renderMCP();
-}
-async function editMCP(editing) {
- const ProjectID = state.ID;
- const previous = editing ? mcpConnections.find(item=>item.Name===mcpField('connections').value) : undefined;
- const values = await ask({title:editing ? 'Edit MCP connection' : 'Add MCP connection',inputs:[
-  {name:'Name',label:'Connection name',value:previous?.Name},
-  {name:'Endpoint',label:'Streamable HTTP endpoint',value:previous?.Endpoint},
-  {name:'TokenEnv',label:'Bearer token environment variable',value:previous?.TokenEnv,required:false}
- ],confirmLabel:'Stage Connection'});
- if (!values) return;
- await api('edit-mcp',{ProjectID,Name:previous?.Name ?? '',MCP:values});
- if (state.ID===ProjectID) await refreshMCP(values.Name);
-}
-async function removeMCP() {
- const ProjectID = state.ID;
- const Name = mcpField('connections').value;
- if (!await ask({title:`Remove ${Name}?`,confirmLabel:'Stage Removal'})) return;
- await api('edit-mcp',{ProjectID,Name});
- if (state.ID===ProjectID) await refreshMCP();
-}
-async function inspectMCP(tools) {
- const revision = mcpReload;
- const Name = mcpField('connections').value;
- mcpField('status').textContent = 'Connecting…';
- mcpField('tools').textContent = '';
- const stillSelected = ()=>revision===mcpReload && mcpField('connections').value===Name;
- try {
-  const result = await api(tools ? 'inspect-mcp' : 'test-mcp',{Name});
-  if (!stillSelected()) return;
-  mcpField('status').textContent = tools ? `${result.length} advertised tools` : 'Connection initialized.';
-  if (tools) mcpField('tools').textContent = result.map(tool=>[
-   tool.name, tool.description, JSON.stringify(tool.inputSchema,null,2)
-  ].filter(Boolean).join('\n')).join('\n\n');
- } catch (error) {
-  if (stillSelected()) mcpField('status').textContent = error.message;
- }
+ const content = element('<p></p><div id="diagnostic-source" hidden></div>');
+ content.classList.add('editor-panel');
+ diagnosticTitle = content.querySelector('p');
+ diagnosticEditor = new EditorView({state:makeState('','method',null,'Diagnostic source'),parent:content.querySelector('#diagnostic-source')});
+ showDiagnosticSource();
+ return {element:content,init(){},onShow(){diagnosticEditor.requestMeasure();},dispose(){
+  diagnosticEditor.destroy();
+  diagnosticEditor = diagnosticTitle = null;
+ }};
 }
 const projectTabs = [
  ['project','Project','tree'],
- ['contexts','Briefs','brief'],
  ['provider','Models','model'],
- ['run-status','Run Status','run'],
+ ['agents','Agents','agent'],
+ ['contexts','Briefs','brief'],
  ['mcp','MCP','mcp'],
+ ['run-status','Run Status','run'],
 ];
 const leftTabs = [
  projectTabs[0],['browser','Classes'],['properties','Details'],
- projectTabs[2],projectTabs[1],projectTabs[4],projectTabs[3],
+ ...projectTabs.slice(1),
 ];
-let providerConnections = [];
 const projectHosts = new Map();
-let modelConfigurationPending = false;
 
 let projectViewHost;
 function projectTab(id) {
@@ -1955,12 +2629,12 @@ function classDetailsPanel() {
 const components = {...Object.fromEntries(projectTabs.map(([id])=>[id,()=>projectTab(id)])),
  browser:browserPanel,properties:classDetailsPanel,
  editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,'run-output':runOutputPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
-const layoutVersion = 14;
+const layoutVersion = 15;
 const permanentTab = 'permanent';
 const workbench = document.querySelector('#workspace');
 const modeMenu = document.querySelector('#workbench-mode');
 const modeTabs = {
- AI:['provider','contexts','mcp'],
+ AI:['provider','agents','contexts','mcp'],
  Classes:['project','browser','properties'],
  Run:['run-status']
 };
@@ -2078,7 +2752,7 @@ function migrateLayout(saved) {
 }
 
 function updateWorkbenchTabs(layout) {
- const legacyTabs = leftTabs.filter(([id])=>id!=='mcp');
+ const legacyTabs = leftTabs.filter(([id])=>id!=='mcp' && id!=='agents');
  const ids = legacyTabs.map(([id])=>id);
  function reorder(node) {
   if (node.type==='branch') {
@@ -2114,13 +2788,14 @@ function restore() {
   const saved=JSON.parse(raw);
   let data=saved.layout;
   if(!data?.grid || data.floatingGroups?.length || data.popoutGroups?.length || data.edgeGroups)throw Error();
-  const migrate=[5,6,7,8,9,10,11,12,13].includes(saved.version);
+  const migrate=[5,6,7,8,9,10,11,12,13,14].includes(saved.version);
   if(saved.version===10) data=updateWorkbenchTabs(data);
   else if(saved.version<10 && migrate) data=migrateLayout(saved);
   else if(!migrate && saved.version!==layoutVersion)throw Error();
   if(migrate && saved.version<12) insertSavedTab(data,'workspace','transcript','Transcript');
   if(migrate && saved.version<13) insertSavedTab(data,'transcript','run-output','Run Output');
   if(migrate && !data.panels.mcp) insertSavedTab(data,'contexts','mcp','MCP');
+  if(migrate && !data.panels.agents) insertSavedTab(data,'provider','agents','Agents');
   const entries=Object.entries(data.panels ?? {});
   if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>Object.hasOwn(components,id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
   dock.fromJSON(data);
@@ -2164,8 +2839,8 @@ function activateProjectTab(id, view) {
   showProjectView(view ?? entry[2]);
  }
  if (id==='contexts') { renderBriefOptions(); void refreshBriefLearning(); }
- if (id==='mcp') void refreshMCP().catch(error=>report(error.message,true));
- if (id==='provider' && modelConfiguration === undefined) loadModelConfiguration();
+ if (id==='mcp') void workbenchConnections.refreshMCP().catch(error=>report(error.message,true));
+ if (id==='provider' || id==='agents') workbenchConnections.loadModelConfiguration();
 }
 function selectProjectView(view) {
  const id = projectTabs.find(([, ,defaultView])=>defaultView===view)?.[0] ?? 'project';
@@ -2282,147 +2957,255 @@ async function manageProjects() {
 }
 document.querySelector('#project-manager').onclick = ()=>action(manageProjects);
 
-function aiField(id){return projectContent.querySelector('#'+id);}
-function selectedProvider(){return providerConnections.find(p=>p.ID===aiField('model-providers').value);}
-
-function renderModelConfiguration(preferred) {
- const providers = aiField('model-providers');
- const selection = preferred ?? (providers.value || modelConfiguration?.Connection);
- providers.replaceChildren(...providerConnections.map(connection=>new Option(
-  connection.ID==='environment' ? connection.Provider : connection.ID,connection.ID,false,connection.ID===selection)));
- if (!providers.value && providers.options.length) providers.selectedIndex = 0;
- providers.disabled = !providers.options.length;
- renderProviderModels();
- const agents = aiField('agent-list');
- const names = modelConfiguration?.Agents ?? [];
- agents.replaceChildren(...names.map((name,i)=>new Option(i===0?name+' (default)':name,name)));
- if (names.length) agents.selectedIndex=0;
- agents.disabled=!names.length;
- aiField('acp-configuration').textContent=modelConfiguration?.AgentError || (names.length?'':'Add a trusted local ACP adapter.');
- renderAgentButtons();
-}
-
-function renderAgentButtons(){
- const name=aiField('agent-list').value;
- aiField('default-agent').disabled=!name || name===modelConfiguration?.Agents?.[0];
- aiField('remove-agent').disabled=!name;
-}
-
-function renderProviderModels() {
- const provider = selectedProvider();
- const models = aiField('provider-models');
- const active = modelConfiguration?.Connection || 'environment';
- const current = modelConfiguration?.Model;
- const available = provider?.Models ?? (provider && provider.ID===active && current ? [current] : []);
- models.replaceChildren(...available.map(model=>new Option(model,model)));
- if (available.length) models.selectedIndex=Math.max(0,provider.ID===active?available.indexOf(current):-1);
- models.disabled = !available.length;
- aiField('refresh-models').disabled = !provider?.Configured;
- aiField('default-model').disabled = !provider?.Configured || !models.value;
- aiField('provider-key').disabled=aiField('remove-provider').disabled=!provider||provider.ID==='environment';
- aiField('model-configuration').textContent = modelConfiguration === undefined
-  ? 'Checking host configuration…' : !provider ? 'Register a connection or configure OpenAI at launch.'
-  : !provider.Configured ? 'Enter a session API key to use this connection.'
-  : provider.Models?.length===0 ? 'No models returned.' : '';
- aiField('model-default').textContent=current?'Default · '+active+' / '+current:'No default model selected.';
-}
-
-async function readProviders(preferred) {
- [modelConfiguration,providerConnections]=await Promise.all([api('model-configuration'),api('providers')]);
- renderModelConfiguration(preferred);
-}
-
-function loadModelConfiguration() {
- if (modelConfigurationPending) return;
- modelConfigurationPending = true;
- readProviders().catch(error=>{
-  aiField('model-configuration').textContent = 'Could not read host configuration.';
-  report(error.message,true);
- }).finally(()=>{modelConfigurationPending = false;});
-}
-
-async function discoverProvider(Name) {
- aiField('model-configuration').textContent='Retrieving models…';
- aiField('refresh-models').disabled=true;
- try {return await api('refresh-models',{Name});}
- finally {await readProviders(Name);}
-}
-
-async function chooseDefaultModel(Name,Model){
- await api('default-model',{Name,Model});
- await readProviders(Name);
- report('Default model updated for subsequent requests.');
-}
-
-async function setupProvider(existing){
- const details=existing ? {Name:existing.ID,Base:existing.Base} : await ask({
-  title:'Add provider · 1 of 3',text:'Enter an OpenAI or compatible Responses API endpoint. Settings apply to all projects.',
-  inputs:[{name:'Name',label:'Connection name',placeholder:'Personal'},
-   {name:'Base',label:'API base URL',value:'https://api.openai.com/v1'}],confirmLabel:'Next'
- });
- if(!details)return;
- const Name=details.Name.trim(),Base=details.Base.trim();
- if(!existing&&providerConnections.some(p=>p.ID===Name))throw Error('Connection already exists. Choose Set API key to update it.');
- const key=await ask({title:existing?'Set API key':'API key · 2 of 3',text:Name+' will send the key to '+Base+'. The key stays in memory until STAI stops or the provider is removed.',
-  inputs:[{name:'Credential',label:'Session API key',type:'password'}],confirmLabel:'Retrieve models'});
- if(!key)return;
- if(!key.Credential.trim())throw Error('Enter an API key.');
- await api('register-provider',{Name,Base,Credential:key.Credential});
- const models=await discoverProvider(Name);
- if(!models.length)return;
- const choice=await ask({title:'Default model · 3 of 3',text:'Choose a model supporting the Responses API for Model complete:. Cancel to keep the provider without changing the default.',
-  inputs:[{name:'Model',label:'Model',value:models.includes(modelConfiguration.Model)?modelConfiguration.Model:models[0],
-   options:models.map(value=>({value,label:value}))}],confirmLabel:'Use model'});
- if(choice)await chooseDefaultModel(Name,choice.Model);
-}
-
-async function removeProvider(){
- const Name=selectedProvider()?.ID;
- if(!Name||!await ask({title:'Remove provider?',text:'Forget '+Name+' and its session key for all projects. The startup model will resume if this was the default.',confirmLabel:'Remove provider'}))return;
- await api('remove-provider',{Name});
- await readProviders();
-}
-
-async function setupAgent(){
- const agent=await ask({
-  title:'Add ACP agent · 1 of 2',
-  text:'Use a name like Claude or Claude_2. Enter the full path to a trusted ACP adapter on the STAI host. It runs with your account permissions.',
-  inputs:[{name:'Name',label:'Agent name',placeholder:'Claude'},
-   {name:'Command',label:'Absolute executable path',placeholder:'/opt/homebrew/bin/claude-agent-acp'}],
-  confirmLabel:'Next',
-  validate:({Name,Command})=>api('check-agent',{Adapter:{Name:Name.trim(),Command:Command.trim()}})
- });
- if(!agent)return;
- const Adapter={Name:agent.Name.trim(),Command:agent.Command.trim()};
- const options=await ask({
-  title:'Launch settings · 2 of 2',
-  text:'Trust '+Adapter.Name+' at '+Adapter.Command+' for all projects? Both fields are optional. Settings are saved. Enter variable names only, separated by spaces or commas. Never enter secret values.',
-  inputs:[{name:'Args',label:'Optional arguments as a JSON list',required:false,placeholder:'["--stdio"]'},
-   {name:'Env',label:'Optional environment variable names',required:false,placeholder:'ANTHROPIC_API_KEY'}],
-  confirmLabel:'Add agent',
-  validate:({Args,Env})=>{
-   const invalid=Error('Arguments must be a JSON list of strings such as ["--stdio"].');
-   try{Adapter.Args=JSON.parse(Args.trim()||'[]');}catch{throw invalid;}
-   if(!Array.isArray(Adapter.Args)||!Adapter.Args.every(arg=>typeof arg==='string'&&!arg.includes('\0')))throw invalid;
-   Adapter.Env=Env.split(/[\s,]+/).filter(Boolean);
-   const index=Adapter.Env.findIndex(key=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
-   if(index>=0)throw Error('Environment variable name '+(index+1)+' is invalid. Enter names like ANTHROPIC_API_KEY without values, dollar signs or quotes.');
+// Bind to one surface and its command boundary so host controls cannot issue Workbench actions.
+function connectionEditors(root, api, action, report, settings=false) {
+ const aiField = id=>root.querySelector('#'+(settings?'settings-':'')+id);
+ const on = (id,handler)=>aiField(id).onclick=()=>action(handler);
+ let modelConfiguration, modelConfigurationPending=false, providerConnections=[];
+ let mcpConnections = [];
+ let mcpReload = 0;
+ const mcpField = id=>aiField('mcp-'+id);
+ function clearMCP() {
+  mcpReload++;
+  mcpConnections = [];
+  mcpField('connections').replaceChildren();
+  renderMCP();
+ }
+ function renderMCP() {
+  const selected = mcpConnections.find(item=>item.Name===mcpField('connections').value);
+  mcpField('details').textContent = selected
+   ? selected.Endpoint + (selected.TokenEnv ? '\nBearer token: '+selected.TokenEnv : '\nAuthentication: None')
+   : '';
+  mcpField('status').textContent = '';
+  mcpField('tools').textContent = '';
+  mcpField('add').disabled = !state.ID || (!settings&&state.Borrowed);
+  for (const id of ['edit','remove','test','inspect']) {
+   const button=mcpField(id);
+   if(button)button.disabled=!selected || (!settings&&state.Borrowed);
   }
- });
- if(!options)return;
- await api('add-agent',{Adapter});
- await readProviders();
- aiField('agent-list').value=Adapter.Name;
- renderAgentButtons();
- report('Agent registered. It starts when a session opens.');
-}
+ }
+ async function refreshMCP(preferred = mcpField('connections').value) {
+  const revision = ++mcpReload;
+  const projectID = state.ID;
+  if (!projectID || (!settings&&state.Borrowed)) { clearMCP(); return; }
+  const connections = await api('mcp-connections');
+  if (revision !== mcpReload || projectID !== state.ID) return;
+  mcpConnections = connections;
+  const list = mcpField('connections');
+  list.replaceChildren(...connections.map(item=>new Option(item.Name,item.Name)));
+  const bank = connections.some(item=>item.Name==='DemoBank') && connections.some(item=>item.Name==='Kiwi');
+  list.value = connections.some(item=>item.Name===preferred) ? preferred : bank ? 'Kiwi' : connections[0]?.Name ?? '';
+  renderMCP();
+ }
+ async function editMCP(editing) {
+  const ProjectID = state.ID;
+  const previous = editing ? mcpConnections.find(item=>item.Name===mcpField('connections').value) : undefined;
+  const values = await ask({title:editing ? 'Edit MCP connection' : 'Add MCP connection',inputs:[
+   {name:'Name',label:'Connection name',value:previous?.Name,readOnly:settings && editing},
+   {name:'Endpoint',label:'Streamable HTTP endpoint',value:previous?.Endpoint},
+   {name:'TokenEnv',label:'Bearer token environment variable',value:previous?.TokenEnv,required:false}
+  ],confirmLabel:'Stage Connection',validate:MCP=>api('edit-mcp',{ProjectID,Name:previous?.Name ?? '',MCP})});
+  if (!values) return;
+  if(settings)aiField('pending').textContent='Connection staged. Changes take effect now and persist on the next project save.';
+  if (state.ID===ProjectID) await refreshMCP(values.Name);
+ }
+ async function removeMCP() {
+  const ProjectID = state.ID;
+  const Name = mcpField('connections').value;
+  if (!await ask({title:`Remove ${Name}?`,confirmLabel:'Stage Removal'})) return;
+  await api('edit-mcp',{ProjectID,Name});
+  if (state.ID===ProjectID) await refreshMCP();
+ }
+ async function inspectMCP(tools) {
+  const revision = mcpReload;
+  const Name = mcpField('connections').value;
+  mcpField('status').textContent = 'Connecting…';
+  mcpField('tools').textContent = '';
+  const stillSelected = ()=>revision===mcpReload && mcpField('connections').value===Name;
+  try {
+   const result = await api(tools ? 'inspect-mcp' : 'test-mcp',{Name});
+   if (!stillSelected()) return;
+   mcpField('status').textContent = tools ? `${result.length} advertised tools` : 'Connection initialized.';
+   if (tools) mcpField('tools').textContent = result.map(tool=>[
+    tool.name, tool.description, JSON.stringify(tool.inputSchema,null,2)
+   ].filter(Boolean).join('\n')).join('\n\n');
+  } catch (error) {
+   if (stillSelected()) mcpField('status').textContent = error.message;
+  }
+ }
+ function selectedProvider(){return providerConnections.find(p=>p.ID===aiField('model-providers').value);}
 
-async function changeAgent(remove){
- const Name=aiField('agent-list').value;
- if(!Name)return;
- if(remove&&!await ask({title:'Remove agent?',text:'Remove '+Name+' for future sessions across all projects? Startup agents are disabled locally. The executable stays installed.',confirmLabel:'Remove agent'}))return;
- await api(remove?'remove-agent':'default-agent',{Name});
- await readProviders();
+ function renderModelConfiguration(preferred) {
+  const providers = aiField('model-providers');
+  const selection = preferred ?? (providers.value || modelConfiguration?.Connection);
+  providers.replaceChildren(...providerConnections.map(connection=>new Option(
+   connection.ID==='environment' ? connection.Provider : connection.ID,connection.ID,false,connection.ID===selection)));
+  if (!providers.value && providers.options.length) providers.selectedIndex = 0;
+  providers.disabled = !providers.options.length;
+  renderProviderModels();
+  const agents = aiField('agent-list');
+  const names = modelConfiguration?.Agents ?? [];
+  agents.replaceChildren(...names.map((name,i)=>new Option(i===0?name+' (default)':name,name)));
+  if (names.length) agents.selectedIndex=0;
+  agents.disabled=!names.length;
+  aiField('acp-configuration').textContent=modelConfiguration?.AgentError || (names.length?'':'Add a trusted local ACP adapter.');
+  renderAgentButtons();
+ }
+
+ function renderAgentButtons(){
+  const name=aiField('agent-list').value;
+  aiField('default-agent').disabled=!name || name===modelConfiguration?.Agents?.[0];
+  aiField('remove-agent').disabled=!name;
+  if(settings)aiField('test-agent').disabled=!name;
+ }
+
+ function renderProviderModels() {
+  const provider = selectedProvider();
+  const models = aiField('provider-models');
+  const active = modelConfiguration?.Connection || 'environment';
+  const current = modelConfiguration?.Model;
+  const available = provider?.Models ?? (provider && provider.ID===active && current ? [current] : []);
+  models.replaceChildren(...available.map(model=>new Option(model,model)));
+  if (available.length) models.selectedIndex=Math.max(0,provider.ID===active?available.indexOf(current):-1);
+  models.disabled = !available.length;
+  aiField('refresh-models').disabled = !provider?.Configured;
+  aiField('default-model').disabled = !provider?.Configured || !models.value;
+  aiField('provider-key').disabled=aiField('remove-provider').disabled=!provider||provider.ID==='environment';
+  aiField('model-configuration').textContent = modelConfiguration === undefined
+   ? 'Checking host configuration…' : !provider ? 'Register a connection or configure OpenAI at launch.'
+   : !provider.Configured ? 'Enter a session API key to use this connection.'
+   : provider.Models?.length===0 ? 'No models returned.' : '';
+  if(settings)aiField('destination').textContent=provider?.Base??'';
+  aiField('model-default').textContent=current?'Default · '+active+' / '+current:'No default model selected.';
+ }
+
+ async function readProviders(preferred) {
+  [modelConfiguration,providerConnections]=await Promise.all([api('model-configuration'),api('providers')]);
+  renderModelConfiguration(preferred);
+ }
+
+ function loadModelConfiguration() {
+  if (modelConfigurationPending || modelConfiguration!==undefined) return;
+  modelConfigurationPending = true;
+  readProviders().catch(error=>{
+   aiField('model-configuration').textContent = 'Could not read host configuration.';
+   report(error.message,true);
+  }).finally(()=>{modelConfigurationPending = false;});
+ }
+
+ async function discoverProvider(Name) {
+  aiField('model-configuration').textContent='Retrieving models…';
+  aiField('refresh-models').disabled=true;
+  try {return await api('refresh-models',{Name});}
+  finally {await readProviders(Name);}
+ }
+
+ async function chooseDefaultModel(Name,Model){
+  await api('default-model',{Name,Model});
+  await readProviders(Name);
+  report('Default model updated for subsequent requests.');
+ }
+
+ async function setupProvider(existing){
+  const details=existing ? {Name:existing.ID,Base:existing.Base} : await ask({
+   title:'Add provider · 1 of 3',text:'Enter an OpenAI or compatible Responses API endpoint. Settings apply to all projects.',
+   validate:({Name})=>{if(providerConnections.some(p=>p.ID===Name.trim()))throw Error('Connection already exists. Choose Set API key to update it.');},
+   inputs:[{name:'Name',label:'Connection name',placeholder:'Personal'},
+    {name:'Base',label:'API base URL',value:'https://api.openai.com/v1'}],confirmLabel:'Next'
+  });
+  if(!details)return;
+  const Name=details.Name.trim(),Base=details.Base.trim();
+  const key=await ask({title:existing?'Set API key':'API key · 2 of 3',text:Name+' will send the key to '+Base+'. The key stays in memory until STAI stops or the provider is removed.',
+   inputs:[{name:'Credential',label:'Session API key',type:'password'}],confirmLabel:'Retrieve models',
+   validate:({Credential})=>{
+    if(!Credential.trim())throw Error('Enter an API key.');
+    return api('register-provider',{Name,Base,Credential});
+   }});
+  if(!key)return;
+  const models=await discoverProvider(Name);
+  if(!models.length)return;
+  const choice=await ask({title:'Default model · 3 of 3',text:'Choose a model supporting the Responses API for Model complete:. Cancel to keep the provider without changing the default.',
+   inputs:[{name:'Model',label:'Model',value:models.includes(modelConfiguration.Model)?modelConfiguration.Model:models[0],
+    options:models.map(value=>({value,label:value}))}],confirmLabel:'Use model'});
+  if(choice)await chooseDefaultModel(Name,choice.Model);
+ }
+
+ async function removeProvider(){
+  const Name=selectedProvider()?.ID;
+  if(!Name||!await ask({title:'Remove provider?',text:'Forget '+Name+' and its session key for all projects. The startup model will resume if this was the default.',confirmLabel:'Remove provider'}))return;
+  await api('remove-provider',{Name});
+  await readProviders();
+ }
+
+ async function setupAgent(){
+  const agent=await ask({
+   title:'Add ACP agent · 1 of 2',
+   text:'Use a name like Claude or Claude_2. Enter the full path to a trusted ACP adapter on the STAI host. It runs with your account permissions.',
+   inputs:[{name:'Name',label:'Agent name',placeholder:'Claude'},
+    {name:'Command',label:'Absolute executable path',placeholder:'/opt/homebrew/bin/claude-agent-acp'}],
+   confirmLabel:'Next',
+   validate:({Name,Command})=>api('check-agent',{Adapter:{Name:Name.trim(),Command:Command.trim()}})
+  });
+  if(!agent)return;
+  const Adapter={Name:agent.Name.trim(),Command:agent.Command.trim()};
+  const options=await ask({
+   title:'Launch settings · 2 of 2',
+   text:'Trust '+Adapter.Name+' at '+Adapter.Command+' for all projects? Both fields are optional and saved in plain text. Never enter secrets. STAI also passes PATH, HOME, TMPDIR, LANG and SystemRoot when set.',
+   inputs:[{name:'Args',label:'Optional arguments as a JSON list',required:false,placeholder:'["acp"]'},
+    {name:'Env',label:'Optional environment variable names',required:false,placeholder:'ANTHROPIC_API_KEY'}],
+   confirmLabel:settings?'Save agent':'Add agent',
+   validate:({Args,Env})=>{
+    const invalid=Error('Arguments must be a JSON list of strings such as ["--stdio"].');
+    try{Adapter.Args=JSON.parse(Args.trim()||'[]');}catch{throw invalid;}
+    if(!Array.isArray(Adapter.Args)||!Adapter.Args.every(arg=>typeof arg==='string'&&!arg.includes('\0')))throw invalid;
+    Adapter.Env=Env.split(/[\s,]+/).filter(Boolean);
+    const index=Adapter.Env.findIndex(key=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
+    if(index>=0)throw Error('Environment variable name '+(index+1)+' is invalid. Enter names like ANTHROPIC_API_KEY without values, dollar signs or quotes.');
+    return api('add-agent',{Adapter});
+   }
+  });
+  if(!options)return;
+  await readProviders();
+  aiField('agent-list').value=Adapter.Name;
+  renderAgentButtons();
+  report('Agent registered. It starts when a session opens.');
+ }
+
+ async function testAgent(){
+  const Name=aiField('agent-list').value;
+  if(!Name||!await ask({title:'Test agent?',text:'Start '+Name+' with your account permissions to check ACP initialization? No prompt will be sent.',confirmLabel:'Test agent'}))return;
+  report('Checking ACP initialization…');
+  await api('test-agent',{Name});
+  report('ACP initialized. No prompt was sent.');
+ }
+
+ async function changeAgent(remove){
+  const Name=aiField('agent-list').value;
+  if(!Name)return;
+  if(remove&&!await ask({title:'Remove agent?',text:'Remove '+Name+' for future sessions across all projects? Startup agents are disabled locally. The executable stays installed.',confirmLabel:'Remove agent'}))return;
+  await api(remove?'remove-agent':'default-agent',{Name});
+  await readProviders();
+ }
+
+ aiField('model-providers').onchange=renderProviderModels;
+ aiField('agent-list').onchange=renderAgentButtons;
+ on('add-provider',()=>setupProvider());
+ on('provider-key',()=>setupProvider(selectedProvider()));
+ on('remove-provider',removeProvider);
+ on('refresh-models',()=>discoverProvider(aiField('model-providers').value));
+ on('default-model',()=>chooseDefaultModel(aiField('model-providers').value,aiField('provider-models').value));
+ on('add-agent',setupAgent);
+ on('default-agent',()=>changeAgent(false));
+ if(settings)on('test-agent',testAgent);
+ on('remove-agent',()=>changeAgent(true));
+ on('mcp-add',()=>editMCP(false));
+ on('mcp-edit',()=>editMCP(true));
+ if(!settings)on('mcp-remove',removeMCP);
+ on('mcp-test',()=>inspectMCP(false));
+ on('mcp-inspect',()=>inspectMCP(true));
+ mcpField('connections').onchange = ()=>renderMCP();
+ renderModelConfiguration();
+ return {readProviders,loadModelConfiguration,clearMCP,refreshMCP,renderMCP};
 }
 
 const demosMenu = document.querySelector('#demos-menu');
@@ -2436,12 +3219,13 @@ const onDemo = (id, handler) => {
 onDemo('bank',async()=>{
  await api('stage-bank');
  await refresh();
+ await workbenchConnections.refreshMCP('Kiwi');
  selectProjectView('run');
  report('DemoBank staged. Run DemoApplication and choose Fetch. A configured model is required.');
 });
-window.addEventListener('beforeunload',event=>{if(dirty() || workspaceChanged() || state.Dirty){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(!directApplication && (dirty() || workspaceChanged() || state.Dirty)){event.preventDefault();event.returnValue='';}});
 const learningStatusTimer = setInterval(()=>{
- if (projectViewHost==='contexts' && !state.Borrowed && briefDraft?.Identifier) {
+ if (!interactionView && projectViewHost==='contexts' && !state.Borrowed && briefDraft?.Identifier) {
   const projectID = state.ID;
   void api('navigation').then(value=>{
    if (state.ID !== projectID || state.Borrowed || projectViewHost !== 'contexts') return;
@@ -2460,11 +3244,12 @@ const learningStatusTimer = setInterval(()=>{
 subscriptions.push({dispose(){clearInterval(learningStatusTimer);}});
 const source=new EventSource('/events?token='+encodeURIComponent(token));
 source.addEventListener('workspace',event=>{
+ if(directApplication)return;
  const update = JSON.parse(event.data);
  const projectChanged = update.state.ID !== state.ID;
  const stateChanged = JSON.stringify(update.state) !== JSON.stringify(state);
  if (projectChanged) {
-  if (interactionDialog.open) { interactionView = undefined; interactionDialog.close(); }
+  if(interactionDialog.open)disposeInteraction();
   lastInterfaceRun = undefined;
   observedPreview = undefined;
   renderTranscript("");
@@ -2494,6 +3279,7 @@ source.addEventListener('workspace',event=>{
  const diagnosticRun = update.run?.SubmittedAt;
  if (update.run?.Error && diagnosticRun !== selectedDiagnostic) {
   selectedDiagnostic = diagnosticRun;
+  showDiagnosticSource();
   const match = update.run.Error.match(/(?:^|\n)([^\s]+) ([^\s]+@\d+):(\d+):(\d+):/);
   if (match && !dirty() && !(inspectedExecution && dock.getPanel('activity').api.isActive)) {
    const [, documentName, revision, lineNumber, column] = match;
@@ -2512,7 +3298,13 @@ source.addEventListener('workspace',event=>{
      const characters = Array.from(line.text);
      const from = line.from + characters.slice(0, Number(column) - 1).join('').length;
      const width = characters[Number(column) - 1]?.length ?? 0;
-     target.dispatch({selection: {anchor: from, head: from + width}});
+     const selection = {anchor:from,head:from + width};
+     target.dispatch({selection});
+     showDiagnosticSource({
+      title:`${documentName} · ${revision} · line ${lineNumber}, column ${column}`,
+      kind:target === workspaceEditor ? 'workspace' : 'method',
+      text:target.state.doc.toString(), selection
+     });
     }
    }
   }
@@ -2520,8 +3312,23 @@ source.addEventListener('workspace',event=>{
  }
 });
 source.onerror=()=>{if(activityContent)activityContent.querySelector('#connection').textContent='Disconnected; native runs are not cancelled. Reconnecting…';};
-source.addEventListener('stopped',()=>{source.close();report('Server stopped. Browser buffers remain local; staged project changes were not automatically saved.',true);});
+source.addEventListener('stopped',()=>{source.close();if(!directApplication)report('Server stopped. Browser buffers remain local; staged project changes were not automatically saved.',true);});
 window.addEventListener('pagehide',()=>{source.close();for(const subscription of subscriptions)subscription.dispose();dock.dispose();});
-refresh().then(()=>{if(message.dataset.error!=='true')report(state.ID ? 'Project is open. Select a staged class in Project View.' : 'Ready. Create or open a local project.');}).catch(error=>report(error.message,true));
+api('resume-ui',{Owner}).then(async startup=>{
+ if(startup.view.ID){
+  directApplication=startup.direct;
+  batchRetry=startup.batchRetry;
+  const current=await api('state');
+  if(directApplication)state=current;
+  else renderState(current);
+  renderInteraction(startup.view);
+  return;
+ }
+ await refresh();
+ if(message.dataset.error!=='true')report(state.ID ? 'Project is open. Select a staged class in Project View.' : 'Ready. Create or open a local project.');
+}).catch(error=>{
+ if(directApplication&&!directFinished)document.body.replaceChildren(error.message);
+ else report(error.message,true);
+});
 // Expose layout/editor handles for reproducible interaction tests and local diagnostics.
 window.workspaceUI={get dock(){return dock;},get editor(){return editor;},get workspaceEditor(){return workspaceEditor;},get state(){return state;},source,dirty};

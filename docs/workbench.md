@@ -12,7 +12,7 @@ The top bar always shows **Project Manager** and the open project name.
 
 | Mode | Tabs |
 | --- | --- |
-| AI | Models, Briefs, MCP |
+| AI | Models, Agents, Briefs, MCP |
 | Classes (default) | Project, Classes, Details |
 | Run | Run Status |
 
@@ -92,7 +92,11 @@ inspection or as a starting point for a new edit.
 
 Choose **Add provider** to connect, enter a session key and retrieve models.
 **Use model** sets the default for all projects. Choose **Set API key** after
-restarting STAI. Under **ACP agents**, use **Add agent** to register an
+restarting STAI.
+
+### Agents
+
+Use **Add agent** to register an
 installed adapter, **Make default** to select it or **Remove agent** to
 forget it. Both lists are available without opening a project.
 See [models](ai.md#models) and [agent configuration](ai.md#acp-agents).
@@ -122,7 +126,13 @@ project. **Test Connection** initializes the selected connection and
 
 Select a staged class that declares a parameterless `run` and click **Run**.
 Run Status shows progress and the final outcome. You can cancel an active
-run. After a successful run, use **Finish run** to regain project access.
+run. A returned panel opens automatically. A [full-screen application](internal-ui.md#run-a-full-screen-application)
+owns the project until it closes. Use [Settings](applications.md#application-settings)
+beside **×** to configure providers, agents or MCP connections while the
+application is open. Closing a child dialog restores the parent. Closing the application returns you to the Workbench with verified
+changes staged. Use Project Manager to save or discard them.
+
+After a successful batch run, use **Finish run** to regain project access.
 Use **Accept verified result** if you want to stage its result and execution
 record, then save them. Technical tests are launched separately from
 **Technical tests** on the same panel.
@@ -134,7 +144,21 @@ record, then save them. Technical tests are launched separately from
 Edit the selected method or Brief. **Stage class changes** stages the
 class definition, including method edits. **Stage Brief revision** stages
 the text in the Brief editor. Switching to a built-in method displays its
-read-only reference.
+read-only reference. Read the header for argument order, the opening
+comment for behaviour and the **Usage** line for a Smalltalk send. Replace
+`receiver` with an instance. Class messages show the class name directly.
+For a worked example, select **MCP** and **inputSchemaFor:**.
+
+CodeMirror highlights Smalltalk in methods and Workspace. Look for cyan
+selectors, blue class names, green strings and yellow Symbols. Select an
+identifier to see other occurrences. Place the caret next to a bracket
+to find its partner. Enter inside a block to indent the next line.
+
+After a pause, the local Go parser checks the draft. Hover over a red
+wavy underline to read the first syntax error. Fixing it reveals any
+next error. This check neither runs the code nor stages a revision.
+Name resolution, message lookup and execution errors can still surface
+later. Brief text stays plain.
 
 ### Workspace
 
@@ -163,8 +187,10 @@ values, or collections inside it.
 
 ### Debugger
 
-Stepping and breakpoints are not yet implemented. Use diagnostics and
-execution traces in Evaluations to locate errors.
+When a failed run points to a method or Workspace expression in the
+loaded, unchanged revision, the Debugger shows a read-only snapshot with
+the location selected. Use Evaluations for execution details. Stepping
+and breakpoints remain unavailable.
 
 ### Evaluations
 

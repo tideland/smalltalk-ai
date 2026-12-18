@@ -245,7 +245,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-06, J-17@1/AC-07, J-17@4/AC-26.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -261,6 +261,23 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	switch e.kind {
 	case "block":
 		return f.closure(e)
+	case "character":
+		return f.rt.Character([]rune(e.text)[0]), nil
+	case "array":
+		array, err := f.rt.Array(int64(len(e.args)))
+		if err != nil {
+			return nil, err
+		}
+		for i, item := range e.args {
+			v, err := f.eval(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = f.rt.SendContext(f.ctx, array, "at:put:", f.rt.Integer(int64(i+1)), v); err != nil {
+				return nil, err
+			}
+		}
+		return array, nil
 	case "string":
 		return f.rt.String(e.text), nil
 	case "int":
@@ -311,6 +328,29 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		return nil, fmt.Errorf("unknown variable %s", e.text)
 	case "send":
 		if class, ok := f.className(e.args[0]); ok {
+			if class == "Character" {
+				if ch, ok := map[string]rune{"space": ' ', "tab": '\t', "cr": '\r', "lf": '\n'}[e.text]; ok {
+					return f.rt.Character(ch), nil
+				}
+			}
+			if class == "WriteStream" && e.text == "new" {
+				if c, _ := f.rt.Class(class); c.IsService() {
+					return f.writer(), nil
+				}
+			}
+			if class == "String" && e.text == "streamContents:" {
+				block, err := f.eval(e.args[1], depth+1)
+				if err != nil {
+					return nil, err
+				}
+				w := f.writer()
+				defer delete(f.budget.streams, w)
+				_, err = f.rt.SendContext(f.ctx, block, "value:", w)
+				if err != nil {
+					return nil, err
+				}
+				return f.streamMessage(w, f.budget.streams[w], "contents", nil)
+			}
 			if class == "HTTPClient" || class == "HTTPServer" {
 				if c, _ := f.rt.Class(class); c.IsService() {
 					return f.httpMessage(class, e, depth)
@@ -494,6 +534,22 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 				return nil, err
 			}
 		}
+		switch e.text {
+		case "printOn:":
+			return recv, f.printOn(recv, args[0])
+		case "printString", "asString":
+			if !recv.Understands(e.text) {
+				return f.printString(recv, e.text == "asString")
+			}
+		case "format:":
+			if recv.Class().Name() == "String" {
+				return f.interpolate(recv, args[0])
+			}
+		case "printPaddedWith:to:", "printStringBase:", "printShowingDecimalPlaces:":
+			if !recv.Understands(e.text) {
+				return f.rt.PrintNumber(recv, e.text, args...)
+			}
+		}
 		if recv.Class().Name() == "Float" {
 			switch e.text {
 			case "printOn:base:", "absPrintExactlyOn:base:", "absPrintInexactlyOn:base:", "absPrintOn:base:digitCount:":
@@ -537,7 +593,7 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 					return nil, err
 				}
 			}
-			schema, err := call(f.ctx, tool, nil)
+			schema, err := call(f.ctx, "inputSchemaFor:", tool, nil)
 			if err != nil {
 				if recoverable && f.ctx.Err() == nil {
 					return f.rt.SendContext(f.ctx, args[1], "value:", f.rt.String(err.Error()))
@@ -546,8 +602,13 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			}
 			return f.rt.String(string(schema)), nil
 		}
-		if call, ok := f.budget.mcp[recv]; ok && e.text == "callTool:arguments:" {
-			return f.callMCP(call, args)
+		if call, ok := f.budget.mcp[recv]; ok {
+			switch e.text {
+			case "tools", "toolNames", "descriptionFor:":
+				return f.discoverMCP(call, e.text, args)
+			case "callTool:arguments:":
+				return f.callMCP(call, args)
+			}
 		}
 		if path, ok := f.budget.paths[recv]; ok {
 			return f.pathMessage(path, e.text, args)

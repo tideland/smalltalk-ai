@@ -1,10 +1,13 @@
 package smalltalk
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
-// expr represents a literal, variable reference, block, or message send.
+// expr represents a literal, variable reference, dynamic array, block or message send.
 //
-// Implements: J-06@1/AC-01, J-07@1/AC-01.
+// Implements: J-06@1/AC-01, J-07@1/AC-01, J-17@1/AC-03, J-17@1/AC-07.
 type expr struct {
 	kind, text string
 	args       []expr
@@ -63,6 +66,25 @@ type parser struct {
 	src, doc, revision string
 	toks               []token
 	i, nodes           int
+}
+
+// CheckSyntax parses an editor draft without resolving names or executing statements.
+//
+// Implements: J-17@2/AC-24.
+func CheckSyntax(kind, src string) error {
+	switch kind {
+	case "method":
+		_, h, err := parseMethod(src, kind, "")
+		if err == nil && h.selector == "" {
+			return diagnostic(src, kind, "", 0, "missing method header")
+		}
+		return err
+	case "workspace":
+		_, err := parseWorkspace(src, kind, "")
+		return err
+	default:
+		return errors.New("expected method or workspace syntax")
+	}
 }
 
 // parseMethod parses one method header and its body without evaluating source.
@@ -328,7 +350,7 @@ func (p *parser) unaryExpression() (expr, error) {
 
 // primary parses literals, variables, parenthesized expressions, and class receivers.
 //
-// Implements: J-06@1/AC-01, J-07@1/AC-01, J-13@1/AC-05.
+// Implements: J-06@1/AC-01, J-07@1/AC-01, J-13@1/AC-05, J-17@1/AC-03, J-17@1/AC-07.
 func (p *parser) primary() (expr, error) {
 	t := p.next()
 	p.nodes++
@@ -336,7 +358,7 @@ func (p *parser) primary() (expr, error) {
 		return expr{}, diagnostic(p.src, p.doc, p.revision, t.pos, "AST node limit exceeded")
 	}
 	switch t.kind {
-	case "string", "symbol", "int", "literal":
+	case "character", "string", "symbol", "int", "literal":
 		return expr{kind: t.kind, text: t.text, pos: t.pos}, nil
 	case "id":
 		if p.at(":") {
@@ -344,6 +366,25 @@ func (p *parser) primary() (expr, error) {
 		}
 		return expr{kind: "name", text: t.text, pos: t.pos}, nil
 	case "punct":
+		if t.text == "{" {
+			e := expr{kind: "array", pos: t.pos}
+			for !p.at("}") {
+				item, err := p.expression()
+				if err != nil {
+					return expr{}, err
+				}
+				e.args = append(e.args, item)
+				if p.at("}") {
+					break
+				}
+				if !p.at(".") {
+					return expr{}, p.fail("expected period or closing brace")
+				}
+				p.next()
+			}
+			p.next()
+			return e, nil
+		}
 		if t.text == "[" {
 			return p.block(t.pos)
 		}

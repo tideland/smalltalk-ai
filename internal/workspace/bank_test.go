@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tideland/smalltalk-ai/internal/acp"
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/mcpfixture"
 	"github.com/tideland/smalltalk-ai/internal/object"
@@ -18,7 +20,7 @@ import (
 
 // TestBankInteraction drives real MCP requests and both Prompt builders with deterministic model replies.
 //
-// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12.
+// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05.
 func TestBankInteraction(t *testing.T) {
 	t.Run("Model", func(t *testing.T) { checkBank(t, false, false) })
 	t.Run("Agent", func(t *testing.T) { checkBank(t, true, false) })
@@ -36,7 +38,7 @@ func TestBankKiwi(t *testing.T) {
 
 // checkBank exercises the documented choice of analyst after reopening the project.
 //
-// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39.
+// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05.
 func checkBank(t *testing.T, useAgent, live bool) {
 	if useAgent {
 		configureACP(t)
@@ -88,7 +90,10 @@ func checkBank(t *testing.T, useAgent, live bool) {
 		if !strings.Contains(prompt, "DemoBookingSchema@1") {
 			t.Error("missing schema")
 		}
-		if calls == 1 {
+		if strings.HasPrefix(prompt, "Task: Extract every booking") {
+			if calls > 1 {
+				return `{"bookings":[]}`, nil
+			}
 			if !strings.Contains(prompt, mcpfixture.BankStatement()) || !strings.Contains(prompt, "DemoStatementLayout@1") {
 				t.Error("missing statement or layout")
 			}
@@ -113,6 +118,7 @@ func checkBank(t *testing.T, useAgent, live bool) {
 	})
 	defer s.Shutdown()
 	path := filepath.Join(t.TempDir(), "bank.db")
+	check(t, s.ConfigureProviders(filepath.Dir(path), ""))
 	check(t, s.Open(path, true))
 	check(t, s.StageBank(s.Snapshot().ID))
 	if useAgent {
@@ -138,7 +144,7 @@ func checkBank(t *testing.T, useAgent, live bool) {
 	record := waitModelRun(t, s, run, agent.Succeeded)
 	v, err := s.OpenRunUI(record.ID)
 	check(t, err)
-	if !v.Children[3].Hidden || !v.Children[2].Hidden {
+	if !v.Application || len(v.Children) != 7 || !v.Children[4].Children[0].Children[0].Hidden || !v.Children[2].Hidden {
 		t.Fatal("premature controls")
 	}
 	var progress []string
@@ -150,38 +156,93 @@ func checkBank(t *testing.T, useAgent, live bool) {
 		return nil
 	})
 	check(t, err)
-	if len(progress) != 2 || progress[1] != "Bank statement loaded and will be processed" || v.Children[1].Text != "Done, 120 bookings processed" || !v.Children[2].Hidden || v.Children[3].Hidden {
+	if len(progress) != 2 || progress[1] != "Bank statement loaded and will be processed" || v.Children[1].Text != "Done, 120 bookings processed" || !v.Children[2].Hidden || v.Children[4].Children[0].Children[0].Hidden {
 		t.Fatal(progress, v)
 	}
-	if !strings.Contains(v.Children[5].Text, "Savings $1860.00") {
+	table := v.Children[3]
+	if table.Kind != "UITable" || !slices.Equal(table.Items, []string{"Date", "Booking", "USD"}) || len(table.Table) != len(rows) {
+		t.Fatal("missing statement table", table.Items, len(table.Table))
+	}
+	for i, row := range rows {
+		if !slices.Equal(table.Table[i], []string{row["date"], row["text"], row["amount"]}) {
+			t.Fatal(i, table.Table[i], row)
+		}
+	}
+	if v.Children[5].Text != "Savings $1860.00" {
 		t.Fatal(v.Children[5])
 	}
-	v, err = s.DispatchUI(t.Context(), v.ID, v.Children[4].ID, "", map[object.ID]string{v.Children[3].ID: "Sum of the latest five insurance bookings"})
+	tabs := v.Children[4]
+	if tabs.Value != "Questions" || !tabs.Children[1].Hidden {
+		t.Fatal("wrong initial view")
+	}
+	questions, travel := tabs.Children[0].Children, tabs.Children[1].Children
+	question, ask := questions[0].ID, questions[1].ID
+	if travel[0].Text != "Flights via Kiwi.com" || travel[3].Text != "Search with Model" || travel[3].Hidden || len(travel) != 5 || travel[4].Hidden == useAgent {
+		t.Fatal(travel)
+	}
+	itinerary, modelSearch := travel[1].ID, travel[3].ID
+	answerText := func() string { return v.Children[4].Children[0].Children[2].Text }
+	travelText := func() string { return v.Children[4].Children[1].Children[2].Text }
+	selectTravel := func() {
+		t.Helper()
+		v, err = s.DispatchUI(t.Context(), v.ID, tabs.ID, "Travel", nil)
+		check(t, err)
+		if v.Children[4].Value != "Travel" || !v.Children[4].Children[0].Hidden {
+			t.Fatal("tab switch failed")
+		}
+	}
+	v, err = s.DispatchUI(t.Context(), v.ID, ask, "", map[object.ID]string{question: "Sum of the latest five insurance bookings"})
 	check(t, err)
 	wantCalls, wantAnswer := 3, "-$211.30"
 	if useAgent {
 		wantCalls, wantAnswer = 2, "turn 1"
 	}
-	if calls != wantCalls || v.Children[5].Text != wantAnswer || v.Children[5].Column != 2 {
+	if calls != wantCalls || answerText() != wantAnswer {
 		t.Fatal(calls, v)
 	}
 	if !useAgent {
 		for _, test := range []struct{ q, want string }{
 			{"show in GBP", "Insurance in GBP"}, {"Salary in yen", "JPY 537062"}, {"Show in XYZ", "No historical rates available"},
 		} {
-			v, err = s.DispatchUI(t.Context(), v.ID, v.Children[4].ID, "", map[object.ID]string{v.Children[3].ID: test.q})
+			v, err = s.DispatchUI(t.Context(), v.ID, ask, "", map[object.ID]string{question: test.q})
 			check(t, err)
-			if !strings.Contains(v.Children[5].Text, test.want) {
-				t.Fatal(v.Children[5])
+			if !strings.Contains(answerText(), test.want) {
+				t.Fatal(answerText())
 			}
 		}
-		v, err = s.DispatchUI(t.Context(), v.ID, v.Children[7].ID, "", map[object.ID]string{v.Children[6].ID: "Bremen to Rome"})
+		selectTravel()
+		if _, err := s.DispatchUI(t.Context(), v.ID, travel[4].ID, "", nil); err == nil || !strings.Contains(err.Error(), "requires a configured ACP agent") {
+			t.Fatal("unavailable action dispatched", err)
+		}
+		transport := http.DefaultTransport
+		defer func() { http.DefaultTransport = transport }()
+		http.DefaultTransport = fixtureTransport{handler: http.HandlerFunc(serveFlightFixture)}
+		v, err = s.DispatchUI(t.Context(), v.ID, modelSearch, "", map[object.ID]string{itinerary: "Bremen to Rome on 2027-05-04 returning 2027-05-11"})
 		check(t, err)
-		if !strings.Contains(v.Children[5].Text, "Configure an ACP agent") {
-			t.Fatal(v.Children[5])
+		if !strings.Contains(travelText(), "remaining $1736.55") {
+			t.Fatal(travelText())
+		}
+		prior := v.Children[4].Children[1].Children
+		before := calls
+		access := SettingsAccess{ProjectID: s.Snapshot().ID, Owner: "travel", Panel: v.ID, Version: v.Version}
+		reply, err := s.OpenSettings(access)
+		check(t, err)
+		access.Dialog, access.Sequence = reply.Dialog, reply.Sequence
+		exe, err := os.Executable()
+		check(t, err)
+		reply, err = s.Settings(t.Context(), access, SettingsOperation{Operation: "add-agent", Adapter: acp.Adapter{Name: "TravelFixture", Command: exe}})
+		check(t, err)
+		access.Sequence = reply.Sequence
+		v, err = s.CloseSettings(access)
+		check(t, err)
+		current := v.Children[4].Children[1].Children
+		if current[4].Hidden || current[1].Value == "" || current[1].Value != prior[1].Value || current[2].Text != prior[2].Text || v.Children[4].Value != "Travel" || calls != before {
+			t.Fatal("settings lost travel state or repeated an action")
 		}
 	}
 	if useAgent {
+		agentSearch := travel[4].ID
+		selectTravel()
 		transport := http.DefaultTransport
 		defer func() { http.DefaultTransport = transport }()
 		for _, challenge := range []bool{false, true} {
@@ -191,9 +252,9 @@ func checkBank(t *testing.T, useAgent, live bool) {
 				}
 				http.Error(w, "private error body", http.StatusForbidden)
 			})}
-			v, err = s.DispatchUI(t.Context(), v.ID, v.Children[7].ID, "", map[object.ID]string{v.Children[6].ID: "Bremen to Rome"})
+			v, err = s.DispatchUI(t.Context(), v.ID, agentSearch, "", map[object.ID]string{itinerary: "Bremen to Rome"})
 			check(t, err)
-			msg := v.Children[5].Text
+			msg := travelText()
 			if !strings.Contains(msg, "HTTP 403") || strings.Contains(msg, "Cloudflare") != challenge || strings.Contains(msg, "private error body") || v.Children[1].Text != "Done, 120 bookings processed" {
 				t.Fatal(msg)
 			}
@@ -209,21 +270,21 @@ func checkBank(t *testing.T, useAgent, live bool) {
 				serveFlightFixture(w, r)
 			})}
 			before := calls
-			v, err = s.DispatchUI(t.Context(), v.ID, v.Children[7].ID, "", map[object.ID]string{v.Children[6].ID: "Simulate login failure"})
+			v, err = s.DispatchUI(t.Context(), v.ID, agentSearch, "", map[object.ID]string{itinerary: "Simulate login failure"})
 			check(t, err)
-			msg := v.Children[5].Text
+			msg := travelText()
 			if !strings.Contains(msg, "Fixture requires authentication") || !strings.Contains(msg, "-32000") || strings.Contains(msg, "private diagnostic") || strings.Contains(msg, "secret details") || calls != before || searches != 3 {
 				t.Fatal(msg, calls, searches)
 			}
-			v, err = s.DispatchUI(t.Context(), v.ID, v.Children[9].ID, "", map[object.ID]string{v.Children[6].ID: "Bremen to Rome on 2027-05-04 returning 2027-05-11"})
+			v, err = s.DispatchUI(t.Context(), v.ID, modelSearch, "", map[object.ID]string{itinerary: "Bremen to Rome on 2027-05-04 returning 2027-05-11"})
 			check(t, err)
-			if calls != before+1 || !strings.Contains(v.Children[5].Text, "remaining $1736.55") {
-				t.Fatal(v.Children[5])
+			if calls != before+1 || !strings.Contains(travelText(), "remaining $1736.55") {
+				t.Fatal(travelText())
 			}
 		}
-		v, err = s.DispatchUI(t.Context(), v.ID, v.Children[7].ID, "", map[object.ID]string{v.Children[6].ID: "Bremen to Rome on 2027-05-04 returning 2027-05-11"})
+		v, err = s.DispatchUI(t.Context(), v.ID, agentSearch, "", map[object.ID]string{itinerary: "Bremen to Rome on 2027-05-04 returning 2027-05-11"})
 		check(t, err)
-		answer := v.Children[5].Text
+		answer := travelText()
 		if live {
 			if !strings.Contains(answer, "remaining $") || !strings.Contains(answer, "https://kiwi.com/") {
 				t.Fatal("no affordable Kiwi itinerary with a booking link", strings.SplitN(answer, "\n", 2)[0])
@@ -234,6 +295,50 @@ func checkBank(t *testing.T, useAgent, live bool) {
 			t.Fatal(answer)
 		}
 	}
+
+	questionBefore := answerText()
+	v, err = s.DispatchUI(t.Context(), v.ID, tabs.ID, "Questions", nil)
+	check(t, err)
+	if answerText() != questionBefore || v.Children[4].Children[0].Children[0].Value == "" {
+		t.Fatal("question lost on tab switch")
+	}
+	if _, err = s.DispatchUI(t.Context(), v.ID, v.Children[0].ID, "", nil); err == nil || !strings.Contains(err.Error(), "Expected 120 bookings") {
+		t.Fatal("failed refresh not reported", err)
+	}
+	v = s.CurrentUI()
+	if v.ID == 0 || len(v.Children[3].Table) != 120 || answerText() != questionBefore {
+		t.Fatal("failed refresh lost completed work")
+	}
+	v, err = s.DispatchUI(t.Context(), v.ID, v.Children[6].ID, "", nil)
+	check(t, err)
+	if v.ID != 0 || !s.Snapshot().Dirty {
+		t.Fatal("Done did not return to the Workbench with staged changes")
+	}
+	check(t, s.Save())
+	check(t, s.Close(false))
+	check(t, s.Open(path, false))
+	check(t, s.ConfigureProviders(filepath.Dir(path), ""))
+	s.SetDirect()
+	priorCalls := calls
+	v, err = s.LaunchUI(t.Context(), "DemoApplication new run", agent.Reference{Identifier: "DemoApplication", Version: 1})
+	check(t, err)
+	if calls != priorCalls || len(v.Children[3].Table) != 120 || v.Children[5].Text != "Savings $1860.00" || !slices.Equal(v.Children[3].Table[2], table.Table[2]) || v.Children[4].Children[0].Children[0].Value != "" {
+		t.Fatal("reopen did not restore just the statement and savings")
+	}
+	if v.Children[4].Children[1].Children[4].Hidden {
+		t.Fatal("missing agent after reopen")
+	}
+	if len(v.Children) != 8 || v.Children[7].Text != "Save" {
+		t.Fatal("missing direct Save")
+	}
+	v, err = s.DispatchUI(t.Context(), v.ID, v.Children[7].ID, "", nil)
+	check(t, err)
+	if v.ID == 0 || s.Snapshot().Dirty {
+		t.Fatal("Save must commit in place")
+	}
+	_, err = s.CloseUI(v.ID)
+	check(t, err)
+	check(t, s.Close(false))
 }
 
 // serveFlightFixture advertises a test schema and rejects unrelated travel arguments.

@@ -73,7 +73,7 @@ func (f *frame) chooseAgent(arg expr, depth int) (*object.Object, error) {
 
 // agentMessage handles selection, multi-turn calls and idempotent close.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-20.
 func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, depth int) (*object.Object, error) {
 	var handler *object.Object
 	if e.text == "complete:ifUnavailable:" && !h.Session {
@@ -158,6 +158,9 @@ func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, 
 	}
 	reply, err := session.Complete(f.ctx, prompt, MaxModelTextBytes, scope.Output)
 	if err != nil {
+		if h.Session {
+			delete(scope.sessions, recv)
+		}
 		return unavailable(err)
 	}
 	if strings.TrimSpace(reply) == "" {

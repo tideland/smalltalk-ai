@@ -44,18 +44,21 @@ var assets embed.FS
 // The directory must be controlled by the local user, without concurrent hostile
 // filesystem modifications. All browser requests share one workspace.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07, J-14@1/AC-02.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07, J-14@1/AC-02, J-17@1/AC-11, J-17@1/AC-19, INC-0002/AC-01.
 type Server struct {
-	Service  *workspace.Service
-	root     string
-	briefs   string
-	host     string
-	token    string
-	done     chan struct{}
-	once     sync.Once
-	commands sync.Mutex
-	runLogs  sync.WaitGroup
-	logger   *log.Logger
+	Service    *workspace.Service
+	direct     bool
+	batchRetry bool
+	root       string
+	briefs     string
+	host       string
+	token      string
+	done       chan struct{}
+	once       sync.Once
+	forms      sync.Map
+	commands   sync.Mutex
+	runLogs    sync.WaitGroup
+	logger     *log.Logger
 }
 
 // New validates a local directory and exact loopback authority and creates a capability.
@@ -121,7 +124,7 @@ func (s *Server) logAction(action, label string) {
 
 // ServeHTTP enforces authority, origin, capability, and bounded JSON commands.
 //
-// Implements: J-05@1/AC-03, J-05@1/AC-07.
+// Implements: J-05@1/AC-03, J-05@1/AC-07, J-17@1/AC-09, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-17, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-01, J-17@2/AC-24.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -144,10 +147,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.Execute(w, nil)
+		_ = page.Execute(w, struct{ Direct bool }{s.direct})
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/assets/") && r.Method == http.MethodGet {
+		if r.URL.Path == "/assets/diagram.html" {
+			serveDiagram(w)
+			return
+		}
 		files, _ := fs.Sub(assets, "assets")
 		http.StripPrefix("/assets/", http.FileServer(http.FS(files))).ServeHTTP(w, r)
 		return
@@ -193,9 +200,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "one command required", 400)
 		return
 	}
-	if command.Action != "refresh-models" {
+	if command.Action == "answer-form" {
+		s.answerForm(w, command)
+		return
+	}
+	if command.Action == "open-settings" {
+		if !s.commands.TryLock() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "Wait for the current operation to finish before opening Settings."})
+			return
+		}
+		defer s.commands.Unlock()
+	} else if command.Action != "check-syntax" && command.Action != "refresh-models" && command.Action != "settings" {
 		s.commands.Lock()
 		defer s.commands.Unlock()
+	}
+	if (command.Action == "ui-event" || command.Action == "close-ui") && s.Service.Snapshot().Application && command.Version != s.Service.CurrentUI().Version {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Stale application event. Reload the current view."})
+		return
 	}
 	if command.Action == "ui-event" && r.Header.Get("Accept") == "application/x-ndjson" {
 		if command.ProjectID == "" || s.Service.Snapshot().ID != command.ProjectID {
@@ -210,12 +235,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return http.NewResponseController(w).Flush()
 		}
-		view, err := s.Service.DispatchUIProgress(r.Context(), command.Panel, command.Control, command.Name, command.Values, publish)
+		view, err := s.Service.DispatchUIProgress(s.interactive(r.Context(), w, command.ProjectID), command.Panel, command.Control, command.Name, command.Values, publish)
 		if err != nil {
-			_ = encoder.Encode(map[string]string{"error": err.Error()})
+			_ = encoder.Encode(map[string]any{"error": err.Error(), "view": s.Service.CurrentUI()})
 			return
 		}
 		_ = encoder.Encode(map[string]any{"result": view})
+		s.finishDirect(view)
 		return
 	}
 	result, err := s.execute(r.Context(), command)
@@ -231,38 +257,45 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
+	if v, ok := result.(object.UIView); ok {
+		s.finishDirect(v)
+	}
 }
 
 // command carries one explicit lifecycle or definition operation.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-19, INC-0002/AC-01, J-17@2/AC-24.
 type command struct {
-	Base       string
-	Adapter    acp.Adapter
-	MCP        *mcp.Definition
-	Panel      object.ID
-	Control    object.ID
-	Values     map[object.ID]string
-	Action     string
-	ProjectID  string
-	Name       string
-	Source     string
-	Expected   string
-	File       string
-	Digest     string
-	Connection string
-	Model      string
-	Credential string
-	Discard    bool
-	Enabled    bool
-	Revision   project.Revision
-	Agent      agent.Reference
-	Query      agent.Reference
-	Brief      agent.Reference
-	Briefs     []agent.Reference
-	InputRoot  string
-	RunID      uint64
-	Replace    bool
+	Owner, Dialog, Operation string
+	Sequence                 uint64
+	Version                  uint64
+	Answer                   acp.Answer
+	Base                     string
+	Adapter                  acp.Adapter
+	MCP                      *mcp.Definition
+	Panel                    object.ID
+	Control                  object.ID
+	Values                   map[object.ID]string
+	Action                   string
+	ProjectID                string
+	Name                     string
+	Source                   string
+	Expected                 string
+	File                     string
+	Digest                   string
+	Connection               string
+	Model                    string
+	Credential               string
+	Discard                  bool
+	Enabled                  bool
+	Revision                 project.Revision
+	Agent                    agent.Reference
+	Query                    agent.Reference
+	Brief                    agent.Reference
+	Briefs                   []agent.Reference
+	InputRoot                string
+	RunID                    uint64
+	Replace                  bool
 }
 
 // path accepts only regular project files directly inside the configured directory.
@@ -284,17 +317,42 @@ func (s *Server) path(name string) (string, error) {
 	return path, nil
 }
 
-// execute routes commands exclusively through the workspace service.
+// execute handles parser-only checks independently and routes project commands through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
+	case "check-syntax":
+		return checkSyntax(c.Name, c.Source)
 	case "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
 	}
+	if s.direct || s.Service.Snapshot().Application {
+		switch c.Action {
+		case "state", "resume-ui", "ui-event", "close-ui", "open-settings", "settings", "close-settings":
+		default:
+			return nil, workspace.ErrBusy
+		}
+	}
 	switch c.Action {
+	case "resume-ui":
+		return map[string]any{"view": s.Service.ResumeUI(c.Owner), "direct": s.direct, "batchRetry": s.batchRetry}, nil
+	case "open-settings", "settings", "close-settings":
+		if s.batchRetry {
+			return nil, workspace.ErrBusy
+		}
+		access := workspace.SettingsAccess{ProjectID: c.ProjectID, Owner: c.Owner, Dialog: c.Dialog, Panel: c.Panel, Version: c.Version, Sequence: c.Sequence}
+		if c.Action == "open-settings" {
+			return s.Service.OpenSettings(access)
+		}
+		if c.Action == "close-settings" {
+			return s.Service.CloseSettings(access)
+		}
+		return s.Service.Settings(ctx, access, workspace.SettingsOperation{
+			Operation: c.Operation, Name: c.Name, Model: c.Model, Base: c.Base, Credential: c.Credential, Adapter: c.Adapter, MCP: c.MCP,
+		})
 	case "navigation":
 		return s.Service.Navigation()
 	case "saved-execution":
@@ -314,8 +372,7 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "ui-event":
 		return s.Service.DispatchUI(ctx, c.Panel, c.Control, c.Name, c.Values)
 	case "close-ui":
-		s.Service.CloseUI(c.Panel)
-		return nil, nil
+		return s.Service.CloseUI(c.Panel)
 	case "brief-files":
 		entries, err := os.ReadDir(s.briefs)
 		if err != nil {
@@ -627,19 +684,25 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // It prints the capability URL to output and writes lifecycle and HTTP server logs to logOutput.
 // On cancellation it stops streams, joins native work, and closes storage.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05, J-10@9/AC-26, J-14@1/AC-01.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-09@1/AC-05, J-10@9/AC-26, J-14@1/AC-01, J-17@1/AC-11.
 func Run(ctx context.Context, directory string, port int, output, logOutput io.Writer) error {
+	return RunStartup(ctx, directory, port, output, logOutput, Startup{})
+}
+
+// RunStartup serves the existing workspace with an optional startup project.
+//
+// Implements: J-17@1/AC-11, J-17@1/AC-13.
+func RunStartup(ctx context.Context, directory string, port int, output, logOutput io.Writer, start Startup) error {
 	projects := filepath.Join(directory, "projects")
 	for _, path := range []string{projects, filepath.Join(directory, "briefs")} {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
 		}
 	}
-	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return err
+	if port < 0 || port > 65535 {
+		return errors.New("invalid loopback port")
 	}
-	defer listener.Close()
+	address := fmt.Sprintf("127.0.0.1:%d", port)
 	service := workspace.NewWithSourceExecution(nil)
 	key := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
 	model := strings.TrimSpace(os.Getenv("OPENAI_MODEL"))
@@ -647,7 +710,7 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 		service = workspace.NewWithStreamingModelExecution(nil, model, openai.NewStreamingCompletion(key, model))
 	}
 	service.UseProjectFileDirectories()
-	app, err := New(projects, listener.Addr().String(), service)
+	app, err := New(projects, address, service)
 	if err != nil {
 		return err
 	}
@@ -657,6 +720,21 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 		return err
 	}
 	app.logger.SetOutput(logOutput)
+	if err := app.startup(ctx, start); err != nil {
+		return err
+	}
+	select {
+	case <-app.done:
+		return nil
+	default:
+	}
+	// A successful direct batch has no browser surface and needs no listening socket.
+	listener, err := net.Listen("tcp4", address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	app.host = listener.Addr().String()
 	var missing []string
 	if key == "" {
 		missing = append(missing, "OPENAI_API_KEY")
@@ -665,7 +743,7 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 		missing = append(missing, "OPENAI_MODEL")
 	}
 	if len(missing) > 0 {
-		app.logAction("No startup model configured, missing or blank in IDE process", strings.Join(missing, ", "))
+		app.logAction("No startup model configured, missing or blank in STAI process", strings.Join(missing, ", "))
 	}
 	server := &http.Server{Handler: app, ErrorLog: app.logger, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	finished := make(chan error, 1)
@@ -678,14 +756,15 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 			return nil
 		}
 		return err
+	case <-app.done:
 	case <-ctx.Done():
-		app.once.Do(func() { close(app.done) })
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		err := server.Shutdown(shutdown)
-		if err != nil {
-			_ = server.Close()
-		}
-		return errors.Join(err, app.Stop())
 	}
+	app.once.Do(func() { close(app.done) })
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = server.Shutdown(shutdown)
+	if err != nil {
+		_ = server.Close()
+	}
+	return errors.Join(err, app.Stop())
 }

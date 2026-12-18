@@ -5,15 +5,16 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
 const maxFileText = 256 << 10
 
-// fileStream holds a run-local UTF-8 buffer and a code-point cursor.
+// fileStream holds a run-local UTF-8 buffer and code-point cursor for memory or file I/O.
 //
-// Implements: J-13@1/AC-09.
+// Implements: J-13@1/AC-09, J-17@1/AC-01.
 type fileStream struct {
 	path          string
 	text          []rune
@@ -112,10 +113,10 @@ func (f *frame) pathMessage(name, selector string, args []*object.Object) (*obje
 
 // streamMessage dispatches bounded text I/O and stages completed writes.
 //
-// Implements: J-13@1/AC-09, J-16@14/AC-50.
+// Implements: J-13@1/AC-09, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03.
 func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector string, args []*object.Object) (*object.Object, error) {
 	if selector == "close" {
-		if !stream.closed && stream.write {
+		if !stream.closed && stream.write && stream.path != "" {
 			if err := f.budget.files.StageWrite(f.ctx, stream.path, string(stream.text)); err != nil {
 				return nil, err
 			}
@@ -128,6 +129,10 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		return nil, errors.New(value.Class().Name() + " is closed")
 	}
 	switch selector {
+	case "print:":
+		return value, f.printOn(args[0], value)
+	case "cr", "lf", "tab", "space", "crlf":
+		return f.streamMessage(value, stream, "nextPutAll:", []*object.Object{f.rt.String(map[string]string{"cr": "\r", "lf": "\n", "tab": "\t", "space": " ", "crlf": "\r\n"}[selector])})
 	case "position":
 		return f.rt.Integer(int64(stream.pos)), nil
 	case "position:", "reset":
@@ -136,7 +141,7 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 			var ok bool
 			position, ok = args[0].Integer()
 			if !ok || position < 0 || position > int64(len(stream.text)) {
-				return nil, errors.New("FileStream position is out of range")
+				return nil, errors.New(value.Class().Name() + " position is out of range")
 			}
 		}
 		stream.pos = int(position)
@@ -148,10 +153,11 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		return f.rt.String(string(stream.text[stream.pos])), nil
 	case "upTo:":
 		delimiter, ok := args[0].Text()
-		if !ok || args[0].Class().Name() != "String" || len([]rune(delimiter)) != 1 {
+		kind := args[0].Class().Name()
+		if !ok || (kind != "String" && kind != "Character") || utf8.RuneCountInString(delimiter) != 1 {
 			return nil, errors.New("upTo: requires one character")
 		}
-		ch := []rune(delimiter)[0]
+		ch, _ := utf8.DecodeRuneInString(delimiter)
 		start := stream.pos
 		for stream.pos < len(stream.text) && stream.text[stream.pos] != ch {
 			stream.pos++
@@ -191,18 +197,22 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 			return nil, errors.New(value.Class().Name() + " is read-only")
 		}
 		text, ok := args[0].Text()
-		if !ok || args[0].Class().Name() != "String" || len(text) > maxFileText {
-			return nil, errors.New("FileStream requires bounded UTF-8 text")
+		expected := "String"
+		if selector == "nextPut:" {
+			expected = "Character"
+		}
+		if !ok || args[0].Class().Name() != expected {
+			return nil, errors.New(selector + " requires a " + expected)
+		}
+		if len(text) > maxFileText || !utf8.ValidString(text) {
+			return nil, errors.New("stream requires bounded UTF-8 text")
 		}
 		runes := []rune(text)
-		if selector == "nextPut:" && len(runes) != 1 {
-			return nil, errors.New("nextPut: requires a single code point")
-		}
 		end := stream.pos + len(runes)
 		replaced := len(string(stream.text[stream.pos:min(end, len(stream.text))]))
 		size := stream.bytes + len(text) - replaced
 		if size > maxFileText {
-			return nil, errors.New("FileStream exceeds 256 KiB")
+			return nil, errors.New(value.Class().Name() + " exceeds 256 KiB")
 		}
 		if grow := end - len(stream.text); grow > 0 {
 			stream.text = append(stream.text, make([]rune, grow)...)
@@ -211,5 +221,5 @@ func (f *frame) streamMessage(value *object.Object, stream *fileStream, selector
 		stream.pos, stream.bytes = end, size
 		return args[0], nil
 	}
-	return nil, errors.New("message not understood by FileStream: " + selector)
+	return nil, errors.New("message not understood by " + value.Class().Name() + ": " + selector)
 }

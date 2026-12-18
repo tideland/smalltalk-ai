@@ -1,6 +1,7 @@
 package object
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
@@ -8,9 +9,14 @@ import (
 
 var uiColor = regexp.MustCompile(`^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{1,24})$`)
 
+// DirectUIKey lets the host identify direct execution without a durable flag.
+//
+// Implements: J-17@1/AC-11.
+type DirectUIKey struct{}
+
 // UIPlacement identifies one control and its occupied grid cells.
 //
-// Implements: J-14@1/AC-06.
+// Implements: J-14@1/AC-06, J-17@1/AC-14, J-17@1/AC-15.
 type UIPlacement struct {
 	Column, Row, Width, Height int
 	control                    *Object
@@ -18,41 +24,49 @@ type UIPlacement struct {
 
 // UIView describes one transient panel or control for the Workbench.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05.
 type UIView struct {
-	ID                         ID
-	Kind, Text, Value          string
-	Hidden                     bool
-	Foreground, Background     string
-	Horizontal, Vertical       int
-	Columns, Rows              int
-	Column, Row, Width, Height int
-	Progress, Maximum          int
-	Items                      []string
-	Children                   []UIView
+	ID                            ID
+	Version                       uint64
+	Application, Nested, Editable bool
+	Table                         [][]string
+	Kind, Text, Value             string
+	Hidden                        bool
+	RequiresAgent                 bool `json:"-"`
+	Foreground, Background        string
+	Horizontal, Vertical          int
+	Columns, Rows                 int
+	Column, Row, Width, Height    int
+	Progress, Maximum             int
+	Items                         []string
+	Children                      []UIView
 }
 
 // uiControl stores presentation values and the optional Smalltalk callback.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15.
 type uiControl struct {
 	UIView
-	placements []UIPlacement
-	callback   *Object
+	placements  []UIPlacement
+	callback    *Object
+	parent      *uiControl
+	close, save bool
 }
 
 // installUI registers transient presentation classes and their native messages.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-05.
 func (r *Runtime) installUI(root *Class) {
 	r.uiClasses = make(map[string]*Class)
 	ui := &Class{runtime: r, name: "UI", superclass: root, methods: make(map[string]nativeMethod), builtin: true, sealed: true, abstract: true}
 	r.uiClasses[ui.name] = ui
-	for _, name := range []string{"UIPanel", "UITextInput", "UIButton", "UIList", "UITextOutput", "UIIndicator", "UIProgressBar"} {
+	for _, name := range []string{"UIPanel", "UITextInput", "UIButton", "UIList", "UITextOutput", "UIIndicator", "UIProgressBar", "UITabs", "UIDropdown", "UIMenu", "UITree", "UIRadio", "UICheckbox", "UITextArea", "UILabel", "UIStatus", "UITable", "UIMarkdown", "UISource", "UIMermaid"} {
 		r.uiClasses[name] = &Class{runtime: r, name: name, superclass: ui, builtin: true, sealed: true}
 	}
 	for selector, arity := range map[string]int{
-		"show": 0, "hide": 0, "text:": 1, "value": 0, "value:": 1, "foreground:": 1, "background:": 1,
+		"application": 0, "close": 0, "save": 0, "direct": 0, "addPage:": 1,
+		"headers:": 1, "addRow:": 1, "onChange:": 1,
+		"requires:": 1, "show": 0, "hide": 0, "text:": 1, "value": 0, "value:": 1, "foreground:": 1, "background:": 1,
 		"paddingX:y:": 2, "columns:rows:": 2, "add:column:row:width:height:": 5,
 		"onAction:": 1, "onSelect:": 1, "addItem:": 1, "progress:": 1, "maximum:": 1,
 	} {
@@ -64,9 +78,12 @@ func (r *Runtime) installUI(root *Class) {
 
 // newUI creates a control with bounded default layout and display values.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15.
 func (r *Runtime) newUI(class *Class) *Object {
 	control := &uiControl{UIView: UIView{Kind: class.name, Columns: 12, Rows: 6, Horizontal: 5, Vertical: 10, Maximum: 100}}
+	if class.name == "UICheckbox" {
+		control.Value = "false"
+	}
 	value := r.newObject(class, control)
 	control.ID = value.id
 	return value
@@ -74,13 +91,68 @@ func (r *Runtime) newUI(class *Class) *Object {
 
 // uiMessage validates and applies a presentation message.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, INC-0002/AC-05.
 func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 	control := a.receiver.payload.(*uiControl)
 	fail := func() (*Object, error) {
 		return nil, fmt.Errorf("%s received an invalid %s message", control.Kind, selector)
 	}
 	switch selector {
+	case "addPage:":
+		page, ok := a.args[0].payload.(*uiControl)
+		if control.Kind != "UITabs" || !ok || page.Kind != "UIPanel" || page.Text == "" || len(page.Text) > 256 || slices.Contains(control.Items, page.Text) || len(control.Items) != len(control.placements) {
+			return fail()
+		}
+		if err := control.attach(page, UIPlacement{control: a.args[0]}); err != nil {
+			return nil, err
+		}
+		control.Items = append(control.Items, page.Text)
+		if len(control.Items) == 1 {
+			control.Value = page.Text
+		}
+	case "application", "close", "save", "direct":
+		if control.Kind != "UIPanel" || control.parent != nil {
+			return fail()
+		}
+		switch selector {
+		case "direct":
+			return r.Boolean(a.context.Value(DirectUIKey{}) == true), nil
+		case "application":
+			control.Application = true
+			control.Horizontal = 0
+			control.Vertical = 0
+		case "close":
+			control.close = true
+		case "save":
+			control.save = true
+		}
+	case "headers:", "addRow:":
+		row, ok := a.args[0].payload.(*orderedCollection)
+		if !ok || control.Kind != "UITable" || len(row.elements) == 0 || len(row.elements) > 32 {
+			return fail()
+		}
+		cells := make([]string, len(row.elements))
+		for i, v := range row.elements {
+			t, ok := v.Text()
+			if !ok || len(t) > 512 {
+				return fail()
+			}
+			cells[i] = t
+		}
+		if selector == "headers:" {
+			control.Items = cells
+			control.Table = nil
+		} else {
+			if len(cells) != len(control.Items) || len(control.Table) >= 1024 {
+				return fail()
+			}
+			control.Table = append(control.Table, cells)
+		}
+	case "requires:":
+		if control.Kind != "UIButton" || a.args[0].class != r.classes["Symbol"] || a.args[0].payload != "Agent" {
+			return fail()
+		}
+		control.RequiresAgent = true
 	case "show", "hide":
 		control.Hidden = selector == "hide"
 	case "text:", "value:", "foreground:", "background:", "addItem:":
@@ -90,9 +162,12 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 		}
 		switch selector {
 		case "text:":
+			if control.parent != nil && control.parent.Kind == "UITabs" {
+				return fail()
+			}
 			control.Text = value
 		case "value:":
-			if control.Kind != "UITextInput" {
+			if !control.validInput(value) && !(control.choice() && slices.Contains(control.Items, value)) {
 				return fail()
 			}
 			control.Value = value
@@ -106,19 +181,19 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 				control.Background = value
 			}
 		case "addItem:":
-			if control.Kind != "UIList" || len(control.Items) >= 128 || len(value) > 256 {
+			if !control.choice() || len(control.placements) != 0 || len(control.Items) >= 128 || len(value) > 256 || len(value) == 0 || slices.Contains(control.Items, value) {
 				return fail()
 			}
 			control.Items = append(control.Items, value)
 		}
 	case "value":
 		return r.String(control.Value), nil
-	case "onAction:", "onSelect:":
+	case "onAction:", "onSelect:", "onChange:":
 		if selector == "onAction:" && control.Kind == "UIButton" {
 			if err := r.ValidateBlock(a.args[0], 0); err != nil {
 				return nil, err
 			}
-		} else if selector == "onSelect:" && control.Kind == "UIList" {
+		} else if selector == "onSelect:" && control.choice() || selector == "onChange:" && control.input() {
 			if err := r.ValidateBlock(a.args[0], 1); err != nil {
 				return nil, err
 			}
@@ -126,13 +201,14 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 			return fail()
 		}
 		control.callback = a.args[0]
+		control.Editable = true
 	case "paddingX:y:", "columns:rows:":
 		x, xOK := a.args[0].Integer()
 		y, yOK := a.args[1].Integer()
 		if control.Kind != "UIPanel" || !xOK || !yOK {
 			return fail()
 		}
-		if selector == "paddingX:y:" && x >= 0 && x <= 45 && y >= 0 && y <= 45 {
+		if selector == "paddingX:y:" && !control.Application && x >= 0 && x <= 45 && y >= 0 && y <= 45 {
 			control.Horizontal, control.Vertical = int(x), int(y)
 		} else if selector == "columns:rows:" && x >= 1 && x <= 48 && y >= 1 && y <= 48 && len(control.placements) == 0 {
 			control.Columns, control.Rows = int(x), int(y)
@@ -159,13 +235,13 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 	return a.receiver, nil
 }
 
-// place adds one leaf control after checking bounds, identity, and overlap.
+// place adds one grid control after checking bounds, identity, and overlap.
 //
-// Implements: J-14@1/AC-06.
+// Implements: J-14@1/AC-06, J-17@1/AC-14, J-17@1/AC-15.
 func (panel *uiControl) place(args []*Object) error {
 	control, ok := args[0].payload.(*uiControl)
-	if panel.Kind != "UIPanel" || !ok || control.Kind == "UIPanel" || len(panel.placements) >= 64 {
-		return fmt.Errorf("a panel can contain up to 64 leaf controls")
+	if panel.Kind != "UIPanel" || !ok {
+		return fmt.Errorf("a panel can only contain UI controls")
 	}
 	cells := [4]int{}
 	for i, arg := range args[1:] {
@@ -185,66 +261,200 @@ func (panel *uiControl) place(args []*Object) error {
 			return fmt.Errorf("controls must be unique and occupy separate grid cells")
 		}
 	}
-	panel.placements = append(panel.placements, p)
+	return panel.attach(control, p)
+}
+
+// attach keeps grids and tab pages in a bounded tree with a unique event path.
+//
+// Implements: J-17@1/AC-14, J-17@1/AC-15.
+func (panel *uiControl) attach(child *uiControl, placement UIPlacement) error {
+	if child.Application || child.parent != nil || len(panel.placements) >= 64 {
+		return fmt.Errorf("a container accepts up to 64 independent controls")
+	}
+	depth := 1
+	root := panel
+	for root.parent != nil {
+		root = root.parent
+		depth++
+	}
+	if root == child {
+		return fmt.Errorf("cyclic UI placement")
+	}
+	count := 0
+	root.walk(func(*uiControl) { count++ })
+	child.walk(func(*uiControl) { count++ })
+	if count > 256 || depth+child.height() > 12 {
+		return fmt.Errorf("a UI tree supports up to 256 controls and 12 levels")
+	}
+	child.parent = panel
+	panel.placements = append(panel.placements, placement)
 	return nil
 }
 
-// PanelView returns a detached description when the value is a UIPanel.
+// height returns the number of control levels including the receiver.
 //
-// Implements: J-14@1/AC-06.
+// Implements: J-17@1/AC-14.
+func (c *uiControl) height() int {
+	height := 1
+	for _, p := range c.placements {
+		height = max(height, 1+p.control.payload.(*uiControl).height())
+	}
+	return height
+}
+
+// walk visits all descendants, including inactive pages, in layout order.
+//
+// Implements: J-17@1/AC-14, J-17@1/AC-15.
+func (c *uiControl) walk(visit func(*uiControl)) {
+	visit(c)
+	for _, p := range c.placements {
+		p.control.payload.(*uiControl).walk(visit)
+	}
+}
+
+// UIRollback captures presentation values before a callback changes the tree.
+// Table rows are immutable after insertion.
+//
+// Implements: J-17@1/AC-12, J-17@1/AC-15.
+func UIRollback(panel *Object) func() {
+	states := make(map[*uiControl]uiControl)
+	panel.payload.(*uiControl).walk(func(c *uiControl) { states[c] = *c })
+	return func() {
+		for c, state := range states {
+			for _, p := range c.placements[len(state.placements):] {
+				p.control.payload.(*uiControl).parent = nil
+			}
+			*c = state
+		}
+	}
+}
+
+// PanelView returns a detached description of a top-level panel.
+//
+// Implements: J-14@1/AC-06, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16.
 func PanelView(value *Object) (UIView, bool) {
 	if value == nil {
 		return UIView{}, false
 	}
 	panel, ok := value.payload.(*uiControl)
-	if !ok || panel.Kind != "UIPanel" {
+	if !ok || panel.Kind != "UIPanel" || panel.parent != nil {
 		return UIView{}, false
 	}
-	view := panel.UIView
-	for _, placement := range panel.placements {
-		child := placement.control.payload.(*uiControl).UIView
-		child.Column, child.Row, child.Width, child.Height = placement.Column, placement.Row, placement.Width, placement.Height
-		child.Items = slices.Clone(child.Items)
-		view.Children = append(view.Children, child)
-	}
-	return view, true
+	return panel.view(), true
 }
 
-// UIAction validates client inputs and returns the event block and its arguments.
+// view snapshots nested controls and marks inactive pages as hidden.
 //
-// Implements: J-14@1/AC-07.
+// Implements: J-17@1/AC-14, J-17@1/AC-16.
+func (c *uiControl) view() UIView {
+	v := c.UIView
+	v.Items = slices.Clone(c.Items)
+	v.Table = slices.Clone(c.Table)
+	for i, row := range v.Table {
+		v.Table[i] = slices.Clone(row)
+	}
+	for _, p := range c.placements {
+		child := p.control.payload.(*uiControl).view()
+		child.Column, child.Row, child.Width, child.Height = p.Column, p.Row, p.Width, p.Height
+		if c.Kind == "UITabs" && child.Text != c.Value {
+			child.Hidden = true
+		}
+		v.Children = append(v.Children, child)
+	}
+	return v
+}
+
+// visible collects only active descendants that can receive an event.
+//
+// Implements: J-17@1/AC-09, J-17@1/AC-15.
+func (c *uiControl) visible(controls map[ID]*uiControl) {
+	if c.Hidden {
+		return
+	}
+	controls[c.ID] = c
+	for _, p := range c.placements {
+		child := p.control.payload.(*uiControl)
+		if c.Kind != "UITabs" || c.Value == child.Text {
+			child.visible(controls)
+		}
+	}
+}
+
+// UIAction validates every input before changing values or selecting a tab.
+//
+// Implements: J-14@1/AC-07, J-17@1/AC-09, J-17@1/AC-15, J-17@1/AC-17.
 func (r *Runtime) UIAction(panel *Object, id ID, selection string, values map[ID]string) (*Object, []*Object, error) {
-	if _, ok := PanelView(panel); !ok {
+	if !r.Owns(panel) {
 		return nil, nil, fmt.Errorf("there is no open UI panel")
 	}
-	var target *uiControl
-	for _, placement := range panel.payload.(*uiControl).placements {
-		control := placement.control.payload.(*uiControl)
-		if control.ID == id && !control.Hidden {
-			target = control
-		}
-		if value, ok := values[control.ID]; ok && control.Kind == "UITextInput" {
-			if len(value) > 16384 {
-				return nil, nil, fmt.Errorf("UI input exceeds the text limit")
-			}
+	root, ok := panel.payload.(*uiControl)
+	if !ok || root.Kind != "UIPanel" || root.parent != nil {
+		return nil, nil, fmt.Errorf("there is no open UI panel")
+	}
+	visible := make(map[ID]*uiControl)
+	root.visible(visible)
+	for key, value := range values {
+		c := visible[key]
+		if c == nil || !c.validInput(value) {
+			return nil, nil, fmt.Errorf("invalid or unavailable UI input")
 		}
 	}
-	if target == nil || target.callback == nil {
+	target := visible[id]
+	if target == nil || target.callback == nil && !target.choice() {
 		return nil, nil, fmt.Errorf("UI control has no event handler")
 	}
 	var args []*Object
-	if target.Kind == "UIList" {
+	if target.input() {
+		value, ok := values[id]
+		if !ok {
+			return nil, nil, fmt.Errorf("missing UI edit")
+		}
+		args = []*Object{r.String(value)}
+	}
+	if target.choice() {
 		if !slices.Contains(target.Items, selection) {
 			return nil, nil, fmt.Errorf("UI list selection is unavailable")
 		}
 		target.Value = selection
 		args = []*Object{r.String(selection)}
 	}
-	for _, placement := range panel.payload.(*uiControl).placements {
-		control := placement.control.payload.(*uiControl)
-		if value, ok := values[control.ID]; ok && control.Kind == "UITextInput" {
-			control.Value = value
-		}
+	for key, value := range values {
+		visible[key].Value = value
+	}
+	if target.callback == nil {
+		block, err := r.NewBlock(1, func(_ context.Context, args []*Object) (*Object, error) { return args[0], nil })
+		return block, args, err
 	}
 	return target.callback, args, nil
+}
+
+// validInput limits incoming text and restricts checkbox values to two states.
+//
+// Implements: J-17@1/AC-15, J-17@1/AC-17.
+func (c *uiControl) validInput(value string) bool {
+	return c.input() && len(value) <= 16384 && (c.Kind != "UICheckbox" || value == "true" || value == "false")
+}
+
+// input reports controls whose text accompanies every event.
+//
+// Implements: J-17@1/AC-15, J-17@1/AC-17.
+func (c *uiControl) input() bool {
+	return c.Kind == "UITextInput" || c.Kind == "UITextArea" || c.Kind == "UISource" || c.Kind == "UICheckbox"
+}
+
+// choice reports controls accepting only one of their declared items.
+//
+// Implements: J-17@1/AC-15.
+func (c *uiControl) choice() bool {
+	return slices.Contains([]string{"UIList", "UITree", "UITabs", "UIDropdown", "UIMenu", "UIRadio"}, c.Kind)
+}
+
+// TakeUIRequests consumes lifecycle requests at the callback boundary.
+//
+// Implements: J-17@1/AC-10, J-17@1/AC-11.
+func TakeUIRequests(panel *Object) (bool, bool) {
+	c := panel.payload.(*uiControl)
+	close, save := c.close, c.save
+	c.close, c.save = false, false
+	return close, save
 }

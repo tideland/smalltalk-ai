@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Binding names a stable host implementation and its positive revision.
@@ -427,7 +428,7 @@ func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48, J-17@1/AC-03.
 func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
 	if s.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported snapshot version %d; expected version 2", s.Version)
@@ -581,7 +582,10 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 				o.payload = decimal{value, os.Scale}
 				clean.Scale = 0
 			}
-		case "String", "Symbol":
+		case "String", "Symbol", "Character":
+			if kind == "Character" && (!utf8.ValidString(os.Text) || utf8.RuneCountInString(os.Text) != 1) {
+				return nil, nil, fmt.Errorf("invalid Character on object %d", os.ID)
+			}
 			o.payload = os.Text
 			clean.Text = ""
 		case "Dictionary", "Bag":

@@ -9,10 +9,13 @@ import (
 
 // DeleteProject removes a closed project after validating its database and filename identity.
 //
-// Implements: J-05@1.
+// Implements: J-05@1, J-17@1/AC-09.
 func (s *Service) DeleteProject(path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.Application {
+		return ErrBusy
+	}
 	if s.state.Closed {
 		return ErrClosed
 	}

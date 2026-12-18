@@ -39,3 +39,9 @@ go.work.sum
 
 # Local IDE project databases
 *.db
+
+# Local application distribution
+/dist/
+
+# Local host preferences, including private executable paths
+/smalltalk-data/.providers.json

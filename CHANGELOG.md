@@ -1,6 +1,47 @@
 # Changelog
 
-## [Unreleased]
+## [Unreleased] — J-17
+
+### Added
+
+- Discover MCP tools from Smalltalk with `tools`, `toolNames` and
+  `descriptionFor:`. Inspect names, descriptions and schemas without
+  invoking a tool.
+- Read method contracts and Smalltalk usage in the built-in browser.
+  DemoBank methods now explain their purpose in the source.
+- Highlight Smalltalk source, match brackets, indent blocks and mark
+  selected identifiers. Hover over a red underline for a syntax error.
+  The Debugger shows read-only source for matching run diagnostics.
+- Open Settings beside the close button in a running application. Configure
+  models, register and test ACP agents, or repair project MCP connections
+  without losing your place. Travel shows **Search with Agent** as soon
+  as a default agent is available and a statement is loaded.
+- Launch a saved project in the Workbench or run a named entry directly.
+  Create independent working copies with `--copy-from`. Build an executable
+  and a matching DemoBank database with `make distribution`.
+- Build full-screen applications with fixed grids, tabs, menus, nested
+  dialogs, tables, CodeMirror source editing, Markdown and local Mermaid
+  diagrams. Review and answer ACP Agent forms during a callback.
+- Print through `printOn:`, `WriteStream` and `String streamContents:`.
+  Use Character literals, integer padding and bases, fixed decimal places,
+  dynamic Arrays and named or positional `format:` fields.
+
+### Changed
+
+- Workbench AI mode now has separate Models and Agents tabs.
+- DemoBank shows a scrollable ledger, Questions and Travel tabs and
+  restores the saved statement and savings on reopen.
+- Use a Character for `nextPut:` and a String for `nextPutAll:`. The new
+  Character class changes the pre-beta kernel. Create fresh projects.
+
+### Fixed
+
+- Hide empty MCP results. DemoBank preselects Kiwi, identifies it in
+  Travel and offers Agent search only when an ACP agent is configured.
+- A failed or cancelled application action preserves earlier completed
+  edits. A failed direct save leaves the application available for retry.
+
+## J-16 — 2026-12-15 (`df09e76`)
 
 ### Added
 
@@ -9,34 +50,69 @@
   in place of collection indices. Division and reciprocals reject zero.
 - Parse individual numbers and calendar values from a String-backed
   ReadStream or FileStream. Failed reads leave the cursor unchanged.
-
 - Share numeric operations through Number. Square integers and decimals
   directly, raise them to nonnegative integer powers and use square roots
   and trigonometry across numeric types.
-
 - Configure providers and ACP agents in AI → Models without restarting STAI.
   Discover compatible models, choose defaults and remove registrations.
   Provider keys entered in the Workbench stay in memory.
-
 - Explore 120 dollar bookings and $1,860 in savings. Ask for one of
   160 other currencies using historical rates for each booking date.
   Search Kiwi.com via MCP and compare USD fares locally with savings.
 - Find Agent, Agents, AgentSession and MCP in the Classes tree under AI.
-
 - Configure local ACP agents alongside direct models. Send a Prompt with
   `Agent complete:` or reuse a session in a run or across panel callbacks.
   Inspect configured aliases in AI → Models.
 - Explore a synthetic bank statement in DemoBank with MCP, editable Briefs,
   progress updates, JSON extraction and follow-up questions.
 - Find the JSON classes under Encoding.
-
 - Use binary64 Float, counted Bag collections and UTC Date, DateTime, Time
   and Duration values. Save them with the project.
 - Declare shared class variables in Details or source. Explore their
   lifetime in the [shared counter walkthrough](docs/workbench.md#shared-counter).
 - Send HTTP requests and handle a single loopback request from Smalltalk.
 
+### Changed
+
+- Pre-beta projects require the current kernel hierarchy. Start a fresh
+  project for DemoBank, the only bundled demo. The standalone Daily Plan
+  fixture server has been retired. Re-register providers if an older
+  settings file contains only a list of IDs.
+- Replace Prompt text assembly with `Prompt new task:`, `input:text:`,
+  `brief:`, `rule:` and `output:`. Update existing Prompt source using the
+  [migration guide](docs/ai.md#updating-existing-source).
+- Use JSONEncoder and JSONDecoder alongside JSONDocument under Encoding.
+  Replace sends to the retired top-level `JSON` receiver.
+
+### Fixed
+
+- Show specific ACP registration errors in the wizard and retain the
+  current step for corrections. Check the executable before launch settings.
+- Identify authentication failures by ACP agent name. DemoBank keeps the
+  statement open and offers separate agent and model flight searches.
+- Keep DemoBank open when flight tool discovery fails. Explain HTTP 403
+  browser challenges and allow another search without fetching the statement.
+
+## J-15 — 2026-12-11 (`580c938`)
+
+### Added
+
 - Manage project MCP connections, inspect tools, and call them from Smalltalk.
+
+### Changed
+
+- Build, install, and launch the IDE as `stai`.
+- Switch the left Workbench tabs between Classes, AI, and Run. The top bar shows
+  the active project and keeps Project Manager available in every mode.
+- Stage examples directly from the Demos dropdown.
+
+### Fixed
+
+- Match internal Smalltalk dialogs to the Workbench’s Nord styling.
+
+## J-14 — 2026-12-10 (`5dbc9ff`)
+
+### Added
 
 - Run staged Smalltalk `TestCase` methods individually, by class, or as a
   project suite. See technical test results in Evaluations.
@@ -55,21 +131,6 @@
 
 ### Changed
 
-- Pre-beta projects require the current kernel hierarchy. Start a fresh
-  project for DemoBank, the only bundled demo. The standalone Daily Plan
-  fixture server has been retired. Re-register providers if an older
-  settings file contains only a list of IDs.
-- Replace Prompt text assembly with `Prompt new task:`, `input:text:`,
-  `brief:`, `rule:` and `output:`. Update existing Prompt source using the
-  [migration guide](docs/ai.md#updating-existing-source).
-- Use JSONEncoder and JSONDecoder alongside JSONDocument under Encoding.
-  Replace sends to the retired top-level `JSON` receiver.
-
-- Build, install, and launch the IDE as `stai`.
-- Switch the left Workbench tabs between Classes, AI, and Run. The top bar shows
-  the active project and keeps Project Manager available in every mode.
-- Stage examples directly from the Demos dropdown.
-
 - Start the IDE with `--data-dir`, which contains `projects/` and `briefs/`.
   Remove Data Sources from Settings.
 - Show project classes by name and inheritance in Project View. Generate
@@ -79,17 +140,6 @@
   Workbench, AI, internal UI, unit testing, and bundled demos.
 
 ### Fixed
-
-- Show specific ACP registration errors in the wizard and retain the
-  current step for corrections. Check the executable before launch settings.
-
-- Identify authentication failures by ACP agent name. DemoBank keeps the
-  statement open and offers separate agent and model flight searches.
-
-- Keep DemoBank open when flight tool discovery fails. Explain HTTP 403
-  browser challenges and allow another search without fetching the statement.
-
-- Match internal Smalltalk dialogs to the Workbench’s Nord styling.
 
 - Improve the modal close button's contrast and use white labels by default
   on interactive buttons.

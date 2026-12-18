@@ -2,14 +2,18 @@
 
 ## Goal
 
-Build a cross-platform IDE in Go for creating, composing, running, inspecting,
-and versioning AI queries and agents as Smalltalk objects. Project workspaces
-preserve objects and their relationships between uses. Development decisions,
-requirements, implementation, and verification remain traceable in the repository.
+Smalltalk AI (STAI) is an interactive environment for composing, running
+and improving reusable workflows with Models, ACP Agents, Briefs and MCP
+services. Users write Smalltalk glue to prepare prompts, coordinate work,
+validate replies, transform data and present results. Workflows may also
+run without AI. The Workbench supports development and inspection.
+Project workspaces preserve objects and their relationships between uses.
+Development decisions, requirements and verification remain traceable.
 
-The product is a local development environment for exploring AI behavior. A
-production agent-hosting service, distributed orchestration, multi-tenancy, and
-deployment infrastructure are outside the initial goal.
+The local environment supports batch work and internal interactions.
+[J-17](plan/J-17.md) extends these with full-screen applications and direct
+launch using the same runtime. Production agent hosting, distributed
+orchestration and multi-tenancy are outside the goal.
 
 ## Idea
 
@@ -75,6 +79,9 @@ was not independently checked.
 The earlier design's numbered INC examples were illustrative, not adopted work
 items. They are not aliases for the J identifiers. INC-0001 is the first adopted
 record in the separate increment sequence.
+[INC-0002](plan/INC-0002.md) adds host-managed application settings under
+the active application owner. Provider and agent preferences belong to the
+data directory. MCP changes remain staged with the project.
 
 ## Repository knowledge
 
@@ -258,7 +265,7 @@ owns an ordered allowlist of adapters. The interpreter shares Prompt and
 Brief composition with direct completions. A run or panel owns transient
 sessions. Persist only answers and completion metadata. Tool permissions
 are denied, and project MCP definitions stay in STAI. External processes
-require host trust. Template generation stays in J-17.
+require host trust. The earlier Template proposal was withdrawn during J-17 planning.
 
 [J-16@5](jobs/J-16@5.md) separates DemoBankUI from the application and
 services. DemoTravel uses a fresh agent session for itinerary translation
@@ -307,3 +314,24 @@ use immutable big.Rat values and canonical text in snapshots. ReadStream
 and FileStream share run-local Unicode cursors. Typed reads advance after
 conversion succeeds. Pharo provides selector ideas. STAI defines the
 behavior and its tests independently.
+
+## Application roadmap
+
+J-16 was committed at `df09e76`. [J-17@4](jobs/J-17@4.md) is implemented
+in the working tree. CodeMirror handles presentation and indentation.
+A stateless parser check accepts drafts without executing project code. See the [run](runs/J-17-01.md) for verification limits.
+[ADR-09@1](decisions/ADR-09@1.md) defines exclusive internal
+application ownership, automatic staging on Workbench return and saving
+on direct exit. Reusable initial projects provide independent working
+copies. A fixed grid and modal dialog stack retain one active input surface.
+The workspace validates each callback under exclusive ownership. A
+failed callback restores durable state and the preceding presentation.
+Versioned events prevent duplicate delivery. Direct launch uses the same
+entry execution path and database, with a different save and exit policy.
+The host can receive single-use ACP form replies outside the command
+lock while the synchronous callback waits. Unattended entries decline
+to advertise form support. Standard Smalltalk printing replaces the
+proposed formatting mask. Character is durable and streams are transient.
+
+[J-18](plan/J-18.md) extends tables and numerical workflows.
+[J-19](plan/J-19.md) addresses debugging and inspection. Both are outlines.

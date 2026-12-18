@@ -3,16 +3,22 @@ import {spawn} from 'node:child_process';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 let child,url,directory;
 test.beforeEach(async({}, testInfo)=>{
  directory=await mkdtemp(join(tmpdir(),'smalltalk-ui-'));
- const configured = testInfo.tags.includes('@configured-model');
- const env = {...process.env, STAI_ACP_AGENTS:"", OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
- child=spawn(process.env.STAI_BINARY || '/tmp/smalltalk-ai-stai',['--web','--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
+ const adapters=testInfo.tags.includes('@agent-form')?[{
+  name:'Fixture',command:process.execPath,args:[fileURLToPath(new URL('./form-agent.mjs',import.meta.url))]
+ }]:[];
+ await launch(['--web'],testInfo.tags.includes('@configured-model'),adapters);
+});
+async function launch(args,configured=false,adapters=[]){
+ const env = {...process.env, STAI_ACP_AGENTS:adapters.length?JSON.stringify(adapters):"", OPENAI_API_KEY:configured ? 'credential-free-placeholder' : '', OPENAI_MODEL:configured ? 'fixture-model' : ''};
+ child=spawn(process.env.STAI_BINARY || '/tmp/smalltalk-ai-stai',[...args,'--data-dir',directory],{stdio:['ignore','pipe','pipe'],env});
  url=await new Promise((resolve,reject)=>{
   child.once('error',reject);let text='';child.stdout.on('data',data=>{text+=data;const match=text.match(/http:\/\/127\.0\.0\.1:\d+\/#\w+/);if(match)resolve(match[0]);});child.once('exit',code=>reject(Error('Server exited '+code)));child.stderr.on('data',data=>process.stderr.write(data));
  });
-});
+}
 test.afterEach(async()=>{if(child && child.exitCode===null && child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}await rm(directory,{recursive:true,force:true});});
 async function ready(page){await page.goto(url);await expect(page.locator('#connection')).toHaveText('Notifications connected.');}
 // Import historical revisions through the same stage API as the editor.
@@ -152,12 +158,12 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
   const position=selector=>document.querySelector(selector).closest('.panel').getBoundingClientRect();
   const project=position('#tree'), editor=position('#editor');
   return project.left<editor.left && editor.width>project.width
-   && panel('project').group.panels.map(p=>p.id).join(',')==='project,browser,properties,provider,contexts,mcp,run-status' && panel('project').group===panel('browser').group
+   && panel('project').group.panels.map(p=>p.id).join(',')==='project,browser,properties,provider,agents,contexts,mcp,run-status' && panel('project').group===panel('browser').group
    && panel('editor').group.panels.findIndex(p=>p.id==='transcript')===panel('editor').group.panels.findIndex(p=>p.id==='workspace')+1
    && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
- for (const name of ['Project','Briefs','Models','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
-  if (['Briefs','Models'].includes(name)) await mode(page,'AI');
+ for (const name of ['Project','Briefs','Models','Agents','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+  if (['Briefs','Models','Agents'].includes(name)) await mode(page,'AI');
   if (name==='Run Status') await mode(page,'Run');
   if (['Project','Classes','Details'].includes(name)) await mode(page,'Classes');
   const tab=page.getByRole('tab',{name,exact:true});
@@ -186,7 +192,7 @@ test('layout restoration, reset protection, corrupt fallback and draft recovery'
  const groups=await page.evaluate(()=>workspaceUI.dock.groups.length);
  await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Cancel',exact:true}).click();await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  page.once('dialog',dialog=>dialog.accept());await page.reload();await page.evaluate(()=>workspaceUI.dock.getPanel('editor').api.setActive());await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');expect(await page.evaluate(()=>workspaceUI.dock.groups.length)).toBe(groups);
- await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(14);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
+ await page.locator('#reset').click();await page.locator('#workbench-dialog').getByRole('button',{name:'Reset Layout',exact:true}).click();expect(await page.evaluate(()=>workspaceUI.dock.panels.length)).toBe(15);await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
  await page.addInitScript(()=>localStorage.setItem('smalltalk-ai.layout.v1','{broken'));
  page.once('dialog',dialog=>dialog.accept());await page.reload();await expect(page.locator('#message')).toContainText('Invalid or incompatible layout');await expect(page.locator('#editor .cm-content')).toHaveText('recover draft');
 });
@@ -203,7 +209,7 @@ test('J-12 migrates the two legacy left groups and keeps the right active tab', 
   delete layout.panels['run-output'];
   const base = layout.panels.project;
   layout.panels.methods = {...base,id:'methods',title:'All Methods',contentComponent:'methods'};
-  for (const id of ['creation','contexts','provider','run-status']) delete layout.panels[id];
+  for (const id of ['creation','contexts','provider','agents','run-status']) delete layout.panels[id];
   root.data = [
    {type:'leaf',size:160,data:{id:'old-project',views:['project'],activeView:'project'}},
    {type:'leaf',size:190,data:{id:'old-browser',views:['browser','properties','methods'],activeView:'browser'}},
@@ -223,7 +229,7 @@ test('J-12 migrates the two legacy left groups and keeps the right active tab', 
    right:dock.getPanel('editor').group.activePanel.id,
   };
  });
- expect(result).toEqual({version:14,left:7,right:'workspace'});
+ expect(result).toEqual({version:15,left:8,right:'workspace'});
 });
 
 test('ReviewNotes runs, verifies, previews, accepts, saves, reopens and reruns',async({page})=>{
@@ -367,6 +373,7 @@ test('scrolling to either end of a workbench area keeps the page in place', asyn
  }
 });
 
+// Verifies: J-17@3/AC-25.
 test('shows built-in classes and offers eligible superclasses', async ({page}) => {
  await ready(page);
  await create(page);
@@ -392,6 +399,8 @@ test('shows built-in classes and offers eligible superclasses', async ({page}) =
  await page.locator('#methods').getByRole('button', {name: 'keysAndValuesDo:', exact: true}).click();
  await expect(page.locator('#builtin-reference .cm-content')).toHaveAttribute('contenteditable','false');
  await expect(page.locator('#builtin-reference')).toContainText('keysAndValuesDo: aBlock');
+ await expect(page.locator('#builtin-reference')).toContainText('Usage: bookings keysAndValuesDo: [:date :amount |');
+ await expect(page.locator('#builtin-reference .cm-st-comment').first()).toContainText('two-argument block');
  await expect(page.locator('#builtin-reference')).toContainText('Implemented internally by the runtime (Dictionary)');
  await expect(page.locator('#editor')).toBeHidden();
  await classes.getByRole('button', {name: 'Expand SequenceableCollection', exact: true}).click();
@@ -777,7 +786,7 @@ test('J-15 modes preserve the active project and editor drafts',async({page})=>{
  await expect(page.locator('#active-project')).toHaveText('project.db');
  await type(page,'mode draft');
  await mode(page,'AI');
- await expect(left).toHaveText(['Models','Briefs','MCP']);
+ await expect(left).toHaveText(['Models','Agents','Briefs','MCP']);
  await page.getByRole('tab',{name:'MCP',exact:true}).click();
  await page.getByRole('button',{name:'Add Connection'}).click();
  const dialog = page.locator('#workbench-dialog');
@@ -808,15 +817,26 @@ test('J-16 numeric fixture shows the shared declaration and both owners',async({
  }
 });
 
+// Verifies: J-17@1/AC-21.
 test('DemoBank stages and opens the statement explorer',async({page})=>{
  await ready(page);
  await create(page);
  await menu(page,'demos-menu','Stage DemoBank');
+ await expect(page.locator('#active-project')).toHaveText('project.db');
+ await expect(page.getByLabel('Entry point')).toBeVisible();
+ await mode(page,'AI');
+ await page.getByRole('tab',{name:'MCP',exact:true}).click();
+ await expect(page.locator('#mcp-connections')).toHaveValue('Kiwi');
+ await expect(page.locator('#mcp-details')).toContainText('https://mcp.kiwi.com');
+ await expect(page.locator('#mcp-tools')).toBeHidden();
+ await mode(page,'Run');
  await page.getByLabel('Entry point').selectOption({label:'DemoApplication run'});
  await page.locator('#run-source').click();
  const dialog = page.getByRole('dialog',{name:/DemoBank/});
  await expect(dialog.getByRole('button',{name:'Fetch'})).toBeVisible();
  await expect(dialog.getByRole('textbox')).toHaveCount(0);
+ await dialog.getByText('Travel',{exact:true}).click();
+ await expect(dialog.getByText('Flights via Kiwi.com')).toBeVisible();
  await dialog.getByRole('button',{name:'Close interface'}).click();
  await expect(dialog).toBeHidden();
 });
@@ -844,6 +864,10 @@ test('live provider and agent setup', async ({page})=>{
   await confirm('Retrieve models');
   await confirm('Use model');
   await expect(page.locator('#model-default')).toContainText('Local / fixture-model');
+  await expect(page.locator('#add-agent')).toBeHidden();
+  await page.getByRole('tab',{name:'Agents',exact:true}).click();
+  await expect(page.locator('#project-title')).toHaveText('Agents');
+  await expect(page.locator('#add-provider')).toBeHidden();
   await page.locator('#add-agent').click();
   await dialog.getByLabel('Agent name').fill('Invalid-Name');
   await dialog.getByLabel('Absolute executable path').fill('relative');
@@ -864,8 +888,341 @@ test('live provider and agent setup', async ({page})=>{
   await page.locator('#remove-agent').click();
   await confirm('Remove agent');
   await expect(page.locator('#agent-list option')).toHaveCount(0);
+  await page.getByRole('tab',{name:'Models',exact:true}).click();
+  await expect(page.locator('#model-default')).toContainText('Local / fixture-model');
   await page.locator('#remove-provider').click();
   await confirm('Remove provider');
   await expect(page.locator('#model-providers option')).toHaveCount(0);
  } finally {provider.close();}
+});
+
+// Verifies: J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-17, J-17@1/AC-22, INC-0002/AC-01.
+test('J-17 switches views, restores focus and treats generated text as data',async({page})=>{
+ const requests=[];
+ page.on('request',req=>{if(req.url().includes('example.invalid'))requests.push(req.url());});
+ await ready(page);
+ await create(page);
+ const program=`| panel tabs edit review source preview show |
+ panel := UIPanel new application.
+ panel text: 'Notes'.
+ panel columns: 1 rows: 2.
+ tabs := UITabs new.
+ edit := UIPanel new.
+ edit text: 'Edit'.
+ edit columns: 1 rows: 1.
+ source := UISource new.
+ source text: 'Draft'.
+ edit add: source column: 1 row: 1 width: 1 height: 1.
+ review := UIPanel new.
+ review text: 'Preview'.
+ review columns: 1 rows: 1.
+ preview := UIMarkdown new.
+ preview text: '# Result
+<img src="https://example.invalid/leak" onerror="window.exposed=true">
+[Open](https://example.invalid)
+\`\`\`mermaid
+flowchart TD
+A --> B
+\`\`\`
+\`\`\`mermaid
+this is not Mermaid
+\`\`\`'.
+ review add: preview column: 1 row: 1 width: 1 height: 1.
+ tabs addPage: edit.
+ tabs addPage: review.
+ show := UIButton new.
+ show text: 'Review'.
+ show onAction: [ | child |
+  child := UIPanel new.
+  child text: 'Review notes'.
+  child paddingX: 20 y: 25.
+  child
+ ].
+ panel add: tabs column: 1 row: 1 width: 1 height: 1.
+ panel add: show column: 1 row: 2 width: 1 height: 1.
+ panel`;
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
+ await page.locator('#workspace-editor .cm-content').click();
+ await page.keyboard.press('ControlOrMeta+a');
+ await page.keyboard.insertText(program);
+ await page.getByRole('button',{name:'Open interface'}).click();
+ const dialog=page.getByRole('dialog',{name:'Notes',exact:true});
+ const source=dialog.locator('.cm-content');
+ await source.click();
+ await page.keyboard.insertText('First draft → 42');
+ await dialog.getByRole('tab',{name:'Preview'}).click();
+ await expect(dialog.getByRole('heading',{name:'Result'})).toBeVisible();
+ await expect(dialog.locator('a, img, script')).toHaveCount(0);
+ await expect(dialog.locator('iframe').nth(0).contentFrame().getByRole('img')).toBeVisible();
+ await expect(dialog.locator('iframe').nth(1).contentFrame().locator('body')).toContainText('Diagram unavailable');
+ await dialog.getByText('Diagram source').last().click();
+ await expect(dialog.getByText('this is not Mermaid')).toBeVisible();
+ expect(requests).toEqual([]);
+ expect(await page.evaluate(()=>window.exposed)).toBeUndefined();
+ await dialog.getByRole('tab',{name:'Edit'}).click();
+ await expect(source).toContainText('First draft → 42');
+ await page.setViewportSize({width:840,height:640});
+ const review=dialog.getByRole('button',{name:'Review'});
+ await review.focus();
+ await page.keyboard.press('Enter');
+ const nested=page.getByRole('dialog',{name:'Review notes'});
+ await expect(nested).toBeVisible();
+ await expect(nested.locator('[aria-label="Settings"]')).toBeDisabled();
+ await page.keyboard.press('Escape');
+ await expect(review).toBeFocused();
+ await expect(source).toContainText('First draft → 42');
+ await page.keyboard.press('Escape');
+ await expect(dialog).toBeHidden();
+ expect(await page.evaluate(()=>workspaceUI.workspaceEditor.state.doc.toString())).toBe(program);
+});
+
+// launchBankCopy starts an independent direct application from a saved Workbench project.
+// Implements: J-17@1/AC-13, INC-0002/AC-05.
+async function launchBankCopy(page){
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoBank');
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(true);
+ await project(page,'Save Project');
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(false);
+ await project(page,'Close Project');
+ await expect.poll(async()=>(await projectState(page)).ID).toBe('');
+ const exited=new Promise(resolve=>child.once('exit',resolve));
+ child.kill('SIGTERM');
+ await exited;
+ await launch(['--project','BankCopy','--copy-from',join(directory,'projects','project.db'),'--run']);
+ await page.goto(url);
+}
+
+// Verifies: J-17@1/AC-11, J-17@1/AC-13, J-17@1/AC-21, J-17@1/AC-22.
+test('J-17 launches a saved DemoBank copy directly, saves and exits',async({page})=>{
+ await launchBankCopy(page);
+ const app=page.getByRole('dialog',{name:/DemoBank/});
+ await expect(app).toBeVisible();
+ await expect(page.locator('#workspace')).toBeHidden();
+ await expect(app.getByRole('columnheader')).toHaveText(['Date','Booking','USD']);
+ const saved=page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().Action==='ui-event');
+ await app.getByRole('button',{name:'Save',exact:true}).click();
+ const response=await saved;
+ expect(response.ok()).toBe(true);
+ await response.finished();
+ await expect(app.getByRole('alert')).toBeEmpty();
+ const closed=new Promise(resolve=>child.once('exit',resolve));
+ await app.getByRole('button',{name:'Done'}).click();
+ await expect(page.locator('body')).toContainText('Application saved and closed.');
+ expect(await closed).toBe(0);
+ await launch(['--project','BankCopy']);
+ await ready(page);
+ await expect.poll(async()=>(await projectState(page)).Path).toMatch(/BankCopy\.db$/);
+ await settings(page,'Run Status');
+ await expect(page.getByLabel('Entry point').locator('option')).toContainText(['DemoApplication run']);
+});
+
+// Verifies: J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-01.
+test('J-17 answers an agent form and recovers after cancellation',{tag:'@agent-form'},async({page})=>{
+ await ready(page);
+ await create(page);
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
+ await page.locator('#workspace-editor .cm-content').click();
+ await page.keyboard.press('ControlOrMeta+a');
+ await page.keyboard.insertText(`| panel ask result |
+ panel := UIPanel new application.
+ panel text: 'Trips'.
+ panel columns: 2 rows: 1.
+ ask := UIButton new.
+ ask text: 'Ask'.
+ result := UIStatus new.
+ ask onAction: [result text: (Agent complete: 'Choose destination')].
+ panel add: ask column: 1 row: 1 width: 1 height: 1.
+ panel add: result column: 2 row: 1 width: 1 height: 1.
+ panel`);
+ await page.getByRole('button',{name:'Open interface'}).click();
+ const panel=page.locator('#interaction-dialog');
+ const ask=panel.getByRole('button',{name:'Ask',exact:true});
+ const form=page.locator('dialog[open]').filter({hasText:'Fixture · Choose your trip'});
+ await ask.click();
+ await expect(form).toBeVisible();
+ await expect(panel.locator('.interaction-grid')).toHaveAttribute('inert','');
+ await expect(panel.locator('[aria-label="Settings"]')).toBeDisabled();
+ await expect(panel.locator('details')).toContainText('Select a destination');
+ await expect(panel.locator('details')).toContainText('Route options');
+ await form.getByRole('button',{name:'Stop action'}).click();
+ await expect(panel.getByRole('alert')).toContainText('cancelled');
+ for(const action of ['Decline','Cancel']){
+  await ask.click();
+  await form.getByRole('button',{name:action,exact:true}).click();
+  await expect(panel.getByRole('status')).toHaveText(action.toLowerCase());
+ }
+ await ask.click();
+ await form.getByRole('button',{name:'Submit'}).click();
+ await expect(form).toBeVisible();
+ await form.getByLabel('Destination').fill('Bremen');
+ await form.getByLabel('Transport').selectOption('Rail');
+ await form.getByLabel('Destination').fill('Oldenburg');
+ await form.getByRole('button',{name:'Submit'}).click();
+ await expect(panel.getByRole('status')).toHaveText('Oldenburg by Rail');
+ await expect(ask).toBeFocused();
+});
+
+// Verifies: INC-0002/AC-01, INC-0002/AC-04.
+test('INC-0002 stages an MCP repair in a Workbench application and returns focus',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoBank');
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(true);
+ await project(page,'Save Project');
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(false);
+ await page.getByLabel('Entry point').selectOption({label:'DemoApplication run'});
+ await page.locator('#run-source').click();
+ const panel=page.locator('#interaction-dialog');
+ const open=panel.getByRole('button',{name:'Settings',exact:true});
+ await open.focus();
+ await page.keyboard.press('Enter');
+ const modal=page.locator('#application-settings');
+ await expect(modal.getByRole('tab')).toHaveText(['Models','Agents','MCP']);
+ await modal.getByRole('tab',{name:'MCP'}).click();
+ await modal.locator('#settings-mcp-connections').selectOption('Kiwi');
+ await modal.getByRole('button',{name:'Edit Connection'}).click();
+ const editor=page.locator('#workbench-dialog');
+ await expect(editor.getByLabel('Connection name')).toHaveValue('Kiwi');
+ await expect(editor.getByLabel('Connection name')).not.toBeEditable();
+ const endpoint='http://127.0.0.1:8091/fixture';
+ await editor.getByLabel('Streamable HTTP endpoint').fill(endpoint);
+ await editor.getByRole('button',{name:'Stage Connection'}).click();
+ await expect(modal.locator('#settings-mcp-details')).toContainText(endpoint);
+ await page.keyboard.press('Escape');
+ await expect(modal).toBeHidden();
+ await expect(open).toBeFocused();
+ await panel.getByRole('button',{name:'Done'}).click();
+ await expect(panel).toBeHidden();
+ await expect.poll(async()=>(await projectState(page)).Dirty).toBe(true);
+ await mode(page,'AI');
+ await page.getByRole('tab',{name:'MCP',exact:true}).click();
+ await page.locator('#mcp-connections').selectOption('Kiwi');
+ await expect(page.locator('#mcp-details')).toContainText(endpoint);
+});
+
+// Verifies: INC-0002/AC-01, INC-0002/AC-02, INC-0002/AC-03, INC-0002/AC-05.
+test('INC-0002 configures Travel directly and preserves the itinerary across agent changes',async({page})=>{
+ const {createServer}=await import('node:http');
+ let completions=0;
+ const provider=createServer(async(req,res)=>{
+  if(req.headers.authorization!=='Bearer fixture-key')return res.writeHead(401).end();
+  if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture-model'}]}));
+  if(req.url!=='/v1/responses')return res.writeHead(404).end();
+  completions++;
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const text=JSON.stringify({bookings:Array(120).fill({date:'2026-01-04',text:'Example',amount:'1.00'})});
+  const response={status:'completed',output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]}]};
+  if(JSON.parse(body).stream){
+   res.writeHead(200,{'Content-Type':'text/event-stream'});
+   res.end('data: '+JSON.stringify({type:'response.completed',response})+'\n\n');
+  }else res.end(JSON.stringify(response));
+ });
+ await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+ try{
+  await launchBankCopy(page);
+  const panel=page.locator('#interaction-dialog');
+  const open=panel.getByRole('button',{name:'Settings',exact:true});
+  const modal=page.locator('#application-settings');
+  const editor=page.locator('#workbench-dialog');
+  const confirm=name=>editor.getByRole('button',{name,exact:true}).click();
+  const resume=()=>modal.getByRole('button',{name:/^Return to/}).click();
+  await open.click();
+  await modal.getByRole('tab',{name:'Models'}).click();
+  await modal.getByRole('button',{name:'Add provider'}).click();
+  await editor.getByLabel('Connection name').fill('Local');
+  await editor.getByLabel('API base URL').fill('http://127.0.0.1:'+provider.address().port+'/v1');
+  await confirm('Next');
+  await editor.getByLabel('Session API key').fill('fixture-key');
+  await confirm('Retrieve models');
+  await confirm('Use model');
+  await expect(modal.locator('#settings-model-default')).toContainText('Local / fixture-model');
+  await resume();
+  await panel.getByRole('button',{name:'Fetch'}).click();
+  const balance=panel.getByText('Savings $1860.00');
+  await expect(balance).toBeVisible();
+  const travel=panel.getByRole('tab',{name:'Travel'});
+  await travel.click();
+  const itinerary=panel.getByRole('textbox');
+  const draft='Bremen to Rome, May 4–11, one adult';
+  await itinerary.fill(draft);
+  const agent=panel.getByRole('button',{name:'Search with Agent'});
+  await expect(agent).toBeHidden();
+  const submitted=[];
+  const track=req=>{if(req.postData()?.includes(draft))submitted.push(req.url());};
+  page.on('request',track);
+  await open.click();
+  await modal.getByRole('tab',{name:'Agents'}).click();
+  await modal.getByRole('button',{name:'Add agent'}).click();
+  await editor.getByLabel('Agent name').fill('LocalAgent');
+  await editor.getByLabel('Absolute executable path').fill('relative');
+  await confirm('Next');
+  await expect(editor.getByRole('alert')).toContainText('must be absolute');
+  await expect(editor.getByLabel('Agent name')).toHaveValue('LocalAgent');
+  await editor.getByLabel('Absolute executable path').fill(process.execPath);
+  await confirm('Next');
+  await editor.getByLabel('Optional arguments').fill(JSON.stringify([fileURLToPath(new URL('./form-agent.mjs',import.meta.url)),'--probe']));
+  await confirm('Save agent');
+  await expect(modal.locator('#settings-agent-list')).toHaveValue('LocalAgent');
+  await expect(modal.locator('#settings-agent-list option')).toHaveText('LocalAgent (default)');
+  await modal.getByRole('button',{name:'Test agent'}).click();
+  await confirm('Test agent');
+  await expect(modal.locator('#settings-status')).toContainText('ACP initialized');
+  await resume();
+  await expect(travel).toHaveAttribute('aria-selected','true');
+  await expect(itinerary).toHaveValue(draft);
+  page.off('request',track);
+  expect(submitted).toEqual([]);
+  await expect(agent).toBeVisible();
+  await expect(balance).toBeVisible();
+  const closed=new Promise(resolve=>child.once('exit',resolve));
+  await panel.getByRole('button',{name:'Done'}).click();
+  expect(await closed).toBe(0);
+  expect(await readFile(join(directory,'.providers.json'),'utf8')).not.toContain('fixture-key');
+  await launch(['--project','BankCopy','--run']);
+  await page.goto(url);
+  await expect(balance).toBeVisible();
+  await travel.click();
+  await expect(agent).toBeVisible();
+  await itinerary.fill(draft);
+  await open.click();
+  await modal.getByRole('tab',{name:'Agents'}).click();
+  await modal.getByRole('button',{name:'Remove agent'}).click();
+  await confirm('Remove agent');
+  await expect(modal.locator('#settings-agent-list option')).toHaveCount(0);
+  await resume();
+  await expect(itinerary).toHaveValue(draft);
+  await expect(agent).toBeHidden();
+  await expect(panel.getByRole('button',{name:'Search with Model'})).toBeVisible();
+  expect(completions).toBe(1);
+ }finally{provider.close();}
+});
+
+// Verifies: J-17@2/AC-23, J-17@2/AC-24.
+test('J-17 colours Workspace code and clears corrected syntax errors',async({page})=>{
+ await ready(page);
+ await create(page);
+ await page.getByRole('tab',{name:'Workspace',exact:true}).click();
+ const pane=page.locator('#workspace-editor');
+ await pane.locator('.cm-content').click();
+ await page.keyboard.press('ControlOrMeta+a');
+ await page.keyboard.insertText("items do: [:item | Transcript show: '🌍'. item");
+ await expect(pane.locator('.cm-st-class')).toHaveText('Transcript');
+ await expect(pane.locator('.cm-st-string')).toHaveText("'🌍'");
+ await expect(pane.locator('.st-syntax-error')).toHaveAttribute('title',/closing bracket/);
+ await page.keyboard.insertText(']');
+ await expect(pane.locator('.st-syntax-error')).toHaveCount(0);
+ await expect(pane.locator('.cm-matchingBracket')).toHaveCount(2);
+ await page.evaluate(()=>{
+  const view=workspaceUI.workspaceEditor;
+  const anchor=view.state.doc.toString().lastIndexOf('item');
+  view.dispatch({selection:{anchor,head:anchor+4}});
+ });
+ await expect(pane.locator('.cm-st-occurrence')).toHaveText('item');
+ await page.keyboard.press('ControlOrMeta+a');
+ await page.keyboard.insertText('true ifTrue: [');
+ await page.keyboard.press('Enter');
+ await expect.poll(()=>page.evaluate(()=>workspaceUI.workspaceEditor.state.doc.toString())).toBe('true ifTrue: [\n    ');
 });

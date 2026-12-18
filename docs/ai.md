@@ -7,8 +7,10 @@ such as summarizing notes, interpreting text, or proposing a structure.
 
 ## Models
 
-Open **Mode → AI → Models**. These settings apply to all projects in
-the same STAI data directory. You can configure them before opening a project.
+Choose **Settings → Models** in a running [application](applications.md#application-settings)
+or **Mode → AI → Models** in the Workbench. Either route configures all
+projects in the same STAI data directory. The Workbench also lets you
+configure models before opening a project.
 
 1. Choose **Add provider**. Enter a connection name such as `team` and
    the API base URL. Keep `https://api.openai.com/v1` for OpenAI.
@@ -58,17 +60,20 @@ can succeed before the first prompt triggers this check. Authenticate the
 agent separately on the STAI host using its supported sign-in method.
 If using an environment key, make sure the STAI process inherited it and
 the adapter registration lists the variable name. A model provider key
-entered in the Workbench is never passed to an ACP process automatically.
+entered in STAI is never passed to an ACP process automatically.
 
 ### Register an adapter
 
 Install a trusted [ACP v1](https://agentclientprotocol.com/protocol/v1/overview)
-stdio adapter and authenticate it separately. In **AI → Models**, choose
-**Add agent**. Give it a unique name such as `Claude` and the absolute path
+stdio adapter and authenticate it separately. Choose **Add agent** in
+**Settings → Agents** inside an application or **AI → Agents** in the
+Workbench. Give it a unique name such as `Claude` and the absolute path
 to the installed executable on the STAI host. Click **Next**. Enter optional
 arguments as a JSON list of strings and environment variable names separated
 by spaces or commas. STAI saves these settings in plain text. Keep secrets
-out of arguments. Confirm with **Add agent**.
+out of arguments. Check that you trust this executable to run with your
+account permissions. Confirm with **Save agent** in Settings or **Add agent**
+in the Workbench.
 
 **Next** checks the name and executable without launching the adapter.
 Use up to 100 ASCII letters, digits or underscores and start with a letter
@@ -78,6 +83,12 @@ path alone, without shell quotes or arguments. Both launch fields can
 stay empty. To pass an existing environment variable, enter only the
 name, such as `ANTHROPIC_API_KEY`. Omit the dollar sign and any assignment.
 Registration does not verify authentication.
+
+In **Settings → Agents**, select the saved alias and confirm **Test agent**
+to launch a temporary adapter process and check ACP initialization. The
+test sends no prompt. A successful handshake can still be followed by an
+authentication error on the first request. For a concrete setup, see
+[Hermes with Ollama](demos.md#add-hermes-while-travel-is-open).
 
 Use **Make default** to choose the adapter for `Agent complete:` and
 `Agent newSession`. **Remove agent** asks for confirmation and removes the
@@ -99,11 +110,13 @@ absolute executable path. Optional `args` is an array of literal arguments.
 Optional `env` lists environment variable **names** to pass through, for
 example `["ANTHROPIC_API_KEY"]` if required by the adapter. Keep credential
 values out of source, arguments and project files. The process also inherits
-PATH, HOME, TMPDIR, LANG and SystemRoot when set. Restart STAI after changing the startup environment. Workbench changes take effect immediately.
+PATH, HOME, TMPDIR, LANG and SystemRoot when set. Restart STAI after changing
+the startup environment. Registering a new executable by absolute path in
+Settings or the Workbench takes effect immediately.
 
-**AI → Models → ACP agents** lists aliases in order. The first is the
-default. This list confirms configuration only. STAI starts the adapter
-when a session opens. Invalid configuration disables ACP without affecting
+**AI → Agents** lists aliases in order. The first is the
+default. Listing or registering an adapter leaves it stopped. STAI launches
+it when a session opens or you confirm a test. Invalid configuration disables ACP without affecting
 direct model calls.
 
 **Trust boundary.** Every project you run can use the configured adapters.
@@ -145,9 +158,40 @@ never silently retries through another provider.
 An entry run owns its sessions until it returns, fails or is cancelled.
 To converse across UI events, create a session **inside a callback**, store
 it in a captured temporary and reuse it in later callbacks. Close it when
-done. Closing or replacing the panel, a failed callback or project shutdown
-releases retained sessions. Only ordinary results such as reply Strings
-can be saved. Reopening a project starts without conversations.
+done. Closing or replacing the panel or shutting down the project releases
+retained sessions. A failed Agent turn closes its session. Only ordinary
+results such as reply Strings can be saved. Reopening a project starts
+without conversations.
+
+### Activity and questions
+
+Inside an application or panel callback, send the same synchronous
+`Agent complete:` message. Expand the activity area to inspect the Agent's
+[plan](https://agentclientprotocol.com/protocol/v1/agent-plan) and
+[tool status](https://agentclientprotocol.com/protocol/v1/tool-calls)
+when the adapter supplies them. A replacement plan updates the displayed
+tasks. Progress stays separate from the reply String. A text-only adapter
+can still ask an ordinary question in its reply. The application decides
+how to handle that text.
+
+Interactive callbacks advertise ACP v1
+[form elicitation](https://agentclientprotocol.com/protocol/v1/elicitation).
+A form identifies the requesting Agent. Review and edit the fields before
+submitting, or decline or cancel the question. Each decision goes back to
+the same Agent turn. It grants no permissions. Never enter passwords, API
+keys, payment details or other secrets. The Agent receives submitted values
+and may include them in its output.
+
+STAI accepts session-scoped, flat forms with up to 32 String fields. Each
+can be required, constrained by length or limited to 128 fixed choices.
+Each answer is limited to 4096 Unicode code points. Unsupported schemas
+and URL requests fail the turn. No Smalltalk form handler is needed.
+
+Cancel the whole action to interrupt the callback. Its 90-second limit
+includes time spent reviewing questions. A late submission cannot answer
+a different request. An unattended entry, including startup before the
+first panel opens, advertises no form support. A request for missing input
+then fails immediately. Put interactive Agent calls inside callbacks.
 
 ## Prompts
 
@@ -258,10 +302,17 @@ for JSON paths, iteration, and conversion methods.
 
 ## MCP connections
 
-Open a project, choose **AI** mode, and open **MCP**. Add a named connection
-with a Streamable HTTP endpoint. Remote endpoints use HTTPS. HTTP is available
+Choose **Settings → MCP** inside an application or **AI → MCP** in the
+Workbench with a project open. Use **Add Connection** or **Edit Connection**
+and **Stage Connection** to set a named Streamable HTTP endpoint. Settings
+preserves the name of an existing connection so Smalltalk can still find it.
+Use the Workbench for renaming or removal. **Test Connection** initializes
+the selected server and **Inspect Tools** retrieves its advertised tools.
+Check the destination before either action. Selecting a connection for
+inspection leaves the application's choice unchanged.
+
+Remote endpoints use HTTPS. HTTP is available
 for loopback endpoints. [DemoBank](demos.md) uses an embedded MCP service.
-Test the connection and inspect its advertised tools before using it in source.
 
 For an unauthenticated server, leave the bearer token field empty. For a server
 that accepts an externally provisioned bearer token, supply its environment
@@ -271,6 +322,51 @@ token in the environment that launches `stai`, and set
 keeps a copied or edited project definition from redirecting the credential.
 Saving or copying a project preserves the endpoint and variable name.
 The daemon reads the token only from its environment.
+
+### Discover a tool and its arguments
+
+**Inspect Tools** lists names, descriptions and input schemas. Smalltalk
+can read the same information. Each discovery message requests the current
+list from the server without invoking a tool.
+
+Try this in a source run or application callback with DemoBank staged.
+
+```smalltalk
+| bank schema |
+bank := MCP connectionNamed: 'DemoBank'.
+schema := JSONDecoder decode: (bank inputSchemaFor: 'statement').
+schema at: 'required'
+```
+
+The required arguments are `currency` and `months`. Inspect
+`schema at: 'properties'` for types and restrictions. The example server
+accepts USD and 12 months. A schema describes input structure. Consult the
+server documentation for side effects, authentication and result semantics.
+
+To explore an unfamiliar service, use `toolNames` for an OrderedCollection
+of Strings or `tools` for an OrderedCollection of Dictionaries in server
+order. Each dictionary contains `name`, `description` and `inputSchema`.
+The schema is already decoded. Use a single `tools` request for a menu.
+
+```smalltalk
+| bank |
+bank := MCP connectionNamed: 'DemoBank'.
+bank tools do: [:tool |
+    Transcript show: (tool at: 'name'), ' - ', (tool at: 'description'). Transcript cr].
+bank descriptionFor: 'statement'
+```
+
+`descriptionFor:` returns an empty String when the tool omits a description.
+An unknown name or failed discovery signals an error.
+
+For Kiwi, DemoTravel asks for `'search-flight'` with
+`inputSchemaFor:ifUnavailable:`. Its block receives a diagnostic String
+if discovery fails. The application supplies the schema text to its chosen
+model or agent and explicitly invokes the tool with the prepared arguments.
+
+For reusable access, write an Object subclass with domain methods and
+resolve the named connection inside each operation. The MCP service supplies
+transient handles. Keep these out of saved instance variables.
 
 An explicit Smalltalk call sends the named capability the supplied Dictionary
 and returns a JSONDocument representing the tool result. Use String keys for

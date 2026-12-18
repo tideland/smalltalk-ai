@@ -133,11 +133,11 @@ func (s *Service) BriefLearning(ref agent.Reference) (BriefLearning, error) {
 
 // CancelBriefLearning stops background work without changing the saved Learn switch.
 //
-// Implements: J-12@1/AC-07, J-14@1/AC-03.
+// Implements: J-12@1/AC-07, J-14@1/AC-03, J-17@1/AC-09.
 func (s *Service) CancelBriefLearning(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.project != nil && s.learningName == activeBriefID(s.project, name) && s.learningCancel != nil {
+	if !s.state.Application && s.project != nil && s.learningName == activeBriefID(s.project, name) && s.learningCancel != nil {
 		s.learningCancel()
 	}
 }
@@ -180,7 +180,7 @@ func excerpt(text string, limit int) string {
 
 // startLearning starts at most one buffered improvement request for the workspace.
 //
-// Implements: J-12@1/AC-07.
+// Implements: J-12@1/AC-07, J-17@1/AC-09.
 func (s *Service) startLearning(input *learningInput, run agent.Record) {
 	if input == nil {
 		return
@@ -246,7 +246,7 @@ func (s *Service) startLearning(input *learningInput, run agent.Record) {
 			s.learningState = "Learning failed because the model returned an error or invalid text."
 			return
 		}
-		if s.runner != nil {
+		if s.runner != nil || s.state.Application {
 			s.pendingLearned = &learnedRevision{input: input, text: text, origin: origin}
 			s.learningState = "Learning completed. The revision is pending project access."
 			return

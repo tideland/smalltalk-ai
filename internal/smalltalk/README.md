@@ -27,7 +27,9 @@ KeywordExpression := BinaryExpression (Keyword BinaryExpression)*
 BinaryExpression  := UnaryExpression (BinarySelector UnaryExpression)*
 UnaryExpression   := Primary Identifier*
 Primary      := Integer | Float | Symbol | String | true | false | nil | self | Identifier
-              | "(" Expression ")" | Block
+              | "(" Expression ")" | Block | Character | DynamicArray
+Character    := "$" CodePoint
+DynamicArray := "{" (Expression (Period Expression)* Period?)? "}"
 Block        := "[" BlockArguments? Temporaries? (Statement (Period Statement)* Period?)? "]"
 BlockArguments := ":" Identifier (":" Identifier)? "|"
 Workspace    := Temporaries? (Statement (Period | EndOfInput))*
@@ -268,6 +270,119 @@ after the integer part. Zero uses the automatic limit of 1024 steps.
 Nonfinite values cannot be converted. Use `asString` for exact ratios
 in JSON and parse those strings explicitly when decoding.
 
+## Printing and text streams
+
+`ReadStream`, `WriteStream` and `FileStream` share the abstract `Stream`
+protocol. Positions count Unicode code points from zero. Use `position:`
+to seek within the buffer and `reset` to return to its start. `contents`
+returns the entire buffer without moving the cursor. Writes replace
+existing characters at the cursor and extend the buffer as needed.
+`close` is idempotent. Access after close fails. Streams live only within
+the current run or callback. Save a String if the text must survive.
+
+```smalltalk
+| stream |
+stream := WriteStream new.
+stream nextPutAll: 'Booking '.
+stream nextPut: $€.
+stream space.
+stream print: (Decimal fromString: '42.00').
+stream lf.
+stream contents
+```
+
+`nextPut:` takes a Character, including a literal such as `$0`, `$ä` or
+`$😃`. The dollar sign consumes exactly the next Unicode code point, even
+a closing bracket inside a block. Named forms include `Character space`,
+`Character tab`, `Character cr` and `Character lf`. Output streams also
+accept `space`, `tab`, `cr`, `lf` and `crlf` as direct messages.
+`nextPutAll:` takes a String. For example, `$x asString` produces the
+one-character String `'x'`. Characters can be saved in a project.
+
+Send `print:` to a writable stream to invoke the object's `printOn:`
+method. Define it once on a class such as Booking to control both stream
+output and `printString` for that class and its subclasses.
+
+```smalltalk
+printOn: stream
+    stream nextPutAll: 'Booking '.
+    stream print: 42
+```
+
+With this method, `Booking new printString` returns `'Booking 42'`. The
+following Workspace expression returns the same text without exposing
+the temporary stream outside the block.
+
+```smalltalk
+String streamContents: [:stream | stream print: Booking new]
+```
+
+For raw data, use `asString` and `nextPutAll:`. For example, printing
+`'I''m'` includes surrounding quotes and doubles the apostrophe, while
+writing the String directly gives `I'm`. Printing a Character includes
+its dollar prefix. User-defined `asString` can provide a separate raw
+representation. Output streams hold at most 256 KiB of UTF-8. Recursive
+printers share the usual call-depth and execution limits.
+
+### Numeric and calendar output
+
+`printPaddedWith:to:` left-pads an integer to a minimum width of 0 through
+65,536 code points, counting the sign. Zero padding follows the minus
+sign. Other padding precedes it. Width counts code points, so combining
+marks and wide glyphs can occupy different numbers of display columns.
+`printStringBase:` accepts integer bases 2 through 36 and uses uppercase
+digits above nine.
+
+| Expression | Resulting text |
+| --- | --- |
+| `42 printPaddedWith: $0 to: 4` | `0042` |
+| `10000 printPaddedWith: $0 to: 4` | `10000` |
+| `-42 printPaddedWith: $0 to: 5` | `-0042` |
+| `255 printStringBase: 16` | `FF` |
+| `(1 / 8) printString` | `1/8` |
+| `(1 / 8) printShowingDecimalPlaces: 2` | `0.13` |
+| `0.125 printShowingDecimalPlaces: 2` | `0.12` |
+| `(Decimal fromString: '9.995') printShowingDecimalPlaces: 2` | `10.00` |
+
+`printShowingDecimalPlaces:` accepts 0 through 1,000 places. Integer,
+LargeInteger, Decimal and Fraction round exact values to nearest with
+ties away from zero. Float rounds the stored binary64 value to nearest
+with ties to even. Special Float values print as `NaN`, `+Inf` and
+`-Inf`. For another Decimal rounding policy, use
+`roundToScale:rounding:` before formatting. Printing leaves the original
+number unchanged. Numeric output uses a decimal point without grouping.
+
+Calendar `printString`, `asString` and stream output agree. Dates use
+`YYYY-MM-DD` and times use `HH:MM:SS` with up to nine fractional digits
+and no trailing fractional zeros. DateTime uses RFC 3339 in UTC, so
+`2024-03-01T01:00:00+02:00` prints as `2024-02-29T23:00:00Z`. Duration
+uses signed Go duration text such as `-1h30m0s` over the signed 64-bit
+nanosecond range. These representations are independent of host locale.
+
+### String interpolation
+
+`format:` accepts one-based decimal fields in an Array or OrderedCollection
+and named fields in a Dictionary with String keys. Dynamic arrays evaluate
+the expressions between braces from left to right. Prepare numbers and
+multiline fragments before interpolation.
+
+```smalltalk
+| fields |
+fields := Dictionary new.
+fields at: 'task' put: 'Summarize the bookings'.
+fields at: 'input' put: ('Booking {1} = {2} USD' format:
+    {42 printPaddedWith: $0 to: 4. (1 / 8) printShowingDecimalPlaces: 2}).
+'Task: {task}
+Input: {input}
+Return {{summary}}.' format: fields
+```
+
+Double a brace to insert it literally. A field must be an identifier or a
+positive index without leading zeros. Missing fields, zero, unmatched
+braces and expressions inside fields signal errors. Inserted values use
+`asString` and their text is never evaluated or expanded again. Both
+template and output are bounded to 256 KiB of UTF-8.
+
 ## Typed text reads
 
 Use `ReadStream on:` to process text returned by a model, agent or MCP tool.
@@ -292,7 +407,7 @@ the cursor unchanged. For example, `Float readFrom: stream ifFail: [ nil ]`
 returns nil on failure. In a loop, handle that case by stopping or advancing.
 
 Positions count Unicode code points from zero. Use `peek` to look ahead,
-`next` or `next:` to advance, and `upTo: ';'` to return text before the
+`next` or `next:` to advance, and `upTo: $;` or `upTo: ';'` to return text before the
 next semicolon and consume that separator. Use `position:`, `reset`,
 `atEnd`, `contents`, `upToEnd` and `close` on either stream. A ReadStream
 is read-only and lives for the current run.
@@ -533,8 +648,13 @@ available as deprecated compatibility messages.
 Inside a UI callback, send `hide` or `show` to a control and `refresh`
 to its panel to publish intermediate changes before a slow call. The
 Workbench serializes input while the callback runs. The callback has a
-90-second deadline. Services may time out earlier. Close and rerun after
-a callback error. See [DemoBank](../../docs/demos.md#demobank).
+90-second deadline. Services may time out earlier. A full-screen application retains verified changes after a failed callback.
+Ordinary panels need a fresh launch after a callback error. See [DemoBank](../../docs/demos.md#demobank).
+
+Use `button requires: #Agent` on a `UIButton` to make its visibility
+depend on the current ACP configuration as well as `show` and `hide`.
+The [application example](../../docs/internal-ui.md#adapt-a-button-to-agent-availability)
+responds to changes in Settings without rebuilding the grid.
 
 ## Agent Client Protocol
 
@@ -558,6 +678,12 @@ Agent and session handles cannot be saved as roots or class variables.
 Close sessions explicitly to release resources early.
 
 ### MCP tool schemas
+
+Send `toolNames` for an OrderedCollection of names or `tools` for
+Dictionaries in server order with name, description and decoded inputSchema.
+Send `descriptionFor:` with a tool name String to read its description.
+An unknown tool signals an error. Discovery never calls the tool.
+See the [DemoBank examples](../../docs/ai.md#discover-a-tool-and-its-arguments).
 
 Send `inputSchemaFor:` to an MCP connection with a tool name String to
 obtain its advertised input schema as JSON text. A missing tool signals

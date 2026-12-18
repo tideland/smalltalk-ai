@@ -54,7 +54,7 @@ func TestCounterReopen(t *testing.T) {
 
 // TestNumberClasses checks inherited method ownership before and after a project save.
 //
-// Verifies: J-16@12/AC-42, J-16@14/AC-51.
+// Verifies: J-16@12/AC-42, J-16@14/AC-51, J-17@1/AC-01, J-17@1/AC-22.
 func TestNumberClasses(t *testing.T) {
 	s := NewWithSourceExecution(nil)
 	defer s.Shutdown()
@@ -63,7 +63,7 @@ func TestNumberClasses(t *testing.T) {
 	for range 2 {
 		list, err := s.Classes()
 		check(t, err)
-		parents := map[string]string{"Number": "Object", "Integer": "Number", "LargeInteger": "Integer", "Decimal": "Number", "Float": "Number", "Fraction": "Number", "ReadStream": "Object"}
+		parents := map[string]string{"Number": "Object", "Integer": "Number", "LargeInteger": "Integer", "Decimal": "Number", "Float": "Number", "Fraction": "Number", "ReadStream": "Stream"}
 		for _, c := range list {
 			parent, ok := parents[c.Class]
 			if !ok {

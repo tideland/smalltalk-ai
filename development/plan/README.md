@@ -21,9 +21,12 @@ evidence. Original input versions remain in their established directories.
 | [J-13](J-13.md) | Extend Smalltalk applications and workbench feedback | Committed at `caf8634`; Go race and asset checks passed; browser verification incomplete |
 | [J-14](J-14.md) | Share Briefs, copy projects, and build interactive tools | Committed at `5dbc9ff`; Go race and frontend asset checks passed; browser verification blocked |
 | [J-15](J-15.md) | Add Workbench modes and external capabilities | Committed as `580c938` |
-| [J-16](J-16.md) | Add structured prompts, live model and ACP configuration, sessions, exact fractions and typed stream reads | Implemented for review, USD DemoBank, dated multi-currency conversion and live Kiwi test passed, browser walkthrough and local TCP passed, Chrome automation deferred |
-| [J-17](J-17.md) | Generate Smalltalk templates, format stream output and add a table calculator demo | Handover prepared, specification open |
+| [J-16](J-16.md) | Add structured prompts, live model and ACP configuration, sessions, exact fractions and typed stream reads | Committed at `df09e76`, USD DemoBank, dated multi-currency conversion and live Kiwi test passed, browser walkthrough and local TCP passed, Chrome automation deferred |
+| [J-17](J-17.md) | Interactive applications and language extensions | J-17@4 implemented, uncommitted. Go and asset checks passed. Live browser smoke checks passed, Chromium automation blocked |
+| [J-18](J-18.md) | Tables and numerical applications | Outline and initial handover |
+| [J-19](J-19.md) | Debugging and inspection | Outline and initial handover |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
+| [INC-0002](INC-0002.md) | Settings inside a running application | Implemented, uncommitted. Live browser smoke checks passed, Chromium automation blocked |
 
 The six titles are recovered from the original roadmap summary retained in the
 J-02 development history. J-01 through J-03 have concrete repository inputs and
@@ -36,6 +39,8 @@ a versioned source-execution/browser assignment and implementation evidence in
 [J-06-02](../runs/J-06-02.md) for follow-up scope and verification limits.
 The twelve INC examples in the original methodology discussion were illustrative
 and do not constitute an adopted backlog.
+
+## Maintaining the index
 
 For each new adopted identifier, add a record containing its intent, status,
 dependencies, specification/version, acceptance criteria (or an explicit outline

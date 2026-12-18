@@ -1,4 +1,4 @@
-// Package acp implements serialized ACP v1 text sessions over stdio.
+// Package acp implements serialized ACP v1 sessions over stdio.
 package acp
 
 import (
@@ -81,23 +81,68 @@ func Validate(list []Adapter) error {
 
 // Session owns one subprocess and processes one request at a time.
 //
-// Implements: J-16@4/AC-17.
+// Implements: J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20.
 type Session struct {
-	name   string
-	cmd    *exec.Cmd
-	input  io.WriteCloser
-	output io.ReadCloser
-	scan   *bufio.Scanner
-	serial int
-	id     string
-	write  sync.Mutex
-	once   sync.Once
+	name       string
+	cmd        *exec.Cmd
+	input      io.WriteCloser
+	output     io.ReadCloser
+	lines      chan []byte
+	stream     context.Context
+	stopStream context.CancelFunc
+	forms      bool
+	serial     int
+	id         string
+	write      sync.Mutex
+	once       sync.Once
 }
 
 // Open initializes a fresh session without exposing project paths or host tools.
 //
-// Implements: J-16@4/AC-15, J-16@4/AC-17.
+// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03.
 func Open(ctx context.Context, a Adapter) (*Session, error) {
+	s, err := initialize(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	response, err := s.request(ctx, "session/new", fields{"cwd": s.cmd.Dir, "mcpServers": []string{}}, nil, 0)
+	if err == nil && response.SessionID == "" {
+		err = errors.New("ACP missing session ID")
+	}
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.id = response.SessionID
+	return s, nil
+}
+
+// Probe checks a trusted adapter's ACP handshake in a disposable process.
+// It never opens a conversation, prompts the agent or tests model access.
+//
+// Implements: INC-0002/AC-03.
+func Probe(ctx context.Context, a Adapter) error {
+	if err := Validate([]Adapter{a}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s, err := initialize(ctx, a)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("ACP initialization interrupted: %w", ctx.Err())
+		}
+		return err
+	}
+	s.Close()
+	return nil
+}
+
+// initialize launches a restricted stdio process and negotiates ACP v1.
+// On success the caller owns the process and must close it.
+//
+// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03.
+func initialize(ctx context.Context, a Adapter) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -132,24 +177,42 @@ func Open(ctx context.Context, a Adapter) (*Session, error) {
 		os.RemoveAll(dir)
 		return nil, fmt.Errorf("cannot start ACP agent %s", a.Name)
 	}
-	s.scan = bufio.NewScanner(s.output)
-	s.scan.Buffer(nil, 1<<20)
-	response, err := s.request(ctx, "initialize", fields{"protocolVersion": 1, "clientCapabilities": fields{}, "clientInfo": fields{"name": "stai", "version": "1"}}, nil, 0)
+	s.lines = make(chan []byte, 4)
+	s.stream, s.stopStream = context.WithCancel(context.Background())
+	go s.readLines()
+	host, _ := ctx.Value(interactionKey{}).(Interaction)
+	caps := fields{}
+	s.forms = host.Ask != nil
+	if s.forms {
+		caps["elicitation"] = fields{"form": fields{}}
+	}
+	response, err := s.request(ctx, "initialize", fields{"protocolVersion": 1, "clientCapabilities": caps, "clientInfo": fields{"name": "stai", "version": "1"}}, nil, 0)
 	if err == nil && response.ProtocolVersion != 1 {
 		err = errors.New("ACP agent must support protocol version 1")
-	}
-	if err == nil {
-		response, err = s.request(ctx, "session/new", fields{"cwd": dir, "mcpServers": []string{}}, nil, 0)
-		s.id = response.SessionID
-		if err == nil && s.id == "" {
-			err = errors.New("ACP missing session ID")
-		}
 	}
 	if err != nil {
 		s.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// readLines keeps watching the adapter while a form awaits an answer. The queue
+// bounds prefetch and applies backpressure to a verbose process.
+//
+// Implements: J-17@1/AC-20.
+func (s *Session) readLines() {
+	defer close(s.lines)
+	defer s.stopStream()
+	scanner := bufio.NewScanner(s.output)
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		select {
+		case s.lines <- bytes.Clone(scanner.Bytes()):
+		case <-s.stream.Done():
+			return
+		}
+	}
 }
 
 // fields builds protocol objects with explicit wire names.
@@ -165,9 +228,9 @@ type result struct {
 	SessionID, StopReason string
 }
 
-// message decodes only relevant response, permission and update fields.
+// message decodes response, permission, elicitation and activity fields.
 //
-// Implements: J-16@4/AC-17.
+// Implements: J-16@4/AC-17, J-17@1/AC-18, J-17@1/AC-19.
 type message struct {
 	JSONRPC string
 	ID      json.RawMessage
@@ -175,10 +238,15 @@ type message struct {
 	Error   *struct{ Code int }
 	Result  *result
 	Params  struct {
-		SessionID string
-		Update    struct {
-			SessionUpdate string
-			Content       json.RawMessage
+		SessionID       string
+		Mode, Message   string
+		RequestedSchema json.RawMessage
+		RequestID       json.RawMessage
+		Update          struct {
+			SessionUpdate             string
+			Title, Status, ToolCallID string
+			Entries                   []struct{ Content, Status, Priority string }
+			Content                   json.RawMessage
 		}
 	}
 }
@@ -196,9 +264,9 @@ func (s *Session) send(m fields) error {
 	return nil
 }
 
-// request correlates replies while consuming bounded updates and denying agent requests.
+// request correlates replies and routes bounded updates and forms while denying permissions.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
 func (s *Session) request(ctx context.Context, method string, params fields, chunk func(string), limit int) (result, error) {
 	s.serial++
 	var empty result
@@ -219,8 +287,11 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 	if err := s.send(fields{"id": s.serial, "method": method, "params": params}); err != nil {
 		return empty, err
 	}
-	for remaining := 8 << 20; s.scan.Scan(); {
-		line := s.scan.Bytes()
+	remaining := 8 << 20
+	for line := range s.lines {
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
 		remaining -= len(line) + 1
 		var m message
 		if remaining < 0 || !utf8.Valid(line) || json.Unmarshal(line, &m) != nil || m.JSONRPC != "2.0" {
@@ -243,7 +314,16 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 		}
 		if m.ID != nil {
 			reply := fields{"id": m.ID}
-			if m.Method == "session/request_permission" {
+			if m.Method == "elicitation/create" {
+				if method != "session/prompt" {
+					return empty, errors.New("ACP form outside active turn")
+				}
+				a, err := s.elicit(ctx, m)
+				if err != nil {
+					return empty, err
+				}
+				reply["result"] = a
+			} else if m.Method == "session/request_permission" {
 				reply["result"] = fields{"outcome": fields{"outcome": "cancelled"}}
 			} else {
 				reply["error"] = fields{"code": -32601, "message": "Unsupported client method"}
@@ -253,11 +333,27 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 			}
 			continue
 		}
-		if m.Method != "session/update" || m.Params.SessionID != id || m.Params.Update.SessionUpdate != "agent_message_chunk" || chunk == nil {
+		if m.Method != "session/update" || m.Params.SessionID != id || chunk == nil {
+			continue
+		}
+		u := m.Params.Update
+		switch u.SessionUpdate {
+		case "agent_message_chunk":
+			// Only assistant chunks contribute to the reply.
+		case "plan", "tool_call", "tool_call_update":
+			host, _ := ctx.Value(interactionKey{}).(Interaction)
+			if host.Activity != nil {
+				u.Content = nil
+				if err := host.Activity(s.name, u); err != nil {
+					return empty, err
+				}
+			}
+			continue
+		default:
 			continue
 		}
 		var block struct{ Type, Text string }
-		if json.Unmarshal(m.Params.Update.Content, &block) != nil || block.Type != "text" {
+		if json.Unmarshal(u.Content, &block) != nil || block.Type != "text" {
 			return empty, errors.New("ACP requires text replies")
 		}
 		limit -= len(block.Text)
@@ -274,8 +370,15 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 
 // Complete streams only assistant text and refuses partial or cancelled turns.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-17@1/AC-18, J-17@1/AC-20.
 func (s *Session) Complete(ctx context.Context, text string, limit int, output func(string)) (string, error) {
+	host, _ := ctx.Value(interactionKey{}).(Interaction)
+	if host.Activity != nil {
+		if err := host.Activity(s.name, fields{"Status": "Working"}); err != nil {
+			s.Close()
+			return "", err
+		}
+	}
 	var answer strings.Builder
 	r, err := s.request(ctx, "session/prompt", fields{"sessionId": s.id, "prompt": []fields{{"type": "text", "text": text}}}, func(delta string) {
 		answer.WriteString(delta)
@@ -304,11 +407,16 @@ func (s *Session) abort() {
 
 // Close signals EOF and reaps the adapter before removing its temporary directory.
 //
-// Implements: J-16@4/AC-17.
+// Implements: J-16@4/AC-17, J-17@1/AC-20.
 func (s *Session) Close() {
 	s.once.Do(func() {
+		s.stopStream()
 		timer := time.AfterFunc(250*time.Millisecond, s.abort)
 		s.input.Close()
+		s.output.Close()
+		// Join the stdout reader before Wait releases the pipe.
+		for range s.lines {
+		}
 		s.cmd.Wait()
 		timer.Stop()
 		os.RemoveAll(s.cmd.Dir)

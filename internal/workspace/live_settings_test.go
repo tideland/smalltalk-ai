@@ -3,13 +3,15 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
@@ -19,10 +21,10 @@ import (
 
 // TestLiveSettings exercises the same defaults seen by running Smalltalk and a restarted host.
 //
-// Verifies: J-16@6/AC-24, J-16@6/AC-25, J-16@6/AC-26, J-16@6/AC-27.
+// Verifies: J-16@6/AC-24, J-16@6/AC-25, J-16@6/AC-26, J-16@6/AC-27, J-17@1/AC-08, J-17@1/AC-22.
 func TestLiveSettings(t *testing.T) {
 	const key = "ephemeral-test-token"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			t.Error("wrong credential")
 			w.WriteHeader(401)
@@ -49,14 +51,27 @@ data: {"type":"response.completed","response":{"status":"completed","output":[{"
 			t.Error(r.URL.Path)
 			w.WriteHeader(404)
 		}
-	}))
-	defer server.Close()
+	})
+	base := "http://127.0.0.1:8091/v1"
+	listener, listenErr := net.Listen("tcp4", "127.0.0.1:0")
+	if errors.Is(listenErr, syscall.EPERM) || errors.Is(listenErr, syscall.EACCES) {
+		t.Logf("Using in-process provider transport: %v", listenErr)
+		transport := http.DefaultTransport
+		defer func() { http.DefaultTransport = transport }()
+		http.DefaultTransport = fixtureTransport{handler: handler}
+	} else {
+		check(t, listenErr)
+		server := &http.Server{Handler: handler}
+		go func() { _ = server.Serve(listener) }()
+		defer server.Close()
+		base = "http://" + listener.Addr().String() + "/v1"
+	}
 	a := configureACP(t)
 	dir := t.TempDir()
 	s := NewWithSourceExecution(nil)
 	defer s.Shutdown()
 	check(t, s.ConfigureProviders(dir, ""))
-	base := server.URL + "/v1"
+
 	check(t, s.RegisterEndpoint("Local", base, key))
 	if s.RegisterEndpoint("Local", base+"/changed", key) == nil || s.RegisterEndpoint("Remote", "http://example.org", key) == nil {
 		t.Fatal("untrusted endpoint")
