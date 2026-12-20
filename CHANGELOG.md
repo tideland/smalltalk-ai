@@ -1,6 +1,30 @@
 # Changelog
 
-## [Unreleased] — J-17
+## [Unreleased] — J-18
+
+### Added
+
+- Navigate from the method breadcrumb to the current class or a superclass.
+  Command-click or Ctrl-click class names to open `yourself`.
+- Refresh the local executable and DemoBank starter with `make dist`.
+  The previous pair is backed up alongside the new build.
+
+- Stage DemoTableCalculator independently. Calculate offline, select stored
+  results by name and reuse exact values after saving and reopening.
+- Convert numeric text and numbers to exact or explicitly rounded Decimals.
+  Inspect the actual class with `className`.
+- Display typed rows with column and cell formatting in UITable. Select
+  with the mouse or keyboard, replace rows and clear the table.
+
+### Changed
+
+- DemoTableCalculator clears the entry fields and restores default types
+  and operation after success. Failed calculations retain the draft.
+
+- DemoBank displays right-aligned signed dollar amounts and shows booking
+  details offline when a row is selected.
+
+## J-17 — 2026-12-18 (`1058403`)
 
 ### Added
 

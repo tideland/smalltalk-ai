@@ -182,23 +182,44 @@ UTF-8 limit. Keep longer content in the project and show an excerpt.
 
 ## Present data
 
-A `UITable` takes an Array or OrderedCollection of Strings for the
-headers and for each row. Assigning headers clears previous rows.
-Choose how to format each value before adding it. Set `text:` to show
-instructions when the table is empty. The headers stay visible while
-scrolling. Tables support up to 32 columns and 1,024 rows, with 512 UTF-8
-bytes per cell.
+A `UITable` displays read-only rows. Set String headers, then configure
+one-based columns before adding rows. Arrays and OrderedCollections are
+accepted. The default display uses raw text or `asString`. A unary format
+block receives the typed field and returns text. Use `#left`, `#center`
+or `#right`. Per-cell overrides use parallel arrays with `nil` for inherited
+defaults. Formatters cannot mutate the table they are formatting.
 
 ```smalltalk
-| panel table |
-panel := UIPanel new.
-panel columns: 1 rows: 1.
-table := UITable new.
+| panel table status |
+panel := UIPanel new application.
+panel columns: 1 rows: 4.
+status := UIStatus new text: 'Select a booking'.
+table := UITable new text: 'Bookings'.
 table headers: { 'Booking'. 'USD' }.
-table addRow: { 'Rail ticket'. -42 printShowingDecimalPlaces: 2 }.
-panel add: table column: 1 row: 1 width: 1 height: 1.
+table column: 2 align: #right format: [:n | n printShowingDecimalPlaces: 2].
+table addRow: { 'Rail ticket'. '-42.00' asDecimal }.
+table addRow: { 'Share'. 1 / 3 }
+    formats: { nil. [:n | n printShowingDecimalPlaces: 3] }
+    alignments: { #center. nil }.
+table onSelect: [:index :fields | status text: (fields at: 2) asString].
+panel add: table column: 1 row: 1 width: 1 height: 3.
+panel add: status column: 1 row: 4 width: 1 height: 1.
 panel
 ```
+
+Select **Share** to read `1/3` even though the cell shows 0.333. The
+callback receives a one-based index and a fresh Array of the original
+objects. Only presentation data and row IDs reach the browser. Click or
+use Up, Down, Home, End, Enter or Space. Headers stay visible on scroll.
+Surviving rows retain identity across refreshes. `replaceRow: 1 with: fields`
+retires the old identity and clears that row's selection. `clearRows`
+keeps column definitions. Setting headers again resets the table.
+Invalid changes fail before publication. Limits are 32 columns, 1,024
+rows and 512 UTF-8 bytes per displayed field or header.
+
+Use `disable` and `enable` on text inputs, text areas, checkboxes, lists
+and dropdowns to retain inactive values. `DateTime now localShortString` shows host local time in 24-hour
+YY-MM-DD hh:mm:ss format. Saved DateTime values remain UTC.
 
 Use `UIMarkdown text:` on an instance to display a reply with headings,
 list items, bold spans, inline code and fenced code. HTML and links

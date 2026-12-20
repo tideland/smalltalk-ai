@@ -18,7 +18,7 @@ let sourceDefinition, activeMethodIndex=0, activeProtocol, selectedDiagnostic, o
 let transcriptText = "", modelOutputText = "";
 let propertiesContent, allMethodsContent;
 let technicalTests = [], technicalResults = [];
-let classes = [], selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, methodPath, extraProtocols = [];
+let classes = [], inheritedPreview, selectedBuiltin, builtinProtocol, builtinSelector, builtinReference, classList, methodPath, extraProtocols = [];
 const schema = "smalltalk-ai/source-query/v1";
 let baseline = {Kind:'query', Identifier:'example', Version:1, Text:''};
 let restoredDraft = false;
@@ -226,7 +226,7 @@ function changed() {
  }
 }
 function setBuffer(value, base = value, persist = true, draft = {}) {
- selectedBuiltin = undefined;
+ inheritedPreview = selectedBuiltin = undefined;
  showBriefEditor(false);
  suppress = true;
  fields.identifier.value = value.Identifier;fields.version.value = value.Version;
@@ -277,6 +277,7 @@ function makeState(doc, kind = 'method', onChange = changed, label = '') {
  return EditorState.create({doc,extensions});
 }
 function selectMethod(index, force = false) {
+ if(inheritedPreview){inheritedPreview=undefined;renderNavigation();}
  showBriefEditor(false);
  dock.getPanel('editor').api.setActive();
  if (force || index !== activeMethodIndex) {
@@ -311,12 +312,13 @@ async function loadClass(item) {
   documentProject = ProjectID;
   loadDefinitionDraft(revision);
  } else {
-  selectedBuiltin = undefined;
+  inheritedPreview = selectedBuiltin = undefined;
   showBriefEditor(false);
   renderNavigation();
  }
  dock.getPanel('browser').api.setActive();
  dock.getPanel('editor').api.setActive();
+ return true;
 }
 
 function normalizedDefinition(text) {
@@ -449,6 +451,7 @@ async function deleteMethod() {
  replaceMethods(sourceDefinition.methods.filter(item=>item!==method));
 }
 function replaceMethods(methods) {
+ inheritedPreview=undefined;
  sourceDefinition.methods = methods;
  activeMethodIndex = methods.findIndex(method=>method.protocol===activeProtocol);
  if (activeMethodIndex===-1) activeMethodIndex = 0;
@@ -499,7 +502,14 @@ function methodReferenceText({Header,Owner,Selector,Description}) {
 }
 function renderBuiltinReference() {
  const entries = selectedClassReference()?.Methods ?? [];
- if (builtinReference) builtinReference.dom.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin);
+ if (builtinReference) {
+  builtinReference.dom.closest('.editor-panel').classList.toggle('show-builtin-reference', !!selectedBuiltin || !!inheritedPreview);
+  builtinReference.dom.closest('#builtin-reference-panel').querySelector('strong').textContent=inheritedPreview ? 'Inherited from '+inheritedPreview.Owner : 'Built-in reference';
+  if(inheritedPreview){
+   if(builtinReference.state.doc.toString()!==inheritedPreview.text)builtinReference.setState(makeState(inheritedPreview.text,'method',null,'Inherited method'));
+   builtinReference.requestMeasure();
+  }
+ }
  if (!selectedBuiltin) return;
  showBriefEditor(false);
  const protocols = [...new Set(entries.map(entry => entry.Protocol))].sort((a,b)=>a.localeCompare(b));
@@ -507,17 +517,18 @@ function renderBuiltinReference() {
  const methods = entries.filter(entry => entry.Protocol === builtinProtocol).sort((a,b)=>a.Selector.localeCompare(b.Selector));
  if (!methods.some(entry => entry.Selector === builtinSelector)) builtinSelector = methods[0]?.Selector;
  protocolContent?.replaceChildren(...protocols.map(protocol => navigationButton(
-  protocol, protocol === builtinProtocol, () => {builtinProtocol = protocol; renderBuiltinReference();}
+  protocol, protocol === builtinProtocol, () => {inheritedPreview=undefined; builtinProtocol = protocol; renderNavigation();}
  )));
  methodsContent?.replaceChildren(...methods.map(method => navigationButton(
-  method.Selector, method.Selector === builtinSelector, () => {
+  method.Selector, !inheritedPreview && method.Selector === builtinSelector, () => {
+   inheritedPreview=undefined;
    builtinSelector = method.Selector;
-   renderBuiltinReference();
+   renderNavigation();
    dock.getPanel('editor').api.setActive();
   }
  )));
  const method = methods.find(entry => entry.Selector === builtinSelector);
- if (builtinReference) {
+ if (builtinReference && !inheritedPreview) {
   const text = method
    ? methodReferenceText(method)
    : selectedClassReference()?.Description ?? 'No runtime methods.';
@@ -656,8 +667,8 @@ async function inspectSavedExecution(Name) {
 }
 
 function showBriefEditor(visible) {
- if (visible && selectedBuiltin) {
-  selectedBuiltin = undefined;
+ if (visible && (selectedBuiltin || inheritedPreview)) {
+  inheritedPreview = selectedBuiltin = undefined;
   renderNavigation();
  }
  const panel = briefEditor?.dom.closest('.editor-panel');
@@ -871,9 +882,116 @@ function renderInspector() {
   ? `Executor ${inspectedAgent.Identifier}@${inspectedAgent.Version}\n\n${inspectedAgent.Text}` : '';
 }
 
+// Keep the path anchored to the displayed class, independent of tree scrolling.
+function revealClass() {
+ dock.getPanel('browser').api.setActive();
+ const selected=classList.querySelector('[aria-pressed="true"]');
+ if(!selected)return;
+ for(let branch=selected.closest('ul');branch && branch!==classList;branch=branch.parentElement.closest('ul')){
+  if(branch.hidden)branch.previousElementSibling.querySelector('.tree-toggle').click();
+ }
+ selected.scrollIntoView({block:'nearest',inline:'nearest'});
+ for(const list of [protocolContent,methodsContent]){
+  list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
+ }
+}
+
+function renderMethodPath(){
+ if(!methodPath)return;
+ const current=selectedClassReference() ?? (sourceDefinition && {
+  Class:sourceDefinition.class,Superclass:sourceDefinition.superclass
+ });
+ const method=sourceDefinition?.methods[activeMethodIndex];
+ const selector=inheritedPreview?.Selector ?? (selectedBuiltin ? builtinSelector : method?.selector);
+ const protocol=inheritedPreview?.Protocol ?? (selectedBuiltin ? builtinProtocol : method?.protocol);
+ const parents=methodPath.previousElementSibling;
+ parents.replaceChildren();
+ methodPath.replaceChildren();
+ if(!current){methodPath.textContent='Source';return;}
+ const seen=new Set([current.Class]);
+ for(let name=current.Superclass;name && !seen.has(name);){
+  seen.add(name);
+  const target=classes.find(item=>item.Class===name);
+  if(!target)break;
+  const button=document.createElement('button');
+  button.textContent=name;
+  button.onclick=()=>jumpToClass(target,selector);
+  parents.prepend(button,' › ');
+  name=target.Superclass;
+ }
+ const button=document.createElement('button');
+ button.textContent=current.Class;
+ button.title='Reveal in Classes';
+ button.setAttribute('aria-current','location');
+ button.onclick=revealClass;
+ methodPath.append(button);
+ for(const part of [protocol,selector])if(part)methodPath.append(' › '+part);
+}
+
+// Resolve an inherited yourself without creating a local method or editing its owner.
+async function previewYourself(target){
+ const seen=new Set();
+ for(let item=target;item && !seen.has(item.Class);item=classes.find(c=>c.Class===item.Superclass)){
+  seen.add(item.Class);
+  const entry=item.Methods?.find(m=>m.Selector==='yourself' && m.Owner===item.Class);
+  if(!entry)continue;
+  if(item.Builtin)return {...entry,text:methodReferenceText(entry)};
+  const revision=await api('read',{Revision:{Kind:'query',Identifier:item.Identifier,Version:item.Version}});
+  const method=JSON.parse(revision.Text).methods.find(m=>m.selector==='yourself');
+  return {...entry,text:method.source};
+ }
+}
+
+function jumpToClass(target, selector){
+ if(state.Borrowed)return;
+ const project=state.ID;
+ let jumped=false;
+ action(async()=>{
+  if(project!==state.ID || state.Borrowed)return;
+  if(!target.Builtin && (target.Class!==sourceDefinition?.class || documentProject!==project)){
+   if(!await loadClass(target))return;
+  }
+  showBriefEditor(false);
+  selectedBuiltin=target.Builtin ? target.Class : undefined;
+  inheritedPreview=undefined;
+  const entries=target.Builtin ? target.Methods ?? [] : sourceDefinition.methods.map((m,index)=>({
+   Selector:m.selector, Protocol:m.protocol, Owner:target.Class,index
+  }));
+  const own=name=>entries.find(m=>m.Owner===target.Class && m.Selector===name);
+  const entry=own(selector) ?? own('yourself');
+  if(entry && !target.Builtin){
+   activeProtocol=entry.Protocol;
+   selectMethod(entry.index);
+  }else if(entry){
+   builtinProtocol=entry.Protocol;
+   builtinSelector=entry.Selector;
+  }else{
+   const preview=await previewYourself(target);
+   if(project!==state.ID)return;
+   inheritedPreview=preview;
+  }
+  renderNavigation();
+  dock.getPanel('editor').api.setActive();
+  report('Opened '+target.Class+' » '+(entry?.Selector ?? inheritedPreview?.Selector ?? 'class')+'.');
+  jumped=true;
+ }).then(()=>{if(jumped && project===state.ID)revealClass();});
+}
+
+function enableClassLinks(view){
+ view.dom.addEventListener('mousedown',event=>{
+  if(event.button!==0 || !(event.metaKey || event.ctrlKey) || state.Borrowed)return;
+  const token=event.target.closest('.cm-st-class');
+  if(!token)return;
+  const target=classes.find(item=>item.Class===token.textContent);
+  if(!target)return;
+  event.preventDefault();
+  event.stopPropagation();
+  jumpToClass(target);
+ },true);
+}
+
 function renderNavigation() {
  const definition = sourceDefinition;
- if (methodPath) methodPath.textContent = [definition?.class,definition?.methods[activeMethodIndex]?.protocol,definition?.methods[activeMethodIndex]?.selector].filter(Boolean).join(' › ') || 'Source';
  renderProjectTree();
  const methods = selectedBuiltin ? [] : definition?.methods ?? [];
  const protocols = selectedBuiltin ? [] : [...new Set([...extraProtocols,...methods.map(method => method.protocol)])].sort((a,b)=>a.localeCompare(b));
@@ -895,6 +1013,7 @@ function renderNavigation() {
    visited.add(item.Class);
    const button = navigationButton(item.Class,item.Class===(selectedBuiltin ?? definition?.class),()=>{
     if (item.Builtin) {
+     inheritedPreview=undefined;
      if (selectedBuiltin !== item.Class) builtinProtocol = builtinSelector = undefined;
      selectedBuiltin = item.Class;
      renderNavigation();
@@ -902,7 +1021,7 @@ function renderNavigation() {
     } else if (item.Version) {
      action(()=>loadClass(item));
     } else {
-     selectedBuiltin = undefined;
+     inheritedPreview = selectedBuiltin = undefined;
      renderNavigation();
     }
    });
@@ -931,6 +1050,7 @@ function renderNavigation() {
     } else {
      for (const [id,item] of browserReferences) {
       const row = navigationButton(item.Class,selectedBuiltin===id,()=>{
+       inheritedPreview=undefined;
        selectedBuiltin = id;
        builtinProtocol = builtinSelector = undefined;
        renderNavigation();
@@ -952,6 +1072,7 @@ function renderNavigation() {
   if (!rows.length) classList.textContent = 'No classes';
  }
  renderBuiltinReference();
+ renderMethodPath();
  renderClassProperties();
  renderAllMethods();
  if (!selectedBuiltin) activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
@@ -961,12 +1082,12 @@ function renderNavigation() {
   browser.querySelector('#new-protocol').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-method').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#delete-protocol').disabled = !!selectedBuiltin || !activeProtocol || state.Borrowed;
-  browser.querySelector('#delete-method').disabled = !methods[activeMethodIndex] || methods[activeMethodIndex].protocol!==activeProtocol || state.Borrowed;
+  browser.querySelector('#delete-method').disabled = !!inheritedPreview || !methods[activeMethodIndex] || methods[activeMethodIndex].protocol!==activeProtocol || state.Borrowed;
  }
  if (selectedBuiltin) return;
  if (protocolContent) {
   protocolContent.replaceChildren(...protocols.map(protocol => navigationButton(
-   protocol, protocol === activeProtocol, () => {activeProtocol = protocol;renderNavigation();}
+   protocol, protocol === activeProtocol, () => {inheritedPreview=undefined;activeProtocol = protocol;renderNavigation();}
   )));
   if (!protocols.length) protocolContent.textContent = 'No protocols';
  }
@@ -974,7 +1095,7 @@ function renderNavigation() {
   const buttons = methods.map((method,index)=>({method,index}))
    .filter(({method})=>method.protocol===activeProtocol)
    .sort((a,b)=>a.method.selector.localeCompare(b.method.selector))
-   .map(({method,index})=>navigationButton(method.selector,index===activeMethodIndex,()=>selectMethod(index)));
+   .map(({method,index})=>navigationButton(method.selector,!inheritedPreview && index===activeMethodIndex,()=>selectMethod(index)));
   methodsContent.replaceChildren(...buttons);
   if (!buttons.length) methodsContent.textContent = 'No methods';
  }
@@ -1035,6 +1156,7 @@ function renderState(next, recover = true) {
  const accessChanged = state.Borrowed !== next.Borrowed;
  if (projectChanged) {
   showDiagnosticSource();
+  inheritedPreview=undefined;
   branchExpansion.clear();
   classes = [];
   technicalTests = [];
@@ -1537,11 +1659,11 @@ async function stageBrief() {
 }
 
 function editorPanel() {
- const content = element(`<div class="editor-toolbar"><strong id="method-path"></strong><button id="stage">Stage class changes</button><span id="buffer-state"></span></div>
+ const content = element(`<nav class="method-crumbs" aria-label="Class hierarchy"><span></span><strong id="method-path"></strong></nav><div class="editor-toolbar"><button id="stage">Stage class changes</button><span id="buffer-state"></span></div>
  <div id="editor"></div><div id="builtin-reference-panel"><div class="editor-toolbar"><strong>Built-in reference</strong><button id="leave-builtin-reference">Back to editor</button></div><div id="builtin-reference"></div></div><div id="brief-editor-panel"><div class="editor-toolbar"><strong id="brief-editor-title"></strong><button id="brief-stage">Stage Brief revision</button><button id="leave-brief-editor">Back to source</button></div><div id="brief-text"></div></div>`);
  builtinReference = new EditorView({state:makeState('','method',null,'Built-in method reference'),parent:content.querySelector('#builtin-reference')});
  content.querySelector('#leave-builtin-reference').onclick = () => {
-  selectedBuiltin = undefined;
+  inheritedPreview = selectedBuiltin = undefined;
   renderNavigation();
   editor.focus();
  };
@@ -1552,6 +1674,8 @@ function editorPanel() {
  content.classList.add('editor-panel');
  bufferStatus=content.querySelector('#buffer-state');
  editor=new EditorView({state:makeState(''),parent:content.querySelector('#editor')});
+ enableClassLinks(editor);
+ enableClassLinks(builtinReference);
 
 	content.querySelector('#stage').onclick=()=>action(async()=>{
   if(!state.ID || documentProject!==state.ID)throw Error('This buffer belongs to a different project. Close the document before staging in this project.');
@@ -1957,9 +2081,10 @@ function renderTable(cell,control,label){
  const table=document.createElement('table');
  table.setAttribute('aria-label',label);
  const header=table.createTHead().insertRow();
- for(const text of control.Items??[]){
+ for(const [i,text] of (control.Items??[]).entries()){
   const th=document.createElement('th');
   th.scope='col';
+  th.style.textAlign=control.Alignments?.[i]||'left';
   th.textContent=text;
   header.append(th);
  }
@@ -1969,9 +2094,35 @@ function renderTable(cell,control,label){
   cell.colSpan=control.Items?.length||1;
   cell.textContent=control.Text;
  }
- for(const row of control.Table??[]){
+ const rows=control.Table??[];
+ const selected=control.RowIDs?.indexOf(control.Value)??-1;
+ if(control.Editable)table.setAttribute('role','grid');
+ for(const [index,row] of rows.entries()){
   const tr=body.insertRow();
-  for(const text of row)tr.insertCell().textContent=text;
+  for(const [i,text] of row.entries()){
+   const td=tr.insertCell();
+   td.style.textAlign=control.CellAlignments?.[index]?.[i]||'left';
+   td.textContent=text;
+  }
+  if(!control.Editable)continue;
+  tr.dataset.control=control.ID;
+  tr.dataset.choice=control.RowIDs[index];
+  tr.tabIndex=index===Math.max(0,selected)?0:-1;
+  tr.setAttribute('aria-selected',String(index===selected));
+  tr.onclick=()=>{
+   tr.focus({preventScroll:true});
+   sendInteraction(control.ID,tr.dataset.choice);
+  };
+  tr.onkeydown=event=>{
+   const target={ArrowUp:index-1,ArrowDown:index+1,Home:0,End:rows.length-1,Enter:index,' ':index}[event.key];
+   if(target===undefined)return;
+   event.preventDefault();
+   const next=body.rows[target];
+   if(next&&!interactionPending){
+    next.scrollIntoView({block:'nearest',inline:'nearest'});
+    next.click();
+   }
+  };
  }
  cell.append(table);
 }
@@ -2138,6 +2289,7 @@ function renderCell(control){
  case 'UIDropdown':{
   const select=document.createElement('select');
   if(control.Kind==='UIList')select.size=Math.min(8,(control.Items?.length??0)+1);
+  select.disabled=control.Disabled;
   select.dataset.control=control.ID;
   select.setAttribute('aria-label',label);
   select.append(new Option('Select an item','',true,true));
@@ -2164,6 +2316,7 @@ function renderCell(control){
    input.value=control.Value;
    cell.append(input);
   }
+  input.disabled=control.Disabled;
   input.dataset.control=control.ID;
   input.setAttribute('aria-label',label);
   if(control.Editable)input.onchange=()=>sendInteraction(control.ID,'');
@@ -2531,7 +2684,7 @@ async function launchWorkspaceUI() {
  renderInteraction(await api('launch-ui',{Revision:{Text},Query}));
 }
 
-function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState('','workspace'),parent:content.querySelector('#workspace-editor')});workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
+function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState('','workspace'),parent:content.querySelector('#workspace-editor')});enableClassLinks(workspaceEditor);workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
 function renderTranscript(text) {
  transcriptText = text;
  const output = document.querySelector('#transcript-output');
@@ -3216,6 +3369,12 @@ const onDemo = (id, handler) => {
   action(handler);
  };
 };
+onDemo('calculator',async()=>{
+ await api('stage-calculator');
+ await refresh();
+ selectProjectView('run');
+ report('DemoTableCalculator staged. Run DemoTableCalculator to begin.');
+});
 onDemo('bank',async()=>{
  await api('stage-bank');
  await refresh();

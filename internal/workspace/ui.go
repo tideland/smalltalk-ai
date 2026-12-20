@@ -350,14 +350,14 @@ func (s *Service) finishUI(edits *briefEdits, rollback func(), previousWrite *fi
 
 // uiClassReferences describes transient classes without adding them to snapshots.
 //
-// Implements: J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, J-17@1/AC-17, J-17@1/AC-22, INC-0002/AC-05, J-17@3/AC-25.
+// Implements: J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, J-17@1/AC-17, J-17@1/AC-22, INC-0002/AC-05, J-17@3/AC-25, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-06, J-18@1/AC-17.
 func uiClassReferences() []ClassRevision {
 	return []ClassRevision{
 		{Class: "UI", Superclass: "Object", Builtin: true, Methods: fileReferences("UI",
-			[]string{"appearance", "show", "hide", "text: label", "foreground: color", "background: color"})},
+			[]string{"appearance", "enable", "disable", "show", "hide", "text: label", "foreground: color", "background: color"})},
 		{Class: "UIPanel", Superclass: "UI", Builtin: true, Methods: fileReferences("UIPanel",
 			[]string{"layout", "application", "direct", "close", "save", "refresh", "paddingX: horizontal y: vertical", "columns: columns rows: rows", "add: control column: column row: row width: width height: height"})},
-		{Class: "UITable", Superclass: "UI", Builtin: true, Methods: fileReferences("UITable", []string{"rows", "headers: fields", "addRow: fields"})},
+		{Class: "UITable", Superclass: "UI", Builtin: true, Methods: fileReferences("UITable", []string{"rows", "headers: fields", "addRow: fields", "column: index align: direction format: block", "addRow: fields formats: blocks alignments: directions", "replaceRow: index with: fields", "clearRows", "onSelect: block"})},
 		{Class: "UITextArea", Superclass: "UI", Builtin: true, Methods: fileReferences("UITextArea", []string{"accessing", "value", "value: text", "onChange: block"})},
 		{Class: "UISource", Superclass: "UI", Builtin: true, Methods: fileReferences("UISource", []string{"accessing", "value", "value: source", "onChange: block"})},
 		{Class: "UICheckbox", Superclass: "UI", Builtin: true, Methods: fileReferences("UICheckbox", []string{"accessing", "value", "value: stateString", "onChange: block"})},

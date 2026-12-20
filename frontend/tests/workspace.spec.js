@@ -703,7 +703,7 @@ test('J-13 Settings and run feedback show the active run and failure diagnostic'
  await create(page);
  const menu = page.locator('#demos-menu');
  await menu.locator('summary').click();
- await expect(menu.getByRole('button')).toHaveText(['Stage DemoBank']);
+ await expect(menu.getByRole('button')).toHaveText(['Stage DemoBank','Stage DemoTableCalculator']);
  await menu.locator('summary').click();
  await settings(page,'Run Status');
  await page.evaluate(() => {
@@ -1225,4 +1225,114 @@ test('J-17 colours Workspace code and clears corrected syntax errors',async({pag
  await page.keyboard.insertText('true ifTrue: [');
  await page.keyboard.press('Enter');
  await expect.poll(()=>page.evaluate(()=>workspaceUI.workspaceEditor.state.doc.toString())).toBe('true ifTrue: [\n    ');
+});
+
+test('J-18 typed calculator preserves selection, drafts and history',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoTableCalculator');
+ await page.getByLabel('Entry point').selectOption({label:'DemoTableCalculator run'});
+ await page.locator('#run-source').click();
+ const app=page.getByRole('dialog',{name:'DemoTableCalculator'});
+ const field=name=>app.getByLabel(name,{exact:true});
+ const rows=app.locator('tbody tr[aria-selected]');
+ const choose=async(name,value)=>{
+  if(await field(name).inputValue()===value)return;
+  await field(name).selectOption(value);
+  await expect(app.locator('.interaction-grid')).not.toHaveAttribute('inert','');
+  await expect(field(name)).toHaveValue(value);
+ };
+ const execute=async(name,a,first,op,b,second,output,expected)=>{
+  await choose('Operation',op);
+  await choose('Left type',first);
+  await field('Reference').fill(name);
+  await field('Left value').fill(a);
+  if(op==='Convert'){
+   await expect(field('Right value')).toBeDisabled();
+   await expect(field('Right type')).toBeDisabled();
+  }else{
+   await choose('Right type',second);
+   await field('Right value').fill(b);
+  }
+  await choose('Result type',output);
+  const count=await rows.count();
+  await app.getByText('EXECUTE AS',{exact:true}).click();
+  if(expected===null){
+   await expect(app.getByRole('alert')).toContainText(/zero/i);
+   await expect(field('Reference')).toHaveValue(name);
+   await expect(rows).toHaveCount(count);
+   return;
+  }
+  await expect(rows).toHaveCount(count+1);
+  await expect(rows.last().locator('td').last()).toHaveText(expected);
+  for(const [label,value] of Object.entries({
+   Reference:'','Left value':'','Left type':'String',Operation:'Add',
+   'Right value':'','Right type':'String','Result type':'Automatic'
+  })){
+   await expect(field(label)).toBeEnabled();
+   await expect(field(label)).toHaveValue(value);
+  }
+ };
+ await execute('price','12.5','String','Add','150','Decimal','Float','162.5');
+ await execute('total','$price','Decimal','Multiply','10','Integer','Decimal','1625.00');
+ await execute('','$total','Decimal','Divide','3','Integer','Fraction','1625/3');
+ await execute('','$1','Fraction','Convert','','','Decimal','541.67');
+ await rows.nth(1).click();
+ await expect(rows.nth(1)).toHaveAttribute('aria-selected','true');
+ await rows.nth(1).press('ArrowDown');
+ await expect(rows.nth(2)).toHaveAttribute('aria-selected','true');
+ await expect(rows.nth(2)).toBeFocused();
+ await expect(field('Left value')).toHaveValue('$1');
+ await execute('','$1','Fraction','Multiply','3','Integer','Automatic','1625');
+ await execute('','9223372036854775807','Integer','Add','1','Integer','Automatic','9223372036854775808');
+ await execute('','$3','Integer','Convert','','','String','1625');
+ await execute('retry','4','Integer','Divide','0','Integer','Automatic',null);
+ await execute('retry','4','Integer','Divide','2','Integer','Automatic','2');
+ // The minimum grid height can accommodate eight rows without scrolling.
+ for(let count=9;count<=24;count++){
+  await field('Left value').fill(String(count));
+  await field('Right value').fill('1');
+  await app.getByText('EXECUTE AS',{exact:true}).click();
+  await expect(rows).toHaveCount(count);
+ }
+ await page.setViewportSize({width:640,height:420});
+ await rows.first().press('End');
+ await expect(rows.last()).toHaveAttribute('aria-selected','true');
+ await expect(rows.last()).toBeFocused();
+ await expect.poll(()=>app.locator('.reader').evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+ await app.getByText('Clear history',{exact:true}).click();
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ await expect(rows).toHaveCount(24);
+});
+
+test('J-18 class links reveal the current class and follow overrides',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoTableCalculator');
+ await mode(page,'Classes');
+ await classBrowser(page).click();
+ const tree=page.getByRole('list',{name:'Class tree'});
+ const button=(scope,name)=>scope.getByRole('button',{name,exact:true});
+ const path=page.getByRole('navigation',{name:'Class hierarchy'});
+ await button(tree,'Expand Demo').click();
+ await button(tree,'DemoTableCalculator').click();
+ await expect(path).toHaveText('Object › Demo › DemoTableCalculator › interface › run');
+ const reference=page.locator('#editor .cm-st-class').filter({hasText:/^DemoCalculator$/});
+ await reference.click();
+ await expect(path).toContainText('DemoTableCalculator');
+ await reference.click({modifiers:['ControlOrMeta']});
+ await expect(path).toHaveText('Object › Demo › DemoCalculator › accessing › yourself');
+ await expect(page.getByText('Inherited from Object',{exact:true})).toBeVisible();
+ await button(tree,'Collapse Demo').click();
+ await button(path,'DemoCalculator').click();
+ await expect(button(tree,'DemoCalculator')).toBeInViewport();
+ await button(path,'Demo').click();
+ await expect(path).toHaveText('Object › Demo › accessing › yourself');
+ await button(tree,'Expand Number').click();
+ await button(tree,'Float').click();
+ await button(page.locator('#protocols'),'converting').click();
+ await button(page.locator('#methods'),'asInteger').click();
+ await button(path,'Number').click();
+ await expect(path).toHaveText('Object › Number › converting › asInteger');
+ await expect(page.locator('#builtin-reference')).toContainText('runtime (Number)');
 });

@@ -2,7 +2,7 @@ package workspace
 
 // uiMethodHelp explains the arguments, results and callback behavior of a UI message.
 //
-// Implements: J-17@3/AC-25.
+// Implements: J-17@3/AC-25, J-18@1/AC-17.
 func uiMethodHelp(class, selector string) string {
 	switch selector {
 	case "show":
@@ -45,10 +45,20 @@ func uiMethodHelp(class, selector string) string {
 		return "Define the grid before adding controls. Both dimensions must be integers from 1 to 48. For example, panel columns: 3 rows: 5."
 	case "add:column:row:width:height:":
 		return "Place an unattached control at a one-based column and row. Width and height count cells. The rectangle must fit the grid without overlapping another control."
+	case "enable", "disable":
+		return "Enable or disable input on a text input, text area, checkbox, list or dropdown without clearing its value."
+	case "column:align:format:":
+		return "Before adding rows set a one-based column to #left, #center or #right and a unary display block or nil."
+	case "addRow:formats:alignments:":
+		return "Append typed fields with parallel display blocks and alignments. Use nil to inherit each column default."
+	case "replaceRow:with:":
+		return "Replace a one-based row and clear its selection. Other rows retain their identity."
+	case "clearRows":
+		return "Remove all rows and selection while retaining column definitions."
 	case "headers:":
 		return "Set 1 to 32 column titles and clear existing rows. Pass an Array or OrderedCollection of Strings, for example table headers: { 'Date'. 'Amount' }."
 	case "addRow:":
-		return "Append an Array or OrderedCollection with one String per column. Set headers first. A table holds up to 1024 rows and each cell accepts up to 512 UTF-8 bytes."
+		return "Append an Array or OrderedCollection with one typed value per column. Set headers first. A table holds up to 1024 rows and each cell accepts up to 512 UTF-8 bytes."
 	case "value":
 		switch class {
 		case "UICheckbox":
@@ -96,6 +106,9 @@ func uiMethodHelp(class, selector string) string {
 		}
 		return "Append a distinct nonempty String label of up to 256 UTF-8 bytes. The control accepts up to 128 labels."
 	case "onSelect:":
+		if class == "UITable" {
+			return "Register [:index :fields | ...] to receive a one-based row number and a typed Array."
+		}
 		if class == "UITree" {
 			return "Register a one-argument block that receives the full path of a leaf selected by the user."
 		}

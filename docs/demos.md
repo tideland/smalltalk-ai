@@ -1,5 +1,54 @@
 # Demo applications
 
+## DemoTableCalculator
+
+Open a fresh project, choose **Demos → Stage DemoTableCalculator**, select
+**DemoTableCalculator run** in Run Status and click **Run**. No model,
+agent or service is required. Choose **EXECUTE AS** to append each row.
+After a successful calculation the reference and both operands clear.
+Both operand types return to String, the operation to Add and the result
+type to Automatic. Decimal scale and rounding stay unchanged.
+Scroll horizontally on narrow screens. The two settings below the inputs
+apply only to explicit Decimal output. The defaults are scale 2 and half-even.
+
+| Reference | Left | Type | Operation | Right | Type | Output | Result |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| price | 12.5 | String | Add | 150 | Decimal | Float | 162.5 |
+| total | $price | Decimal | Multiply | 10 | Integer | Decimal | 1625.00 |
+| blank | $total | Decimal | Divide | 3 | Integer | Fraction | 1625/3 |
+| blank | $1 | Fraction | Convert | — | — | Decimal | 541.67 |
+| blank | $1 | Fraction | Multiply | 3 | Integer | Automatic | 1625 |
+| blank | 9223372036854775807 | Integer | Add | 1 | Integer | Automatic | 9223372036854775808 |
+| blank | $3 | Integer | Convert | — | — | String | 1625 |
+| retry | 4 | Integer | Divide | 0 then 2 | Integer | Automatic | Error, then 2 |
+
+Leave “blank” references empty for consecutive IDs starting at 1. Named
+references begin with a letter and continue with letters, digits or
+underscores. Case matters. Click a row or use the arrow keys to fill the
+left operand and clear the name. Either operand accepts a dollar reference.
+The table shows the host's local time and the actual class. Automatic keeps
+the native result. Integer and LargeInteger both follow magnitude.
+
+The calculator resolves references, converts operands and then evaluates
+the chosen operation. For arithmetic a single String follows its numeric
+partner. Two Strings are parsed independently as integer, ratio, fixed
+decimal or exponent-bearing Float. **Convert** skips arithmetic. Unary
+operations ignore the disabled controls. Power uses integer exponents for
+exact bases. Remainder uses the integer protocol. Invalid input leaves the
+draft available for correction. **Clear history** requires confirmation.
+
+Choose **Done** and save the staged project. Reopen and try `$1` again.
+For a saved project named Calculator, launch directly with
+`stai --data-dir ./smalltalk-data --project Calculator --run --entry DemoTableCalculator`.
+Save during direct use to checkpoint work. Closing saves later changes.
+The history contains the original inputs, choices, timestamp and typed
+result. Each launch creates new controls and callbacks.
+
+Inspect `DemoCalculator` for arithmetic and history, `DemoTableCalculator`
+for controls and `DemoCalculatorTest` for the widget-free walkthrough.
+Run the latter in **Run Status → Technical tests**. To reproduce the demo,
+stage those classes and their `Demo` superclass in another fresh project.
+
 ## DemoBank
 
 In an open Workbench project choose **Demos → Stage DemoBank**. For a
@@ -26,7 +75,10 @@ on each question, the structured bookings and question.
    strings. `JSONDecoder` reads the reply. The demo checks the count,
    dates, nonblank descriptions and two decimal places.
 4. After “Done, 120 bookings processed”, inspect the scrollable **Date**,
-   **Booking** and **USD** columns on the left. The savings balance appears
+   **Booking** and **USD** columns on the left. Click a row or use
+   the arrow keys to see its date, description and Decimal amount in the
+   status area. Signed USD values use two places. Selection works offline
+   on a reopened statement and leaves the imported data unchanged. The savings balance appears
    at the top. On the **Questions** tab, enter “All car bookings” and
    click **Ask**. `DemoAnalyst` first asks the model to identify the
    target currency, then sends a separate Prompt with the booking data.

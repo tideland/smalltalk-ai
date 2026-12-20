@@ -243,7 +243,7 @@ func TestApplicationMetadata(t *testing.T) {
 
 // TestApplicationExamples runs the published Workspace examples and switches the documented Notes tabs.
 //
-// Verifies: J-17@1/AC-07, J-17@1/AC-08, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, J-17@1/AC-17, J-17@1/AC-22, INC-0002/AC-05.
+// Verifies: J-17@1/AC-07, J-17@1/AC-08, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, J-17@1/AC-17, J-17@1/AC-22, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-17.
 func TestApplicationExamples(t *testing.T) {
 	t.Setenv("STAI_ACP_AGENTS", "")
 	examples := func(name string) []string {

@@ -3,15 +3,20 @@
 ## Give each user a working copy
 
 From the repository root, build a matching executable and saved initial project.
-Choose a fresh output directory for each build.
+Run `npm ci --prefix frontend` once if frontend dependencies are missing.
+Use `make dist` for repeat builds. It rebuilds the frontend, executable and
+DemoBank starter, then backs up the previous pair under
+`dist/before-update.XXXXXX/` before replacing them. Launch scripts and
+other project files stay in place.
 
 ```sh
-make distribution
+make dist
 ```
 
 The two files are `dist/stai` and `dist/DemoBank.db`. The latter contains
 [DemoBank](demos.md#demobank) classes, Briefs and MCP definitions. To build
-another pair, run `make distribution DIST_DIR=dist-next`. To create just
+another pair from existing embedded assets in a fresh directory, run
+`make distribution DIST_DIR=dist-next`. To create just
 the starter from an installed binary, run
 `stai --export-demobank DemoBank.db`. Export refuses an existing file.
 

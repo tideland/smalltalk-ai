@@ -20,7 +20,7 @@ import (
 
 // TestBankInteraction drives real MCP requests and both Prompt builders with deterministic model replies.
 //
-// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05.
+// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16.
 func TestBankInteraction(t *testing.T) {
 	t.Run("Model", func(t *testing.T) { checkBank(t, false, false) })
 	t.Run("Agent", func(t *testing.T) { checkBank(t, true, false) })
@@ -38,7 +38,7 @@ func TestBankKiwi(t *testing.T) {
 
 // checkBank exercises the documented choice of analyst after reopening the project.
 //
-// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05.
+// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16.
 func checkBank(t *testing.T, useAgent, live bool) {
 	if useAgent {
 		configureACP(t)
@@ -121,6 +121,9 @@ func checkBank(t *testing.T, useAgent, live bool) {
 	check(t, s.ConfigureProviders(filepath.Dir(path), ""))
 	check(t, s.Open(path, true))
 	check(t, s.StageBank(s.Snapshot().ID))
+	if !useAgent {
+		path = recreateDemo(t, s, path)
+	}
 	if useAgent {
 		rev, ok, err := s.Revision("query", "DemoAnalyst", 1)
 		check(t, err)
@@ -164,7 +167,11 @@ func checkBank(t *testing.T, useAgent, live bool) {
 		t.Fatal("missing statement table", table.Items, len(table.Table))
 	}
 	for i, row := range rows {
-		if !slices.Equal(table.Table[i], []string{row["date"], row["text"], row["amount"]}) {
+		amount := "+$" + row["amount"]
+		if strings.HasPrefix(row["amount"], "-") {
+			amount = "-$" + row["amount"][1:]
+		}
+		if table.CellAlignments[i][2] != "right" || !slices.Equal(table.Table[i], []string{row["date"], row["text"], amount}) {
 			t.Fatal(i, table.Table[i], row)
 		}
 	}
@@ -324,6 +331,11 @@ func checkBank(t *testing.T, useAgent, live bool) {
 	check(t, err)
 	if calls != priorCalls || len(v.Children[3].Table) != 120 || v.Children[5].Text != "Savings $1860.00" || !slices.Equal(v.Children[3].Table[2], table.Table[2]) || v.Children[4].Children[0].Children[0].Value != "" {
 		t.Fatal("reopen did not restore just the statement and savings")
+	}
+	v, err = s.DispatchUI(t.Context(), v.ID, v.Children[3].ID, v.Children[3].RowIDs[2], nil)
+	check(t, err)
+	if calls != priorCalls || !strings.Contains(v.Children[1].Text, rows[2]["text"]) || !slices.Equal(v.Children[3].Table[2], table.Table[2]) {
+		t.Fatal("offline selection changed bookings or called a service")
 	}
 	if v.Children[4].Children[1].Children[4].Hidden {
 		t.Fatal("missing agent after reopen")

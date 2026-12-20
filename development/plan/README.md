@@ -22,11 +22,11 @@ evidence. Original input versions remain in their established directories.
 | [J-14](J-14.md) | Share Briefs, copy projects, and build interactive tools | Committed at `5dbc9ff`; Go race and frontend asset checks passed; browser verification blocked |
 | [J-15](J-15.md) | Add Workbench modes and external capabilities | Committed as `580c938` |
 | [J-16](J-16.md) | Add structured prompts, live model and ACP configuration, sessions, exact fractions and typed stream reads | Committed at `df09e76`, USD DemoBank, dated multi-currency conversion and live Kiwi test passed, browser walkthrough and local TCP passed, Chrome automation deferred |
-| [J-17](J-17.md) | Interactive applications and language extensions | J-17@4 implemented, uncommitted. Go and asset checks passed. Live browser smoke checks passed, Chromium automation blocked |
-| [J-18](J-18.md) | Tables and numerical applications | Outline and initial handover |
+| [J-17](J-17.md) | Interactive applications and language extensions | J-17@4 committed at `1058403`. Go and asset checks passed. Live browser smoke checks passed, Chromium automation blocked |
+| [J-18](J-18.md) | Tables and numerical applications | J-18@1 implemented locally, live calculator walkthrough passed, review pending, uncommitted |
 | [J-19](J-19.md) | Debugging and inspection | Outline and initial handover |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
-| [INC-0002](INC-0002.md) | Settings inside a running application | Implemented, uncommitted. Live browser smoke checks passed, Chromium automation blocked |
+| [INC-0002](INC-0002.md) | Settings inside a running application | Committed at `1058403`. Live browser smoke checks passed, Chromium automation blocked |
 
 The six titles are recovered from the original roadmap summary retained in the
 J-02 development history. J-01 through J-03 have concrete repository inputs and

@@ -317,8 +317,8 @@ behavior and its tests independently.
 
 ## Application roadmap
 
-J-16 was committed at `df09e76`. [J-17@4](jobs/J-17@4.md) is implemented
-in the working tree. CodeMirror handles presentation and indentation.
+J-16 was committed at `df09e76`. [J-17@4](jobs/J-17@4.md) was committed
+at `1058403`. CodeMirror handles presentation and indentation.
 A stateless parser check accepts drafts without executing project code. See the [run](runs/J-17-01.md) for verification limits.
 [ADR-09@1](decisions/ADR-09@1.md) defines exclusive internal
 application ownership, automatic staging on Workbench return and saving
@@ -333,5 +333,6 @@ lock while the synchronous callback waits. Unattended entries decline
 to advertise form support. Standard Smalltalk printing replaces the
 proposed formatting mask. Character is durable and streams are transient.
 
-[J-18](plan/J-18.md) extends tables and numerical workflows.
-[J-19](plan/J-19.md) addresses debugging and inspection. Both are outlines.
+[J-18](plan/J-18.md) implements public conversions and typed tables for DemoBank and
+DemoTableCalculator under [ADR-10@1](decisions/ADR-10@1.md). The runtime retains typed fields and sends display text and stable row IDs to the browser. Calculator history and operations live in editable project methods.
+[J-19](plan/J-19.md) addresses debugging and inspection. It remains an outline.

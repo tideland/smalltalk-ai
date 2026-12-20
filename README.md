@@ -7,8 +7,13 @@ application in the same local runtime.
 
 **Pre-beta projects** can break across builds when classes or methods change.
 Save and reopen projects with the same build. Start a fresh project for
-the current demo. If STAI reports invalid provider settings after an update,
+either current demo. If STAI reports invalid provider settings after an update,
 move the old `.providers.json` out of the data directory and register providers again.
+
+For an offline introduction, choose **Demos → Stage DemoTableCalculator**
+and run **DemoTableCalculator run**. [Calculate with named results](docs/demos.md#demotablecalculator),
+reuse exact ratios and compare [numeric conversions](internal/smalltalk/README.md#conversion-matrix).
+Both demos are editable Smalltalk applications using the same [read-only table](docs/internal-ui.md#present-data).
 
 Try [DemoBank](docs/demos.md#demobank) to fetch a fictional statement over
 MCP, extract 120 bookings with two Briefs and ask questions in a full-screen application.
@@ -69,7 +74,7 @@ To launch an independent copy of the bundled application from a fresh build,
 run the following commands from the repository root.
 
 ```sh
-make distribution
+make dist
 ./dist/stai --data-dir ./smalltalk-data --project Travel --copy-from ./dist/DemoBank.db --run
 ```
 

@@ -220,6 +220,12 @@ const bankPanel = `openFor: application
     table := UITable new.
     table text: 'Choose Fetch to send twelve months of fictional bookings to your default model. Each transaction will appear here with its signed USD amount.'.
     table headers: { 'Date'. 'Booking'. 'USD' }.
+    table column: 3 align: #right format: [:amount |
+        (amount isNegative ifTrue: ['-$'] ifFalse: ['+$']) , (amount abs printShowingDecimalPlaces: 2)
+    ].
+    table onSelect: [:index :fields |
+        status text: ('{1} · {2} · USD {3}' format: fields)
+    ].
     controls := OrderedCollection new.
     tabs := UITabs new.
     tabs addPage: (self questionsFor: application panel: panel).
@@ -231,12 +237,12 @@ const bankPanel = `openFor: application
     display := [
         | rows |
         rows := application statement at: 'bookings'.
-        table headers: { 'Date'. 'Booking'. 'USD' }.
+        table clearRows.
         rows do: [:booking |
             table addRow: {
                 booking at: 'date'.
                 booking at: 'text'.
-                (Decimal fromString: (booking at: 'amount')) printShowingDecimalPlaces: 2
+                (booking at: 'amount') asDecimal
             }
         ].
         status text: ('Done, {1} bookings processed' format: {rows size}).
@@ -351,7 +357,7 @@ const bankSearchUI = `search: itinerary with: application budget: savings agent:
 
 // StageBank installs the editable bank hierarchy and its synthetic MCP connection.
 //
-// Implements: J-16@2/AC-10, J-16@2/AC-11, J-16@5/AC-20, J-16@5/AC-21, J-16@5/AC-22, J-16@7/AC-29, J-16@8/AC-30, J-16@8/AC-31, J-16@8/AC-32, J-16@9/AC-34, J-16@9/AC-35, J-16@10/AC-38, J-16@13/AC-46, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-17@3/AC-25.
+// Implements: J-16@2/AC-10, J-16@2/AC-11, J-16@5/AC-20, J-16@5/AC-21, J-16@5/AC-22, J-16@7/AC-29, J-16@8/AC-30, J-16@8/AC-31, J-16@8/AC-32, J-16@9/AC-34, J-16@9/AC-35, J-16@10/AC-38, J-16@13/AC-46, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-17@3/AC-25, J-18@1/AC-14, J-18@1/AC-15.
 func (s *Service) StageBank(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

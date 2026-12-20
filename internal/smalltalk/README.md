@@ -176,6 +176,40 @@ Both integer representations support `=`, `<`, `<=`, `>`, `>=`, `abs`,
 ordering is lexicographic and case-sensitive. `asInteger` parses a signed
 decimal String. Use `trimBoth` to remove surrounding whitespace.
 
+### Conversion matrix
+
+Each column names a unary message. Cells show the returned values as text.
+A whole Fraction reduces to the narrowest integer. Integer results promote
+outside signed 64-bit range. In the table, L means 9223372036854775808.
+
+| Source | asInteger | asFraction | asDecimal | asFloat | asString |
+| --- | --- | --- | --- | --- | --- |
+| String `'+2'` | 2 | 2 | 2 | 2.0 | +2 |
+| Integer 2 | 2 | 2 | 2 | 2.0 | 2 |
+| LargeInteger L | L | L | L | 9.223372036854776e+18 | L |
+| Fraction −5/2 | −2 | −5/2 | −2.5 | −2.5 | −5/2 |
+| Decimal −2.50 | −2 | −5/2 | −2.50 | −2.5 | −2.50 |
+| Float −2.5 | −2 | −5/2 | −2.5 | −2.5 | −2.5 |
+| String `'1/3'` | error | 1/3 | error | error | 1/3 |
+| String `'1e2'` | error | error | error | 100.0 | 1e2 |
+| Float infinity | error | error | error | +Inf | +Inf |
+
+String conversion consumes the complete input as data. Use signed base-ten
+digits for integers, fixed-point text for Decimal, and an optional signed
+exponent for Float. Fraction and Decimal also accept signed ratios.
+Empty input, junk, zero denominators and excessive sizes signal errors.
+String arithmetic remains unchanged. Numeric `asInteger` truncates toward
+zero. Use Decimal `asIntegerExact` to reject a fractional part. String
+`printString` includes quotes while `asString` returns the raw value.
+
+`'0.1' asDecimal` is exactly one tenth. `0.1 asDecimal` converts the
+binary64 value to 0.1000000000000000055511151231257827021181583404541015625.
+An unrepresentable exact Decimal signals an error. For a chosen scale use
+`(1 / 3) asDecimal: 2 rounding: #halfEven` to obtain 0.33. All seven modes
+below apply. Formatting with `printShowingDecimalPlaces:` changes only
+presentation. Send `className` to inspect the actual class. A String can
+answer `isIdentifier` or convert a short identifier with `asSymbol`.
+
 ### Exact decimals
 
 ```smalltalk

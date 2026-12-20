@@ -141,6 +141,18 @@ record, then save them. Technical tests are launched separately from
 
 ### Editor
 
+The breadcrumb above the method shows the superclass chain, current
+class, protocol and selector. Click the current class to expand its path
+and scroll it into view in Classes. Click an ancestor to open its own
+implementation of the current selector, or `yourself` if it has none.
+
+In a method or Workspace, Command-click a highlighted class name on macOS
+or Ctrl-click it on other platforms. For example, clicking `MyClass` in
+`myThing := MyClass new.` opens `MyClass >> yourself`. An inherited
+`yourself` appears read-only with its owner identified. The destination
+class stays selected. Choose a method or **Back to editor** to resume editing.
+Normal clicks position the caret. Comments and strings are ignored.
+
 Edit the selected method or Brief. **Stage class changes** stages the
 class definition, including method edits. **Stage Brief revision** stages
 the text in the Brief editor. Switching to a built-in method displays its

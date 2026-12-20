@@ -319,7 +319,7 @@ func (s *Server) path(name string) (string, error) {
 
 // execute handles parser-only checks independently and routes project commands through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24, J-18@1/AC-07.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
 	case "check-syntax":
@@ -429,6 +429,8 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	case "cancel-brief-learning":
 		s.Service.CancelBriefLearning(c.Name)
 		return nil, nil
+	case "stage-calculator":
+		return nil, s.Service.StageCalculator(c.ProjectID)
 	case "stage-bank":
 		return nil, s.Service.StageBank(c.ProjectID)
 	case "mcp-connections":

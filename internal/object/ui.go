@@ -24,12 +24,14 @@ type UIPlacement struct {
 
 // UIView describes one transient panel or control for the Workbench.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-09.
 type UIView struct {
 	ID                            ID
 	Version                       uint64
 	Application, Nested, Editable bool
-	Table                         [][]string
+	Table, CellAlignments         [][]string
+	RowIDs, Alignments            []string
+	Disabled                      bool
 	Kind, Text, Value             string
 	Hidden                        bool
 	RequiresAgent                 bool `json:"-"`
@@ -44,9 +46,12 @@ type UIView struct {
 
 // uiControl stores presentation values and the optional Smalltalk callback.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-06.
 type uiControl struct {
 	UIView
+	formatting  bool
+	rows        [][]*Object
+	formats     []*Object
 	placements  []UIPlacement
 	callback    *Object
 	parent      *uiControl
@@ -55,7 +60,7 @@ type uiControl struct {
 
 // installUI registers transient presentation classes and their native messages.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-05.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-06, J-18@1/AC-09.
 func (r *Runtime) installUI(root *Class) {
 	r.uiClasses = make(map[string]*Class)
 	ui := &Class{runtime: r, name: "UI", superclass: root, methods: make(map[string]nativeMethod), builtin: true, sealed: true, abstract: true}
@@ -65,7 +70,7 @@ func (r *Runtime) installUI(root *Class) {
 	}
 	for selector, arity := range map[string]int{
 		"application": 0, "close": 0, "save": 0, "direct": 0, "addPage:": 1,
-		"headers:": 1, "addRow:": 1, "onChange:": 1,
+		"enable": 0, "disable": 0, "clearRows": 0, "replaceRow:with:": 2, "column:align:format:": 3, "addRow:formats:alignments:": 3, "headers:": 1, "addRow:": 1, "onChange:": 1,
 		"requires:": 1, "show": 0, "hide": 0, "text:": 1, "value": 0, "value:": 1, "foreground:": 1, "background:": 1,
 		"paddingX:y:": 2, "columns:rows:": 2, "add:column:row:width:height:": 5,
 		"onAction:": 1, "onSelect:": 1, "addItem:": 1, "progress:": 1, "maximum:": 1,
@@ -91,7 +96,7 @@ func (r *Runtime) newUI(class *Class) *Object {
 
 // uiMessage validates and applies a presentation message.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, INC-0002/AC-05.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-14, J-17@1/AC-15, J-17@1/AC-16, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-06, J-18@1/AC-09.
 func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 	control := a.receiver.payload.(*uiControl)
 	fail := func() (*Object, error) {
@@ -126,28 +131,13 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 		case "save":
 			control.save = true
 		}
-	case "headers:", "addRow:":
-		row, ok := a.args[0].payload.(*orderedCollection)
-		if !ok || control.Kind != "UITable" || len(row.elements) == 0 || len(row.elements) > 32 {
+	case "headers:", "addRow:", "clearRows", "replaceRow:with:", "column:align:format:", "addRow:formats:alignments:":
+		return r.tableMessage(a, control, selector)
+	case "enable", "disable":
+		if !slices.Contains([]string{"UITextInput", "UITextArea", "UICheckbox", "UIList", "UIDropdown"}, control.Kind) {
 			return fail()
 		}
-		cells := make([]string, len(row.elements))
-		for i, v := range row.elements {
-			t, ok := v.Text()
-			if !ok || len(t) > 512 {
-				return fail()
-			}
-			cells[i] = t
-		}
-		if selector == "headers:" {
-			control.Items = cells
-			control.Table = nil
-		} else {
-			if len(cells) != len(control.Items) || len(control.Table) >= 1024 {
-				return fail()
-			}
-			control.Table = append(control.Table, cells)
-		}
+		control.Disabled = selector == "disable"
 	case "requires:":
 		if control.Kind != "UIButton" || a.args[0].class != r.classes["Symbol"] || a.args[0].payload != "Agent" {
 			return fail()
@@ -191,6 +181,10 @@ func (r *Runtime) uiMessage(a *Activation, selector string) (*Object, error) {
 	case "onAction:", "onSelect:", "onChange:":
 		if selector == "onAction:" && control.Kind == "UIButton" {
 			if err := r.ValidateBlock(a.args[0], 0); err != nil {
+				return nil, err
+			}
+		} else if selector == "onSelect:" && control.Kind == "UITable" {
+			if err := r.ValidateBlock(a.args[0], 2); err != nil {
 				return nil, err
 			}
 		} else if selector == "onSelect:" && control.choice() || selector == "onChange:" && control.input() {
@@ -345,10 +339,16 @@ func PanelView(value *Object) (UIView, bool) {
 
 // view snapshots nested controls and marks inactive pages as hidden.
 //
-// Implements: J-17@1/AC-14, J-17@1/AC-16.
+// Implements: J-17@1/AC-14, J-17@1/AC-16, J-18@1/AC-04, J-18@1/AC-05.
 func (c *uiControl) view() UIView {
 	v := c.UIView
 	v.Items = slices.Clone(c.Items)
+	v.RowIDs = slices.Clone(c.RowIDs)
+	v.Alignments = slices.Clone(c.Alignments)
+	v.CellAlignments = slices.Clone(c.CellAlignments)
+	for i, row := range v.CellAlignments {
+		v.CellAlignments[i] = slices.Clone(row)
+	}
 	v.Table = slices.Clone(c.Table)
 	for i, row := range v.Table {
 		v.Table[i] = slices.Clone(row)
@@ -382,7 +382,7 @@ func (c *uiControl) visible(controls map[ID]*uiControl) {
 
 // UIAction validates every input before changing values or selecting a tab.
 //
-// Implements: J-14@1/AC-07, J-17@1/AC-09, J-17@1/AC-15, J-17@1/AC-17.
+// Implements: J-14@1/AC-07, J-17@1/AC-09, J-17@1/AC-15, J-17@1/AC-17, J-18@1/AC-05, J-18@1/AC-09.
 func (r *Runtime) UIAction(panel *Object, id ID, selection string, values map[ID]string) (*Object, []*Object, error) {
 	if !r.Owns(panel) {
 		return nil, nil, fmt.Errorf("there is no open UI panel")
@@ -400,10 +400,19 @@ func (r *Runtime) UIAction(panel *Object, id ID, selection string, values map[ID
 		}
 	}
 	target := visible[id]
-	if target == nil || target.callback == nil && !target.choice() {
+	if target == nil || target.Disabled || target.callback == nil && !target.choice() {
 		return nil, nil, fmt.Errorf("UI control has no event handler")
 	}
 	var args []*Object
+	if target.Kind == "UITable" {
+		i := slices.Index(target.RowIDs, selection)
+		if i < 0 {
+			return nil, nil, fmt.Errorf("table row no longer available")
+		}
+		row := r.newObject(r.classes["Array"], &orderedCollection{elements: slices.Clone(target.rows[i])})
+		args = []*Object{r.Integer(int64(i + 1)), row}
+		target.Value = selection
+	}
 	if target.input() {
 		value, ok := values[id]
 		if !ok {
@@ -419,7 +428,9 @@ func (r *Runtime) UIAction(panel *Object, id ID, selection string, values map[ID
 		args = []*Object{r.String(selection)}
 	}
 	for key, value := range values {
-		visible[key].Value = value
+		if !visible[key].Disabled {
+			visible[key].Value = value
+		}
 	}
 	if target.callback == nil {
 		block, err := r.NewBlock(1, func(_ context.Context, args []*Object) (*Object, error) { return args[0], nil })
