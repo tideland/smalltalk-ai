@@ -109,7 +109,7 @@ type PreviewEntry struct {
 // Preview copies a bounded graph view and safely marks cycles or shared identities.
 // Limits must be positive; stringLimit is measured in Unicode code points.
 //
-// Implements: J-06@1/AC-10, J-16@1.
+// Implements: J-06@1/AC-10, J-16@1, J-19@2/AC-19.
 func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*PreviewNode, error) {
 	if err := r.checkObject(root); err != nil {
 		return nil, err
@@ -216,12 +216,12 @@ func (r *Runtime) Preview(root *Object, maxNodes, maxDepth, stringLimit int) (*P
 			return n, nil
 		}
 		names := make([]string, 0, len(o.slots))
-		for name := range o.slots {
+		for name := range o.currentSlots() {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			if err := add(name, nil, o.slots[name]); err != nil {
+			if err := add(name, nil, o.slotValue(name)); err != nil {
 				return nil, err
 			}
 		}
@@ -287,7 +287,7 @@ type ObjectState struct {
 // Capture traverses named roots and singleton values, retaining every class and the allocation high-water mark.
 // Unregistered native methods and reachable live block closures fail explicitly.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04, J-14@1/AC-07, J-16@1, J-16@14/AC-48.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-07@1/AC-06, J-08@1/AC-04, J-14@1/AC-07, J-16@1, J-16@14/AC-48, J-19@1/AC-01, J-19@2/AC-19.
 func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 	s := Snapshot{Version: 2, Scope: r.scope, HighWater: r.next, Roots: make(map[string]ID)}
 	for _, c := range r.classes {
@@ -346,7 +346,7 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 		}
 		seen[o.id] = true
 		os := ObjectState{ID: o.id, Class: o.class.id, Slots: make(map[string]ID)}
-		for name, value := range o.slots {
+		for name, value := range o.currentSlots() {
 			os.Slots[name] = value.id
 			queue = append(queue, value)
 		}
@@ -355,7 +355,8 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 		case interval:
 			os.Interval = [3]int64{payload.start, payload.stop, payload.step}
 		case jsonDocument:
-			return Snapshot{}, fmt.Errorf("%w: convert JSONDocument with asObject before saving (object %d)", ErrDefinition, o.id)
+			os.Elements = []ID{payload.root.id}
+			queue = append(queue, payload.root)
 		case *uiControl:
 			return Snapshot{}, fmt.Errorf("%w: cannot persist a live UI control (object %d)", ErrDefinition, o.id)
 		case fileCapability:
@@ -364,6 +365,8 @@ func (r *Runtime) Capture(roots map[string]*Object) (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("%w: cannot persist live block closure (object %d)", ErrDefinition, o.id)
 		case int64:
 			os.Integer = payload
+		case documentText:
+			os.Text = string(payload)
 		case temporal:
 			os.Text = string(payload)
 		case float64:
@@ -428,7 +431,7 @@ func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48, J-17@1/AC-03.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48, J-17@1/AC-03, J-19@1/AC-01.
 func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
 	if s.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported snapshot version %d; expected version 2", s.Version)
@@ -534,6 +537,20 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 			}
 		}
 		switch kind {
+		case "JSONDocument":
+			if len(os.Elements) != 1 || objects[os.Elements[0]] == nil {
+				return nil, nil, fmt.Errorf("invalid JSON root")
+			}
+			o.payload = jsonDocument{objects[os.Elements[0]]}
+			clean.Elements = nil
+		case "MarkdownDocument", "CSVDocument":
+			if !utf8.ValidString(os.Text) {
+				return nil, nil, fmt.Errorf("invalid document text")
+			}
+			o.payload = documentText(os.Text)
+			clean.Text = ""
+		case "Encoding", "Encoder", "Decoder", "Document", "JSONEncoder", "JSONDecoder", "CSVEncoder", "CSVDecoder", "MarkdownEncoder", "MarkdownDecoder":
+			return nil, nil, fmt.Errorf("invalid stored %s instance", kind)
 		case "UndefinedObject":
 			if o != r.nilObject {
 				return nil, nil, fmt.Errorf("extra nil singleton at identity %d", os.ID)
@@ -694,6 +711,8 @@ func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, m
 			for _, e := range v {
 				queue = append(queue, e)
 			}
+		case jsonDocument:
+			queue = append(queue, v.root)
 		case *orderedCollection:
 			queue = append(queue, v.elements...)
 		}

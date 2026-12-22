@@ -8,10 +8,15 @@ import (
 
 // InvokeUIBlock invokes a retained lexical block with a fresh bounded event context.
 //
-// Implements: J-14@1/AC-07, J-18@1/AC-05.
+// Implements: J-14@1/AC-07, J-18@1/AC-05, J-19@1/AC-04.
 func InvokeUIBlock(ctx context.Context, runtime *object.Runtime, block *object.Object, args []*object.Object,
 	files TextFiles, complete TextCompletion, access PromptBriefAccess, output TranscriptOutput) (*object.Object, error) {
 	budget := &executionBudget{steps: MaxSteps, uiEvent: true, complete: complete, files: files, briefAccess: access, output: output}
+	defer func() {
+		for _, stream := range budget.streams {
+			stream.release()
+		}
+	}()
 	ctx = context.WithValue(ctx, budgetKey{}, budget)
 	if len(args) == 2 {
 		return runtime.SendContext(ctx, block, "value:value:", args...)

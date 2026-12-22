@@ -124,12 +124,12 @@ func fixture(t *testing.T, p *Project) {
 	for name, value := range map[string]*object.Object{"query": q, "source": source, "dictionary": d, "set": set, "order": order, "equal1": equal1, "equal2": equal2, "ordinary1": ordinary1, "ordinary2": ordinary2} {
 		require(t, p.SetRoot(name, value))
 	}
-	for _, rev := range []Revision{{"query", "Q-03", 1, "first\x00\xff\r\n"}, {"query", "Q-03", 2, "second\n"}, {"agent", "Q-03", 1, ""}} {
+	for _, rev := range []Revision{{Kind: "query", Identifier: "Q-03", Version: 1, Text: "first\x00\xff\r\n"}, {Kind: "query", Identifier: "Q-03", Version: 2, Text: "second\n"}, {Kind: "agent", Identifier: "Q-03", Version: 1, Text: ""}} {
 		require(t, p.PutRevision(rev))
 	}
 	retired := r.String("unreachable")
 	evidence := fmt.Sprintf("%s/%d/%d/%d/%d", p.ID(), q.ID(), query.ID(), child.ID(), retired.ID())
-	require(t, p.PutRevision(Revision{"agent", "identity-evidence", 1, evidence}))
+	require(t, p.PutRevision(Revision{Kind: "agent", Identifier: "identity-evidence", Version: 1, Text: evidence}))
 	require(t, p.Save())
 }
 
@@ -349,12 +349,12 @@ func TestAtomicFailure(t *testing.T) {
 	fixture(t, other)
 	require(t, other.Close())
 	// This valid committed revision is absent from the staged map. Save encounters it only after writing the new graph and generation.
-	storeRevision(t, p, Revision{"query", "fail", 1, "committed definition"})
+	storeRevision(t, p, Revision{Kind: "query", Identifier: "fail", Version: 1, Text: "committed definition"})
 	oldBlob, generation := committedState(t, p)
 	require(t, p.SetRoot("source", p.Runtime().String("new unsaved source")))
 	require(t, p.DeleteRoot("query"))
-	require(t, p.PutRevision(Revision{"query", "fail", 1, "conflicting definition"}))
-	require(t, p.PutRevision(Revision{"agent", "new-during-failure", 1, "unsaved revision"}))
+	require(t, p.PutRevision(Revision{Kind: "query", Identifier: "fail", Version: 1, Text: "conflicting definition"}))
+	require(t, p.PutRevision(Revision{Kind: "agent", Identifier: "new-during-failure", Version: 1, Text: "unsaved revision"}))
 	if err := p.Save(); !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected deterministic conflict after graph writes: %v", err)
 	}
@@ -416,14 +416,14 @@ func TestLifecycleAndRevisions(t *testing.T) {
 	if id != p.ID() {
 		t.Fatal("empty project scope changed")
 	}
-	revision := Revision{"query", "Q", 1, "exact\x00\xff"}
+	revision := Revision{Kind: "query", Identifier: "Q", Version: 1, Text: "exact\x00\xff"}
 	require(t, p.PutRevision(revision))
 	require(t, p.PutRevision(revision))
 	revision.Text = "conflict"
 	if err := p.PutRevision(revision); !errors.Is(err, ErrConflict) {
 		t.Fatal("revision replacement accepted")
 	}
-	for _, revision := range []Revision{{"other", "Q", 1, ""}, {"query", "", 1, ""}, {"query", "Q", 0, ""}} {
+	for _, revision := range []Revision{{Kind: "other", Identifier: "Q", Version: 1, Text: ""}, {Kind: "query", Identifier: "", Version: 1, Text: ""}, {Kind: "query", Identifier: "Q", Version: 0, Text: ""}} {
 		if err := p.PutRevision(revision); !errors.Is(err, ErrData) {
 			t.Fatal("invalid revision accepted")
 		}
@@ -545,13 +545,19 @@ func TestInvalidStorage(t *testing.T) {
 			require(t, p.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("revisions")).Put([]byte("bad"), []byte("broken")) }))
 		},
 		"revision-key": func(t *testing.T, p *Project) {
-			value, err := encodeValue(Revision{"query", "Q", 1, ""})
+			value, err := encodeValue(Revision{Kind: "query", Identifier: "Q", Version: 1, Text: ""})
 			require(t, err)
 			require(t, p.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("revisions")).Put([]byte("wrong identity"), value) }))
 		},
-		"revision-kind":       func(t *testing.T, p *Project) { storeRevision(t, p, Revision{"other", "Q", 1, ""}) },
-		"revision-version":    func(t *testing.T, p *Project) { storeRevision(t, p, Revision{"query", "Q", 0, ""}) },
-		"revision-identifier": func(t *testing.T, p *Project) { storeRevision(t, p, Revision{"query", "", 1, ""}) },
+		"revision-kind": func(t *testing.T, p *Project) {
+			storeRevision(t, p, Revision{Kind: "other", Identifier: "Q", Version: 1, Text: ""})
+		},
+		"revision-version": func(t *testing.T, p *Project) {
+			storeRevision(t, p, Revision{Kind: "query", Identifier: "Q", Version: 0, Text: ""})
+		},
+		"revision-identifier": func(t *testing.T, p *Project) {
+			storeRevision(t, p, Revision{Kind: "query", Identifier: "", Version: 1, Text: ""})
+		},
 		"revision-bucket": func(t *testing.T, p *Project) {
 			require(t, p.db.Update(func(tx *bolt.Tx) error {
 				_, err := tx.Bucket([]byte("revisions")).CreateBucket([]byte("nested"))
@@ -675,7 +681,7 @@ func TestLongRevisionIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "long-revision.db")
 	p, err := Create(path, nil)
 	require(t, err)
-	revision := Revision{"query", strings.Repeat("identifier", 10000) + "\x00\xff", 1, ""}
+	revision := Revision{Kind: "query", Identifier: strings.Repeat("identifier", 10000) + "\x00\xff", Version: 1, Text: ""}
 	require(t, p.PutRevision(revision))
 	require(t, p.Save())
 	require(t, p.Close())

@@ -10,6 +10,10 @@ Save and reopen projects with the same build. Start a fresh project for
 either current demo. If STAI reports invalid provider settings after an update,
 move the old `.providers.json` out of the data directory and register providers again.
 
+Read [Data types and exchange](docs/data-types.md) and [Streams](docs/streams.md)
+to work with JSON, CSV and Markdown. Use [Export Class and Import Class](docs/workbench.md#exchange-one-class)
+to reuse one staged definition in another project.
+
 For an offline introduction, choose **Demos → Stage DemoTableCalculator**
 and run **DemoTableCalculator run**. [Calculate with named results](docs/demos.md#demotablecalculator),
 reuse exact ratios and compare [numeric conversions](internal/smalltalk/README.md#conversion-matrix).
@@ -123,8 +127,9 @@ headers and descriptions. The superclass picker offers
 eligible built-ins and staged project classes. Older revisions and plain text
 definitions remain available via **Details → Class Revision**.
 
-In **Class Details**, set the superclass and instance variables before the
-first stage. Its method list labels each selector with its defining class
+In **Class Details**, choose the superclass before the first stage.
+You can add instance variables later by staging a new revision.
+Existing instances start with `nil` in the added variables. Its method list labels each selector with its defining class
 and whether it is own or inherited. Class deletion is staged and
 requires deleting any subclasses first. Deleting a method or protocol edits the
 class draft. A protocol deletion removes its methods, so stage the class before

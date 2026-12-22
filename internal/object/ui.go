@@ -24,8 +24,10 @@ type UIPlacement struct {
 
 // UIView describes one transient panel or control for the Workbench.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-09.
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-17@1/AC-14, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05, J-18@1/AC-04, J-18@1/AC-05, J-18@1/AC-09, J-19@1/AC-15.
 type UIView struct {
+	WriteID, WritePath            string
+	WriteReplace, WriteDirectory  bool
 	ID                            ID
 	Version                       uint64
 	Application, Nested, Editable bool

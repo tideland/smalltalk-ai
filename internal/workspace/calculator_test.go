@@ -12,11 +12,14 @@ import (
 
 // TestCalculator exercises SUnit and both launch modes across saves, failed callbacks and restarts.
 //
-// Verifies: J-18@1/AC-07, J-18@1/AC-08, J-18@1/AC-09, J-18@1/AC-10, J-18@1/AC-12, J-18@1/AC-13, J-18@1/AC-11, J-18@1/AC-15, J-18@1/AC-16.
+// Verifies: J-18@1/AC-07, J-18@1/AC-08, J-18@1/AC-09, J-18@1/AC-10, J-18@1/AC-12, J-18@1/AC-13, J-18@1/AC-11, J-18@1/AC-15, J-18@1/AC-16, J-19@1/AC-15.
 func TestCalculator(t *testing.T) {
 	s := NewWithSourceExecution(nil)
 	defer s.Shutdown()
-	path := filepath.Join(t.TempDir(), "calculator.db")
+	s.UseProjectFileDirectories()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	check(t, err)
+	path := filepath.Join(dir, "calculator.db")
 	check(t, s.Open(path, true))
 	check(t, s.StageCalculator(s.Snapshot().ID))
 	path = recreateDemo(t, s, path)
@@ -30,7 +33,7 @@ func TestCalculator(t *testing.T) {
 	check(t, err)
 	v, err := s.OpenRunUI(waitModelRun(t, s, run, agent.Succeeded).ID)
 	check(t, err)
-	if len(v.Children) != 15 {
+	if len(v.Children) != 16 {
 		t.Fatal(len(v.Children))
 	}
 	event := func(i int, choice string, values map[object.ID]string) {
@@ -81,6 +84,12 @@ func TestCalculator(t *testing.T) {
 	calc("total", "$price", "Decimal", "Multiply", "10", "Integer", "Decimal", "Decimal", "1625.00")
 	calc("", "$total", "Decimal", "Divide", "3", "Integer", "Fraction", "Fraction", "1625/3")
 	calc("", "$1", "Fraction", "Convert", "$missing", "String", "Decimal", "Decimal", "541.67")
+	event(15, "", nil)
+	if v.WritePath != "history.csv" {
+		t.Fatal("missing export proposal")
+	}
+	access := SettingsAccess{ProjectID: s.Snapshot().ID, Panel: v.ID, Version: v.Version}
+	check(t, s.ResolveApplicationWrite(access, v.WriteID, false, true))
 	event(14, v.Children[14].RowIDs[2], nil)
 	if v.Children[1].Value != "$1" || v.Children[2].Value != "Fraction" || v.Children[0].Value != "" {
 		t.Fatal("selection")

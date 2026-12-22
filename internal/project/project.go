@@ -37,14 +37,17 @@ const (
 )
 
 // Revision is an immutable query, agent, or Brief text definition identified by kind, identifier, and version.
+// OriginID and OriginVersion record the exporting identity for an imported class.
 // Text is stored exactly, including empty content and arbitrary bytes, without execution.
 //
-// Implements: J-03@1/AC-05, J-11@1/AC-01.
+// Implements: J-03@1/AC-05, J-11@1/AC-01, J-19@1/AC-13.
 type Revision struct {
-	Kind       string
-	Identifier string
-	Version    int
-	Text       string
+	OriginID      string `json:",omitempty"`
+	OriginVersion int    `json:",omitempty"`
+	Kind          string
+	Identifier    string
+	Version       int
+	Text          string
 }
 
 // BindingBuilder constructs trusted runtime bindings from detached immutable revisions.
@@ -345,7 +348,7 @@ func (p *Project) DeleteRoot(name string) error {
 
 // PutRevision stages an immutable revision; an identical repeat is idempotent.
 //
-// Implements: J-03@1/AC-05, J-11@1/AC-01.
+// Implements: J-03@1/AC-05, J-11@1/AC-01, J-19@1/AC-13.
 func (p *Project) PutRevision(revision Revision) error {
 	if p.db == nil {
 		return ErrClosed
@@ -357,7 +360,7 @@ func (p *Project) PutRevision(revision Revision) error {
 		return err
 	}
 	key := revisionKey{revision.Kind, revision.Identifier, revision.Version}
-	if existing, ok := p.revisions[key]; ok && existing.Text != revision.Text {
+	if existing, ok := p.revisions[key]; ok && existing != revision {
 		return fmt.Errorf("%w: immutable %s %s@%d", ErrConflict, revision.Kind, revision.Identifier, revision.Version)
 	}
 	p.revisions[key] = revision

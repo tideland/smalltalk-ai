@@ -66,7 +66,7 @@ func ExecuteWithBriefInputs(ctx context.Context, rt *object.Runtime, source, rev
 
 // ExecuteWithPromptBriefs evaluates source with a resolver for per-completion Brief references.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-08, J-13@1/AC-09, J-19@1/AC-04.
 func ExecuteWithPromptBriefs(ctx context.Context, rt *object.Runtime, source, revision string, complete TextCompletion, output TranscriptOutput, briefs []BriefInput, document *object.Object, files TextFiles, briefAccess PromptBriefAccess) (*object.Object, []string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -85,6 +85,9 @@ func ExecuteWithPromptBriefs(ctx context.Context, rt *object.Runtime, source, re
 		budget.complete, budget.briefs, budget.document = nil, nil, nil
 		budget.output = TranscriptOutput{}
 		budget.files = TextFiles{}
+		for _, stream := range budget.streams {
+			stream.release()
+		}
 		budget.paths, budget.streams = nil, nil
 		budget.briefAccess = PromptBriefAccess{}
 	}()
@@ -118,8 +121,10 @@ type budgetKey struct{}
 
 // executionBudget shares step, depth, bounded trace, and model allowance across source calls.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-15@1/AC-05.
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-15@1/AC-05, J-19@1/AC-06, J-19@1/AC-08.
 type executionBudget struct {
+	csvColumns   map[*object.Object][]string
+	codecs       map[*object.Object]csvOptions
 	uiEvent      bool
 	paths        map[*object.Object]string
 	streams      map[*object.Object]*fileStream
@@ -245,7 +250,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-06, J-17@1/AC-07, J-17@4/AC-26.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-06, J-17@1/AC-07, J-17@4/AC-26, J-19@1/AC-02.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 	defer func() { failure = f.locate(e.pos, failure) }()
 	if err := f.ctx.Err(); err != nil {
@@ -448,19 +453,16 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 				return f.rt.NewPrompt(MaxPromptBytes)
 			}
 		}
-		if name, ok := f.className(e.args[0]); ok && name == "JSONDecoder" && e.text == "decode:" {
-			if c, exists := f.rt.Class(name); !exists || c.IsService() {
-				return f.decodeJSON(e.args[1], depth)
-			}
-		}
-		if name, ok := f.className(e.args[0]); ok && name == "JSONEncoder" && e.text == "encode:" {
-			if c, exists := f.rt.Class(name); !exists || c.IsService() {
-				value, err := f.eval(e.args[1], depth)
+		if name, ok := f.className(e.args[0]); ok && codec(name) {
+			var values []*object.Object
+			for _, arg := range e.args[1:] {
+				v, err := f.eval(arg, depth)
 				if err != nil {
 					return nil, err
 				}
-				return f.rt.EncodeJSON(value)
+				values = append(values, v)
 			}
+			return f.formatMessage(name, nil, e.text, values)
 		}
 		if name, ok := f.className(e.args[0]); ok && name == "Transcript" {
 			if _, exists := f.rt.Class(name); !exists {
@@ -533,6 +535,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 			if err != nil {
 				return nil, err
 			}
+		}
+		if name := recv.Class().Name(); codec(name) || (name == "JSONDocument" || name == "CSVDocument" || name == "MarkdownDocument") && documentSelector(e.text) {
+			return f.formatMessage(name, recv, e.text, args)
 		}
 		switch e.text {
 		case "printOn:":

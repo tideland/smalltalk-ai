@@ -29,10 +29,10 @@ var (
 // Implements: J-02@1/AC-06, J-03@1/AC-03.
 type ID uint64
 
-// Class describes a named class with an immutable superclass and slot layout.
+// Class describes a named class with a fixed superclass and extensible private slots.
 // Its zero value is invalid; create classes through Runtime.NewClass.
 //
-// Implements: J-02@1/AC-06, J-08@1/AC-01, J-14@1/AC-07, J-16@1.
+// Implements: J-02@1/AC-06, J-08@1/AC-01, J-14@1/AC-07, J-16@1, J-19@2/AC-19.
 type Class struct {
 	shared     map[string]*Object
 	runtime    *Runtime
@@ -176,12 +176,12 @@ func (a *Activation) Argument(index int) (*Object, error) {
 // Slot reads a slot declared by the method's defining class.
 // Uninitialized slots contain the runtime's nil object.
 //
-// Implements: J-02@1/AC-02.
+// Implements: J-02@1/AC-02, J-19@2/AC-19.
 func (a *Activation) Slot(name string) (*Object, error) {
 	if !a.owner.slots[name] {
 		return nil, fmt.Errorf("%w: %s in %s", ErrSlot, name, a.owner.name)
 	}
-	return a.receiver.slots[name], nil
+	return a.receiver.slotValue(name), nil
 }
 
 // SetSlot changes a slot declared by the method's defining class.
@@ -222,7 +222,7 @@ type Runtime struct {
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@12/AC-42, J-16@14/AC-48, J-18@1/AC-01.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@12/AC-42, J-16@14/AC-48, J-18@1/AC-01, J-19@1/AC-01.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -243,8 +243,19 @@ func NewRuntime() *Runtime {
 	r.sessionClass = &Class{runtime: r, name: "AgentSession", superclass: root, sealed: true}
 	r.modelHandleClass = &Class{runtime: r, name: "Model", superclass: root, sealed: true}
 	r.installServices(root)
-	r.installJSONDocument(r.services["Encoding"])
-	r.services["JSONDocument"] = r.jsonClass
+	encoding := r.newClass("Encoding", root, true)
+	encoding.abstract = true
+	for _, role := range []string{"Encoder", "Decoder", "Document"} {
+		parent := r.newClass(role, encoding, true)
+		parent.abstract = true
+		for _, format := range []string{"JSON", "CSV", "Markdown"} {
+			if format+role == "JSONDocument" {
+				r.installJSONDocument(parent)
+			} else {
+				r.newClass(format+role, parent, true)
+			}
+		}
+	}
 	r.installDataSources(root)
 	r.installUI(root)
 	r.installJSONMapping(root)

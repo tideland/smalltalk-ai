@@ -3,6 +3,7 @@ package smalltalk
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 
 	"github.com/tideland/smalltalk-ai/internal/object"
@@ -10,8 +11,9 @@ import (
 
 // TextFiles supplies the host operations granted to one source execution.
 //
-// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09, J-19@1/AC-05.
 type TextFiles struct {
+	Open           func(context.Context, string) (io.ReadSeekCloser, error)
 	Info           func(context.Context, string) (fs.FileInfo, error)
 	Children       func(context.Context, string) ([]string, error)
 	StageDirectory func(context.Context, string) error

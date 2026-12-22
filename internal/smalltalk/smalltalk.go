@@ -6,6 +6,7 @@ package smalltalk
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -151,7 +153,7 @@ func Decode(text string) (Definition, bool, error) {
 
 // Validate checks definition identity, source bounds, selector uniqueness, and method headers.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05, J-16@1/AC-03.
+// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05, J-16@1/AC-03, J-19@1/AC-01.
 func Validate(d Definition) error {
 	if d.Schema != Schema || !identifier(d.Class) || !identifier(d.Superclass) || d.Class == d.Superclass {
 		return errors.New("invalid source schema or class definition")
@@ -161,7 +163,7 @@ func Validate(d Definition) error {
 			return fmt.Errorf("invalid source import %q", name)
 		}
 	}
-	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Markdown Symbol ", " "+d.Class+" ") {
+	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Markdown Symbol Encoding Encoder Decoder Document JSONDocument JSONEncoder JSONDecoder CSVDocument CSVEncoder CSVDecoder MarkdownDocument MarkdownEncoder MarkdownDecoder ", " "+d.Class+" ") {
 		return fmt.Errorf("source class %s uses a reserved built-in name", d.Class)
 	}
 	if len(d.Slots)+len(d.ClassVariables) > 128 || len(d.Methods) > 1000 {
@@ -235,11 +237,13 @@ func identifier(s string) bool {
 // BuildBindings compiles every explicit source revision into trusted factories before object restoration.
 // The factories close over immutable ASTs and always use the destination runtime.
 //
-// Implements: J-06@1/AC-08, J-07@1/AC-02, J-13@1/AC-04, J-13@1/AC-05.
+// Implements: J-06@1/AC-08, J-07@1/AC-02, J-13@1/AC-04, J-13@1/AC-05, J-19@2/AC-18.
 func BuildBindings(revisions []Revision) (object.Bindings, error) {
 	bindings := object.Bindings{}
 	owners := map[string]Revision{}
 	layouts := map[string]Definition{}
+	revisions = slices.Clone(revisions)
+	slices.SortStableFunc(revisions, func(a, b Revision) int { return cmp.Compare(a.Version, b.Version) })
 	for _, revision := range revisions {
 		if revision.Kind != "query" {
 			continue
@@ -254,9 +258,9 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 		if old, exists := owners[d.Class]; exists && old.Identifier != revision.Identifier {
 			return nil, fmt.Errorf("class %s has competing query owners", d.Class)
 		}
-		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !sameSlotSet(old.Slots, d.Slots)) &&
+		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !RetainsSlots(old.Slots, d.Slots)) &&
 			!MarkdownLayoutUpgrade(revision.Identifier, old, d) && !MarkdownLayoutUpgrade(revision.Identifier, d, old) {
-			return nil, fmt.Errorf("source class %s changes immutable layout", d.Class)
+			return nil, fmt.Errorf("source class %s changes superclass or removes instance variables", d.Class)
 		}
 		owners[d.Class] = revision
 		layouts[d.Class] = d
@@ -321,9 +325,9 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 	return bindings, nil
 }
 
-// Activate installs the selected immutable source revision into a runtime, preserving its class layout.
+// Activate installs the selected immutable source revision into a runtime, preserving existing instance storage.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-03.
+// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-03, J-19@2/AC-19.
 func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	d, ok, err := Decode(revision.Text)
 	if err != nil {
@@ -349,7 +353,13 @@ func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	} else {
 		layout := Definition{Class: class.Name(), Superclass: class.Superclass().Name(), Slots: class.DeclaredSlots()}
 		switch {
-		case layout.Superclass == d.Superclass && sameSlotSet(layout.Slots, d.Slots):
+		case layout.Superclass == d.Superclass:
+			if !RetainsSlots(layout.Slots, d.Slots) && !RetainsSlots(d.Slots, layout.Slots) {
+				return d, errors.New("incompatible instance variables")
+			}
+			if err := class.ExtendSlots(d.Slots); err != nil {
+				return d, err
+			}
 		case MarkdownLayoutUpgrade(revision.Identifier, layout, d):
 			if err := rt.GroupMarkdownClass(class); err != nil {
 				return d, err
@@ -423,4 +433,27 @@ func diagnostic(src, doc, revision string, pos int, message string) *Diagnostic 
 		}
 	}
 	return &Diagnostic{Document: doc, Revision: revision, Line: line, Column: col, Message: message}
+}
+
+// ValidateWorkspace checks imported Workspace syntax without evaluating it.
+//
+// Implements: J-19@1/AC-13.
+func ValidateWorkspace(source string) error {
+	if strings.TrimSpace(source) == "" {
+		return nil
+	}
+	_, err := parseWorkspace(source, "workspace", "import")
+	return err
+}
+
+// RetainsSlots checks that a later revision preserves every earlier slot by name.
+//
+// Implements: J-19@2/AC-18.
+func RetainsSlots(before, after []string) bool {
+	for _, name := range before {
+		if !slices.Contains(after, name) {
+			return false
+		}
+	}
+	return true
 }

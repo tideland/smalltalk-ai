@@ -68,7 +68,7 @@ const bankCurrency = `currencyFor: question
 
 const bankReport = `answer: question rows: rows currency: target
     "Build the analysis prompt from prepared rows and return the model reply."
-    | prompt |
+    | prompt report body |
     prompt := Prompt new task: 'Answer the question using only the supplied bank bookings.'.
     prompt input: 'Bookings' text: rows.
     prompt input: 'Question' text: question.
@@ -78,8 +78,10 @@ const bankReport = `answer: question rows: rows currency: target
     (target = 'USD') ifFalse: [
         prompt rule: 'Pipe-separated columns: booking date, text, original USD, rate date, reporting currency units per USD, converted amount. Use the supplied conversions. Sum rounded converted rows, never apply a single rate to a total. Show rate dates and rates when requested.'
     ].
-    prompt output: 'Plain text in the language of the question. Show matching dates and amounts in the reporting currency, label the currency and explain totals.'.
-    ^ Model complete: prompt`
+    prompt output: 'Markdown with a single ## Report heading and a body in the language of the question. Show matching dates and amounts in the reporting currency, label the currency and explain totals.'.
+    report := MarkdownDecoder decode: (Model complete: prompt).
+    body := report section: 'Report'.
+    ^ (body = nil) ifTrue: [report asString] ifFalse: [body]`
 
 const bankConverted = `converted: document to: target
     "Apply historical exchange rates to individual bookings and return rounded rows, or empty text if unavailable."
@@ -294,7 +296,7 @@ const bankQuestions = `questionsFor: application panel: panel
     ask text: 'Ask'.
     controls add: question.
     controls add: ask.
-    answer := UITextOutput new.
+    answer := UIMarkdown new.
     answer text: 'After Fetch, ask about spending or income. You can compare the answer with the statement and request another currency using the historical rates.'.
     ask onAction: [
         (question value trimBoth size = 0)
@@ -357,7 +359,7 @@ const bankSearchUI = `search: itinerary with: application budget: savings agent:
 
 // StageBank installs the editable bank hierarchy and its synthetic MCP connection.
 //
-// Implements: J-16@2/AC-10, J-16@2/AC-11, J-16@5/AC-20, J-16@5/AC-21, J-16@5/AC-22, J-16@7/AC-29, J-16@8/AC-30, J-16@8/AC-31, J-16@8/AC-32, J-16@9/AC-34, J-16@9/AC-35, J-16@10/AC-38, J-16@13/AC-46, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-17@3/AC-25, J-18@1/AC-14, J-18@1/AC-15.
+// Implements: J-16@2/AC-10, J-16@2/AC-11, J-16@5/AC-20, J-16@5/AC-21, J-16@5/AC-22, J-16@7/AC-29, J-16@8/AC-30, J-16@8/AC-31, J-16@8/AC-32, J-16@9/AC-34, J-16@9/AC-35, J-16@10/AC-38, J-16@13/AC-46, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-17@3/AC-25, J-18@1/AC-14, J-18@1/AC-15, J-19@1/AC-11, J-19@1/AC-15.
 func (s *Service) StageBank(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

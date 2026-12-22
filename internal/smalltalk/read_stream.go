@@ -42,7 +42,7 @@ func (c *tokenCursor) ReadRune() (rune, int, error) {
 
 // readToken advances the stream only after successful conversion.
 //
-// Implements: J-16@14/AC-50.
+// Implements: J-16@14/AC-50, J-19@1/AC-04.
 func (f *frame) readToken(class string, input *object.Object) (*object.Object, error) {
 	stream := f.budget.streams[input]
 	if stream == nil {
@@ -52,8 +52,11 @@ func (f *frame) readToken(class string, input *object.Object) (*object.Object, e
 		text, _ := input.Text()
 		return f.parseToken(class, strings.TrimSpace(text))
 	}
-	if stream.closed || stream.write {
+	if stream.closed || stream.write || stream.iterating {
 		return nil, fmt.Errorf("expected an open read stream")
+	}
+	if err := stream.load(); err != nil {
+		return nil, err
 	}
 	start := stream.pos
 	for start < len(stream.text) && unicode.IsSpace(stream.text[start]) {

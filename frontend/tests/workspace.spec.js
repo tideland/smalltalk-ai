@@ -282,6 +282,11 @@ test('create and stage a class hierarchy through the browser',async({page})=>{
  await tab('Classes').click();
  await page.locator('#stage').click();
  await expect(page.locator('#message')).toContainText('Review revision 1 staged');
+ await tab('Details').click();
+ await page.locator('#slots').fill('notes author');
+ await tab('Classes').click();
+ await page.locator('#stage').click();
+ await expect(page.locator('#message')).toContainText('Review revision 2 staged');
  await newClass('DetailedReview','Review');
  await tab('Details').click();
  await expect(page.getByLabel('Superclass',{exact:true})).toHaveValue('Review');
@@ -1320,6 +1325,10 @@ test('J-18 class links reveal the current class and follow overrides',async({pag
  const reference=page.locator('#editor .cm-st-class').filter({hasText:/^DemoCalculator$/});
  await reference.click();
  await expect(path).toContainText('DemoTableCalculator');
+ await page.keyboard.press('ControlOrMeta+Enter');
+ await expect(path).toHaveText('Object › Demo › DemoCalculator › accessing › yourself');
+ await button(tree,'DemoTableCalculator').click();
+ await expect(path).toContainText('DemoTableCalculator');
  await reference.click({modifiers:['ControlOrMeta']});
  await expect(path).toHaveText('Object › Demo › DemoCalculator › accessing › yourself');
  await expect(page.getByText('Inherited from Object',{exact:true})).toBeVisible();
@@ -1335,4 +1344,55 @@ test('J-18 class links reveal the current class and follow overrides',async({pag
  await button(path,'Number').click();
  await expect(path).toHaveText('Object › Number › converting › asInteger');
  await expect(page.locator('#builtin-reference')).toContainText('runtime (Number)');
+});
+
+test('J-19 exchange preserves a method draft and previews collisions',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoTableCalculator');
+ await mode(page,'Classes');
+ await classBrowser(page).click();
+ const tree=page.getByRole('list',{name:'Class tree'});
+ await tree.getByRole('button',{name:'Expand Demo',exact:true}).click();
+ await tree.getByRole('button',{name:'DemoTableCalculator',exact:true}).click();
+ const editor=page.locator('#editor .cm-content');
+ await editor.click();
+ await page.keyboard.press('ControlOrMeta+End');
+ await page.keyboard.insertText(' "private draft"');
+ const dialog=page.locator('#workbench-dialog');
+ await page.locator('#export-class').click();
+ const download=page.waitForEvent('download');
+ await dialog.getByRole('button',{name:'Export Class'}).click();
+ const file=await (await download).path();
+ const source=await readFile(file,'utf8');
+ expect(JSON.parse(source).definition.class).toBe('DemoTableCalculator');
+ expect(source).not.toContain('private draft');
+ const choose=async()=>{
+  const picking=page.waitForEvent('filechooser');
+  await page.locator('#import-class').click();
+  await (await picking).setFiles(file);
+  await expect(dialog).toContainText('Local revision 1 exists');
+ };
+ await choose();
+ await dialog.getByRole('button',{name:'Cancel'}).click();
+ await choose();
+ await dialog.getByRole('button',{name:'Stage Class'}).click();
+ await expect(page.locator('#message')).toContainText('revision 2');
+ await expect(editor).toContainText('private draft');
+});
+
+test('J-19 calculator proposes CSV and respects cancellation',async({page})=>{
+ await ready(page);
+ await create(page);
+ await menu(page,'demos-menu','Stage DemoTableCalculator');
+ await page.getByLabel('Entry point').selectOption({label:'DemoTableCalculator run'});
+ await page.locator('#run-source').click();
+ const app=page.getByRole('dialog',{name:'DemoTableCalculator'});
+ const dialog=page.locator('#workbench-dialog');
+ for(const label of ['Cancel','Create file','Cancel']){
+  await app.getByRole('button',{name:'Export CSV'}).click();
+  await expect(dialog).toContainText('history.csv');
+  await dialog.getByRole('button',{name:label}).click();
+  await expect(app.locator('.interaction-grid')).not.toHaveAttribute('inert','');
+ }
 });

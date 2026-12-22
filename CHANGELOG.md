@@ -1,6 +1,25 @@
 # Changelog
 
-## [Unreleased] — J-18
+## [Unreleased] — J-19
+
+### Added
+
+- Add instance variables to staged classes while preserving existing values and subclass instances.
+
+- Open the class under the caret with Cmd-Enter or Ctrl-Enter in a method or Workspace.
+
+- Decode, inspect, save and write JSON, CSV and Markdown documents.
+  Process larger CSV files one record at a time.
+- Export one staged class and preview its import into another project.
+- Export calculator history as CSV with explicit file approval.
+  DemoBank displays the Report section of Markdown answers.
+
+### Changed
+
+- Encoding groups encoders, decoders and documents by role. Recreate
+  older pre-beta projects if their class layout conflicts.
+
+## J-18 — 2026-12-20 (`748907a`)
 
 ### Added
 

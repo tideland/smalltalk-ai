@@ -4,7 +4,7 @@ import {EditorState} from '@codemirror/state';
 import {indentUnit} from '@codemirror/language';
 import {EditorView, drawSelection, keymap, lineNumbers} from '@codemirror/view';
 import {defaultKeymap, history, historyKeymap, indentWithTab} from '@codemirror/commands';
-import {smalltalkLanguage} from './smalltalk.js';
+import {smalltalkLanguage, classAtCaret} from './smalltalk.js';
 import {syntaxCheck} from './syntax-check.js';
 import './style.css';
 
@@ -38,7 +38,12 @@ function buffer(includeWorkspace = false) {
 	if(sourceDefinition){const d=structuredClone(sourceDefinition);if(d.methods?.[activeMethodIndex])d.methods[activeMethodIndex].source=Text;if(includeWorkspace&&workspaceEditor)d.workspace=workspaceEditor.state.doc.toString();Text=JSON.stringify(d);}
 	return {Kind:'query', Identifier:fields.identifier?.value ?? 'example', Version:Number(fields.version?.value ?? 1), Text};
 }
-function dirty() {return JSON.stringify(buffer()) !== JSON.stringify(baseline);}
+// Origin metadata belongs to the imported revision, outside editable source.
+// Implements: J-19@1/AC-13.
+function dirty() {
+ const current=buffer();
+ return ['Kind','Identifier','Version','Text'].some(key=>current[key]!==baseline[key]);
+}
 function workspaceChanged() {
  return Boolean(sourceDefinition && workspaceEditor && workspaceEditor.state.doc.toString() !== sourceDefinition.workspace);
 }
@@ -231,7 +236,7 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
  suppress = true;
  fields.identifier.value = value.Identifier;fields.version.value = value.Version;
 	let workspace='';sourceDefinition=null;activeMethodIndex=0;activeProtocol=undefined;extraProtocols=[];
-	try{const d=JSON.parse(value.Text);if(d.schema===schema){sourceDefinition=d;workspace=d.workspace??'';}}catch{}
+	try{const d=JSON.parse(value.Text);if(d.schema===schema){sourceDefinition=d;d.slots??=[];d.methods??=[];workspace=d.workspace??'';}}catch{}
  if (sourceDefinition) {
   if (state.ID && base === value) {
    for (const method of sourceDefinition.methods) {
@@ -256,7 +261,7 @@ function setBuffer(value, base = value, persist = true, draft = {}) {
 	if(fields.className){fields.className.value=sourceDefinition?.class??'';fields.superclass.value=sourceDefinition?.superclass??'';fields.classVariables.value=(sourceDefinition?.classVariables??[]).join(' ');fields.slots.value=(sourceDefinition?.slots??[]).join(' ');}
 	if(workspaceEditor)workspaceEditor.setState(makeState(workspace,'workspace'));
  baseline = sourceDefinition && base.Text === value.Text
-  ? {...base, Text:JSON.stringify({...JSON.parse(value.Text), slots: sourceDefinition.slots ?? []})} : base;
+  ? {...base, Text:normalizedDefinition(value.Text)} : base;
  suppress = false;if(persist)changed();
 }
 // makeState keeps plain text, method and expression editors independent.
@@ -324,7 +329,7 @@ async function loadClass(item) {
 function normalizedDefinition(text) {
  try {
   const definition = JSON.parse(text);
-  if (definition?.schema === schema) return JSON.stringify({...definition, slots:definition.slots ?? []});
+  if (definition?.schema === schema) return JSON.stringify({...definition, slots:definition.slots ?? [],methods:definition.methods ?? []});
  } catch {}
  return text;
 }
@@ -343,6 +348,41 @@ function loadDefinitionDraft(revision) {
   setBuffer(revision);
  }
 }
+// Implements: J-19@1/AC-12.
+async function exportClass() {
+ const current = classes.find(item=>!item.Builtin && item.Class===sourceDefinition?.class);
+ if (!current || selectedBuiltin) throw Error('Select a staged project class.');
+ const {Identifier,Version,Class} = current;
+ const ProjectID = state.ID;
+ if (!await ask({title:'Export Class',text:`${Class} · ${Identifier} revision ${Version}. Includes source literals and Workspace text. Unstaged edits, dependencies and service settings are excluded.`,confirmLabel:'Export Class'})) return;
+ const source = await api('export-class',{ProjectID,Revision:{Identifier,Version}});
+ const link = document.createElement('a');
+ link.href = URL.createObjectURL(new Blob([source],{type:'application/json;charset=utf-8'}));
+ link.download = `${Class}-${Version}.json`;
+ link.click();
+ setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+ report(`Exported ${Class} revision ${Version}.`);
+}
+
+// Implements: J-19@1/AC-13.
+async function importClass(file,ProjectID) {
+ if (file.size>512*1024) throw Error('Class file exceeds 512 KiB.');
+ const Source = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+ const preview = await api('preview-class',{ProjectID,Source});
+ const {Identifier,Version,OriginID,OriginVersion} = preview;
+ const definition = JSON.parse(preview.Text);
+ if (Version===1 && documentProject===ProjectID && sourceDefinition?.class===definition.class && dirty()) {
+  await ask({title:'Unstaged class',text:`Stage your new ${definition.class} class before importing another revision with the same name. The draft has been preserved.`,confirmLabel:'Keep Draft'});
+  return;
+ }
+ const conflict = Version>1 ? `Local revision ${Version-1} exists. ` : '';
+ if (!await ask({title:'Import Class',text:`${definition.class} extends ${definition.superclass} · ${OriginID} revision ${OriginVersion}. ${conflict}Stage local revision ${Version}? Existing drafts stay on their original revisions. Review source before running it.`,confirmLabel:'Stage Class'})) return;
+ await api('import-class',{ProjectID,Source,Revision:{Identifier,Version}});
+ await refresh();
+ if (!dirty() && !workspaceChanged() && !extraProtocols.length) await loadClass({Identifier,Version});
+ report(`Staged ${definition.class} revision ${Version}. Save Project to keep it.`);
+}
+
 async function newClass() {
  if (!state.ID || state.Borrowed) throw Error('Open an available project first.');
  if (!await protect('Create class?')) return;
@@ -978,6 +1018,16 @@ function jumpToClass(target, selector){
 }
 
 function enableClassLinks(view){
+ // Resolve the class before CodeMirror handles Mod-Enter as a line insertion.
+ view.dom.addEventListener('keydown',event=>{
+  if(event.key!=='Enter' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing || state.Borrowed)return;
+  const name=classAtCaret(view.state);
+  const target=classes.find(item=>item.Class===name);
+  if(!target)return;
+  event.preventDefault();
+  event.stopPropagation();
+  jumpToClass(target);
+ },true);
  view.dom.addEventListener('mousedown',event=>{
   if(event.button!==0 || !(event.metaKey || event.ctrlKey) || state.Borrowed)return;
   const token=event.target.closest('.cm-st-class');
@@ -1078,6 +1128,8 @@ function renderNavigation() {
  if (!selectedBuiltin) activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
  const browser = classList?.closest('.class-browser');
  if (browser) {
+  browser.querySelector('#import-class').disabled = !state.ID || state.Borrowed;
+  browser.querySelector('#export-class').disabled = !!selectedBuiltin || state.Borrowed || !classes.some(c=>!c.Builtin && c.Class===definition?.class);
   browser.querySelector('#delete-class').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-protocol').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-method').disabled = !!selectedBuiltin || !definition || state.Borrowed;
@@ -1703,11 +1755,22 @@ function activityPanel() {
  return {element:activityContent,init(){},dispose(){activityContent=null;}};
 }
 function browserPanel() {
- const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><ul id="classes" class="navigation-list" aria-label="Class tree" tabindex="0"></ul>
+ const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><div class="list-heading"><button id="export-class">Export Class</button><button id="import-class">Import Class</button><input hidden type="file" id="class-file" accept=".json,application/json"></div><ul id="classes" class="navigation-list" aria-label="Class tree" tabindex="0"></ul>
  </section>
  <section><div class="list-heading"><h2>Protocols</h2><button id="new-protocol">New</button><button id="delete-protocol" aria-label="Delete protocol">Delete</button></div><div id="protocols" class="navigation-list"></div></section>
  <section><div class="list-heading"><h2>Methods</h2><button id="new-method">New</button><button id="delete-method" aria-label="Delete method">Delete</button></div><div id="methods" class="navigation-list"></div></section>`);
  content.classList.add('class-browser');
+ const picker = content.querySelector('#class-file');
+ content.querySelector('#export-class').onclick=()=>action(exportClass);
+ content.querySelector('#import-class').onclick=()=>{
+  const project = state.ID;
+  picker.value='';
+  picker.onchange=()=>{
+   const file=picker.files[0];
+   if(file) action(()=>importClass(file,project));
+  };
+  picker.click();
+ };
  classList = content.querySelector('#classes');
  protocolContent = content.querySelector('#protocols');
  methodsContent = content.querySelector('#methods');
@@ -1733,7 +1796,7 @@ function renderClassProperties() {
  const stagedClass = sourceDefinition && classes.some(item=>!item.Builtin && item.Class===sourceDefinition.class);
  const readOnly = state.Borrowed || Boolean(stagedClass);
  fields.superclass.readOnly = readOnly;
- fields.slots.readOnly = readOnly;
+ fields.slots.readOnly = state.Borrowed;
  fields.classVariables.readOnly = state.Borrowed;
  const inherited = [], seen = new Set();
  let parent = sourceDefinition?.superclass;
@@ -2644,7 +2707,14 @@ async function sendInteraction(Control,Name){
   interactionAbort=new AbortController();
   interactionGrid.inert=true;
   const view=await interactionEvent({Panel,Version,Control,Name,Values},interactionAbort.signal);
-  if(interactionView?.ID===Panel&&interactionDialog.open)finishView(view);
+  if(interactionView?.ID===Panel&&interactionDialog.open){
+   finishView(view);
+   if(view.WriteID){
+    const verb=view.WriteDirectory?'Create directory':view.WriteReplace?'Replace file':'Create file';
+    const approved=await ask({title:verb+'?',text:view.WritePath,confirmLabel:verb});
+    await api('application-write',{Panel:view.ID,Version:view.Version,Name:view.WriteID,Replace:view.WriteReplace,Discard:!approved});
+   }
+  }
  }catch(error){
   if(interactionView?.ID===Panel&&interactionDialog.open)await recoverInteraction(error);
  }finally{

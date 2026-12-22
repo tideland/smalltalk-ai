@@ -294,7 +294,7 @@ types. `JSONEncoder encode:` serializes a supported
 Smalltalk payload into JSON text for a prompt. For exact fractional or
 large numbers exchanged with a model, use decimal Strings and convert
 them explicitly in Smalltalk. `JSONDecoder` supports large integer literals and binary64 fractions.
-The class browser groups JSONEncoder, JSONDecoder and JSONDocument under Encoding.
+The class browser groups the three [formats](data-types.md) under Encoder, Decoder and Document within Encoding.
 
 See the [Smalltalk source reference](../internal/smalltalk/README.md#json-documents)
 for JSON paths, iteration, and conversion methods.

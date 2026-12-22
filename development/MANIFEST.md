@@ -335,4 +335,12 @@ proposed formatting mask. Character is durable and streams are transient.
 
 [J-18](plan/J-18.md) implements public conversions and typed tables for DemoBank and
 DemoTableCalculator under [ADR-10@1](decisions/ADR-10@1.md). The runtime retains typed fields and sends display text and stable row IDs to the browser. Calculator history and operations live in editable project methods.
-[J-19](plan/J-19.md) addresses debugging and inspection. It remains an outline.
+J-18 was committed at `748907a`. [J-19](plan/J-19.md) now covers the
+Encoding hierarchy, JSON, CSV, Markdown, stream behavior and individual
+class exchange under [ADR-11](decisions/ADR-11@1.md). Document values
+are durable. CSV callbacks consume bounded records from open project files.
+Applications present verified write proposals against the current panel
+and version. Class imports stage one definition with local numbering and
+separate origin metadata. Developers manage
+dependencies themselves. PostgreSQL integration waits for Tideland Go PgMCP.
+The previous debugging and inspection outline moves to [J-20](plan/J-20.md).

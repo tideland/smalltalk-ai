@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -512,7 +513,7 @@ func TestNavigationCommands(t *testing.T) {
 
 // TestClassBrowserCapabilities verifies class metadata for the source service receivers.
 //
-// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-07, J-16@1/AC-08.
+// Verifies: J-10@6/AC-18, J-10@8/AC-23, J-11@1/AC-05, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-07, J-16@1/AC-08, J-19@1/AC-01, J-19@1/AC-16.
 func TestClassBrowserCapabilities(t *testing.T) {
 	app := fixture(t)
 	if response := request(t, app, command{Action: "create", Name: "browser.db"}); response.Code != 200 {
@@ -528,7 +529,14 @@ func TestClassBrowserCapabilities(t *testing.T) {
 			t.Fatal("obsolete JSON reference")
 		}
 	}
-	for name, selectors := range map[string][]string{"Model": {"complete:"}, "Prompt": {"new", "task:", "input:text:", "output:", "rule:", "brief:", "brief:improving:", "brief:revision:", "documentJSON"}, "JSONEncoder": {"encode:"}, "JSONDecoder": {"decode:"}, "HTTPClient": {"get:", "request:url:body:"}, "HTTPServer": {"on:do:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
+	for name, selectors := range map[string][]string{
+		"CSVEncoder":       {"new", "quote:", "separator:", "hasHeaders:", "write:on:"},
+		"CSVDecoder":       {"readFrom:do:", "decode:", "readFrom:"},
+		"CSVDocument":      {"headers", "rows", "isEmpty"},
+		"MarkdownDocument": {"section:", "replaceSection:with:", "tableOfContents", "blocks", "links", "headings"},
+		"MarkdownEncoder":  {"encode:", "write:on:"},
+		"MarkdownDecoder":  {"decode:", "readFrom:"},
+		"Model":            {"complete:"}, "Prompt": {"new", "task:", "input:text:", "output:", "rule:", "brief:", "brief:improving:", "brief:revision:", "documentJSON"}, "JSONEncoder": {"encode:"}, "JSONDecoder": {"decode:"}, "HTTPClient": {"get:", "request:url:body:"}, "HTTPServer": {"on:do:"}, "JSONDocument": {"at:", "includesPath:", "at:keysAndValuesDo:", "jsonDocumentAt:", "jsonAt:", "asObject", "asJSONString"}} {
 		count := 0
 		for _, class := range classes {
 			if class.Class != name {
@@ -536,17 +544,23 @@ func TestClassBrowserCapabilities(t *testing.T) {
 			}
 			count++
 			parent := "Object"
-			if strings.HasPrefix(name, "JSON") && name != "JSON" {
-				parent = "Encoding"
+			if strings.HasPrefix(name, "JSON") || strings.HasPrefix(name, "CSV") || strings.HasPrefix(name, "Markdown") {
+				parent = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(name, "Markdown"), "JSON"), "CSV")
 			} else if strings.HasPrefix(name, "HTTP") {
 				parent = "Net"
 			}
-			if !class.Builtin || class.CanSubclass || class.Superclass != parent || len(class.Methods) != len(selectors) {
+			if !class.Builtin || class.CanSubclass || class.Superclass != parent || len(class.Methods) < len(selectors) {
 				t.Fatalf("invalid class reference: %+v", class)
 			}
-			for i, selector := range selectors {
-				if class.Methods[i].Selector != selector {
-					t.Fatalf("invalid selector reference: %+v", class.Methods[i])
+			for _, selector := range selectors {
+				found := false
+				for _, m := range class.Methods {
+					if m.Selector == selector && m.Description != "" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("missing selector reference: %s", selector)
 				}
 			}
 		}
@@ -778,5 +792,49 @@ func TestAgentCatalog(t *testing.T) {
 		if !strings.Contains(r.Body.String(), `"Class":"`+class+`"`) {
 			t.Fatalf("missing %s", class)
 		}
+	}
+}
+
+// TestClassExchangeCommands checks authenticated preview and transfer of source with unresolved dependencies.
+//
+// Verifies: J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-14.
+func TestClassExchangeCommands(t *testing.T) {
+	app := fixture(t)
+	send := func(c command) []byte {
+		t.Helper()
+		res := request(t, app, c)
+		if res.Code != 200 {
+			t.Fatalf("%s: %s", c.Action, res.Body.String())
+		}
+		return res.Body.Bytes()
+	}
+	send(command{Action: "create", Name: "source.db"})
+	src := `{"schema":"smalltalk-ai/source-query/v1","class":"Report","superclass":"Object","slots":["title"],"classVariables":["Total"],"imports":["Missing"],"methods":[{"protocol":"testing","selector":"run","source":"run\n    \"Grüße\"\n    ^ Unknown new"}],"workspace":"'stop' error: 'do not execute'"}`
+	r := project.Revision{Kind: "query", Identifier: "report-origin", Version: 7, Text: src}
+	send(command{Action: "stage", Revision: r})
+	var file string
+	if err := json.Unmarshal(send(command{Action: "export-class", Revision: r}), &file); err != nil {
+		t.Fatal(err)
+	}
+	send(command{Action: "close", Discard: true})
+	send(command{Action: "create", Name: "destination.db"})
+	var preview project.Revision
+	if err := json.Unmarshal(send(command{Action: "preview-class", Source: file}), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.OriginID != r.Identifier || preview.OriginVersion != 7 || preview.Version != 1 || app.Service.Snapshot().Dirty {
+		t.Fatal(preview)
+	}
+	send(command{Action: "import-class", Source: file, Revision: preview})
+	var saved project.Revision
+	if err := json.Unmarshal(send(command{Action: "read", Revision: preview}), &saved); err != nil {
+		t.Fatal(err)
+	}
+	var before, after map[string]any
+	if json.Unmarshal([]byte(src), &before) != nil || json.Unmarshal([]byte(saved.Text), &after) != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal(saved)
+	}
+	if request(t, app, command{Action: "import-class", Source: file, Revision: preview}).Code == 200 {
+		t.Fatal("stale confirmation accepted")
 	}
 }

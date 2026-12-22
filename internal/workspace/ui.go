@@ -152,12 +152,15 @@ func (s *Service) CurrentUI() object.UIView {
 
 // currentUI stamps a detached view while the service owns the runtime.
 //
-// Implements: J-17@1/AC-09, INC-0002/AC-01, INC-0002/AC-05.
+// Implements: J-17@1/AC-09, INC-0002/AC-01, INC-0002/AC-05, J-19@1/AC-15.
 func (s *Service) currentUI() object.UIView {
 	v, _ := object.PanelView(s.panel)
 	if v.ID != 0 {
 		v.Version = s.uiVersion
 		v.Nested = len(s.parents) != 0
+		if w := s.fileWrite; s.state.Application && w != nil && w.verifiedUI && !v.Nested {
+			v.WriteID, v.WritePath, v.WriteReplace, v.WriteDirectory = w.ID, w.Path, w.Replace, w.Directory
+		}
 		s.applyCapabilities(&v, 0)
 	}
 	return v

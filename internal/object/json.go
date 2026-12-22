@@ -20,11 +20,11 @@ func (r *Runtime) NewJSONDocument(root *Object) *Object {
 	return r.newObject(r.jsonClass, jsonDocument{root: root})
 }
 
-// installJSONDocument registers the transient JSON document protocol.
+// installJSONDocument registers the persistent JSON document protocol.
 //
-// Implements: J-10@8/AC-21, J-10@8/AC-22.
+// Implements: J-10@8/AC-21, J-10@8/AC-22, J-19@1/AC-01.
 func (r *Runtime) installJSONDocument(root *Class) {
-	c := &Class{runtime: r, name: "JSONDocument", superclass: root, methods: make(map[string]nativeMethod), sealed: true}
+	c := r.newClass("JSONDocument", root, true)
 	r.jsonClass = c
 	r.addNative(c, "asObject", 0, func(a *Activation) (*Object, error) {
 		return r.copyJSONValue(a.receiver.payload.(jsonDocument).root), nil

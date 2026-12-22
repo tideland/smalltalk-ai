@@ -23,8 +23,9 @@ evidence. Original input versions remain in their established directories.
 | [J-15](J-15.md) | Add Workbench modes and external capabilities | Committed as `580c938` |
 | [J-16](J-16.md) | Add structured prompts, live model and ACP configuration, sessions, exact fractions and typed stream reads | Committed at `df09e76`, USD DemoBank, dated multi-currency conversion and live Kiwi test passed, browser walkthrough and local TCP passed, Chrome automation deferred |
 | [J-17](J-17.md) | Interactive applications and language extensions | J-17@4 committed at `1058403`. Go and asset checks passed. Live browser smoke checks passed, Chromium automation blocked |
-| [J-18](J-18.md) | Tables and numerical applications | J-18@1 implemented locally, live calculator walkthrough passed, review pending, uncommitted |
-| [J-19](J-19.md) | Debugging and inspection | Outline and initial handover |
+| [J-18](J-18.md) | Tables and numerical applications | J-18@1 committed at `748907a`, live calculator walkthrough passed |
+| [J-19](J-19.md) | Data exchange and class reuse | J-19@2 implemented locally, pending review and live browser verification |
+| [J-20](J-20.md) | Debugging and inspection | Draft outline and initial handover |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 | [INC-0002](INC-0002.md) | Settings inside a running application | Committed at `1058403`. Live browser smoke checks passed, Chromium automation blocked |
 

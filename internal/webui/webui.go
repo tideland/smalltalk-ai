@@ -319,24 +319,26 @@ func (s *Server) path(name string) (string, error) {
 
 // execute handles parser-only checks independently and routes project commands through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24, J-18@1/AC-07.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24, J-18@1/AC-07, J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-15.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
 	case "check-syntax":
 		return checkSyntax(c.Name, c.Source)
-	case "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "export-class", "preview-class", "import-class", "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
 	}
 	if s.direct || s.Service.Snapshot().Application {
 		switch c.Action {
-		case "state", "resume-ui", "ui-event", "close-ui", "open-settings", "settings", "close-settings":
+		case "application-write", "state", "resume-ui", "ui-event", "close-ui", "open-settings", "settings", "close-settings":
 		default:
 			return nil, workspace.ErrBusy
 		}
 	}
 	switch c.Action {
+	case "application-write":
+		return nil, s.Service.ResolveApplicationWrite(workspace.SettingsAccess{ProjectID: c.ProjectID, Panel: c.Panel, Version: c.Version}, c.Name, c.Replace, c.Discard)
 	case "resume-ui":
 		return map[string]any{"view": s.Service.ResumeUI(c.Owner), "direct": s.direct, "batchRetry": s.batchRetry}, nil
 	case "open-settings", "settings", "close-settings":
@@ -535,6 +537,10 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		return nil, err
 	case "classes":
 		return s.Service.Classes()
+	case "export-class":
+		return s.Service.ExportClass(c.ProjectID, c.Revision.Identifier, c.Revision.Version)
+	case "preview-class", "import-class":
+		return s.Service.ImportClass(c.ProjectID, c.Source, c.Action == "import-class", c.Revision.Identifier, c.Revision.Version)
 	case "stage":
 		if err := s.Service.Stage(c.Revision); err != nil {
 			return nil, err

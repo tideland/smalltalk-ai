@@ -14,6 +14,14 @@ type MethodReference struct {
 
 // builtinReference supplies headers and concise contracts for registered runtime selectors.
 var builtinReference = map[string]MethodReference{
+	"JSONDocument/at:":                 {Protocol: "navigation", Selector: "at:", Header: "at: aPath", Owner: "JSONDocument", Description: "Return the value at a slash-delimited path as an ordinary Smalltalk object."},
+	"JSONDocument/includesPath:":       {Protocol: "navigation", Selector: "includesPath:", Header: "includesPath: aPath", Owner: "JSONDocument", Description: "Test whether the path exists, including JSON null."},
+	"JSONDocument/at:keysAndValuesDo:": {Protocol: "enumerating", Selector: "at:keysAndValuesDo:", Header: "at: aPath keysAndValuesDo: aBlock", Owner: "JSONDocument", Description: "Iterate object keys or one-based array indexes with their values."},
+	"JSONDocument/jsonDocumentAt:":     {Protocol: "navigation", Selector: "jsonDocumentAt:", Header: "jsonDocumentAt: aPath", Owner: "JSONDocument", Description: "Return a read-only document rooted at the selected value, or nil when absent."},
+	"JSONDocument/jsonAt:":             {Protocol: "converting", Selector: "jsonAt:", Header: "jsonAt: aPath", Owner: "JSONDocument", Description: "Return the selected value as JSON text."},
+	"JSONDocument/asObject":            {Protocol: "converting", Selector: "asObject", Header: "asObject", Owner: "JSONDocument", Description: "Return a detached Smalltalk value for the entire document."},
+	"JSONDocument/asJSONString":        {Protocol: "converting", Selector: "asJSONString", Header: "asJSONString", Owner: "JSONDocument", Description: "Serialize the entire document to JSON text."},
+
 	"String/asFraction":   {Protocol: "converting", Header: "asFraction", Description: "Parse a signed ratio or fixed-point value and reduce it."},
 	"String/asFloat":      {Protocol: "converting", Header: "asFloat", Description: "Parse complete decimal text with optional exponent."},
 	"asInteger":           {Protocol: "converting", Header: "asInteger", Description: "Truncate toward zero."},

@@ -260,7 +260,7 @@ func (s *Service) Stage(revision project.Revision) error {
 
 // validateStage checks source ownership and layout while the service owns the project.
 //
-// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-13@1/AC-04, J-16@1/AC-03.
+// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-13@1/AC-04, J-16@1/AC-03, J-19@2/AC-18.
 func (s *Service) validateStage(revision project.Revision) error {
 	if (revision.Kind == "brief" || revision.Kind == "context") && (!utf8.ValidString(revision.Identifier) || !utf8.ValidString(revision.Text) || len(revision.Text) > smalltalk.MaxSource) {
 		return errors.New("Brief requires UTF-8 text within the source size limit")
@@ -277,6 +277,8 @@ func (s *Service) validateStage(revision project.Revision) error {
 			if parent, exists := s.project.Runtime().Class(definition.Superclass); exists && !parent.CanSubclass() {
 				return fmt.Errorf("class %s cannot be subclassed", definition.Superclass)
 			}
+			layouts := map[string]smalltalk.Definition{definition.Class: definition}
+			versions := map[string]int{definition.Class: revision.Version}
 			for _, existing := range s.project.Revisions() {
 				if existing.Kind != "query" || (existing.Identifier == revision.Identifier && existing.Version == revision.Version) {
 					continue
@@ -295,12 +297,28 @@ func (s *Service) validateStage(revision project.Revision) error {
 						}
 					}
 				}
-				if ok && other.Class == definition.Class && (other.Superclass != definition.Superclass || !sameStrings(other.Slots, definition.Slots)) &&
-					!smalltalk.MarkdownLayoutUpgrade(revision.Identifier, other, definition) &&
-					!smalltalk.MarkdownLayoutUpgrade(revision.Identifier, definition, other) {
-					return errors.New("source class layout is immutable; choose a new class name")
+				if !ok {
+					continue
+				}
+				if existing.Version > versions[other.Class] {
+					versions[other.Class] = existing.Version
+					layouts[other.Class] = other
+				}
+				if other.Class != definition.Class {
+					continue
+				}
+				before, after := other, definition
+				if existing.Version > revision.Version {
+					before, after = after, before
+				}
+				if !smalltalk.RetainsSlots(before.Slots, after.Slots) {
+					return errors.New("cannot remove or rename staged instance variables")
+				}
+				if other.Superclass != definition.Superclass && !smalltalk.MarkdownLayoutUpgrade(revision.Identifier, other, definition) && !smalltalk.MarkdownLayoutUpgrade(revision.Identifier, definition, other) {
+					return errors.New("cannot change a staged superclass")
 				}
 			}
+			return validateSlotHierarchy(layouts, definition.Class)
 		}
 	}
 	return nil
@@ -333,13 +351,20 @@ type ClassRevision struct {
 
 // Classes returns detached class metadata without exposing live project objects.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@5/AC-19, J-16@14/AC-51, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-07, J-17@1/AC-22, J-17@3/AC-25, J-17@4/AC-26.
+// Implements: J-06@1/AC-03, J-06@1/AC-09, J-08@1/AC-01, J-08@2/AC-05, J-10@6/AC-18, J-11@1/AC-05, J-11@3/AC-13, J-11@6/AC-20, J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@5/AC-19, J-16@14/AC-51, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-07, J-17@1/AC-22, J-17@3/AC-25, J-17@4/AC-26, J-19@1/AC-01.
 func (s *Service) Classes() ([]ClassRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return nil, err
 	}
+	return s.browserClasses()
+}
+
+// browserClasses includes reserved service names while the caller owns the service lock.
+//
+// Implements: J-19@1/AC-13, J-19@1/AC-01.
+func (s *Service) browserClasses() ([]ClassRevision, error) {
 	classes, err := s.classes()
 	if err != nil {
 		return nil, err
@@ -349,6 +374,7 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 	}
 	for _, c := range s.project.Runtime().BuiltinClasses() {
 		entry := ClassRevision{Class: c.Name(), Builtin: true, CanSubclass: c.CanSubclass(), Methods: c.BuiltinMethods()}
+		entry.Methods = append(entry.Methods, formatHelp(entry.Class)...)
 		switch entry.Class {
 		case "Character":
 			entry.Methods = append(entry.Methods, fileReferences("Character class", []string{"whitespace", "space", "lf", "cr", "tab"})...)
@@ -421,21 +447,10 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 			{Protocol: "editing", Selector: "add:contents:", Header: "add: aName contents: aString", Owner: "Briefs class"},
 			{Protocol: "editing", Selector: "update:content:", Header: "update: aName content: aBlock", Owner: "Briefs class"},
 		}},
-		{Class: "Encoding", Superclass: "Object", Builtin: true},
-		{Class: "JSONEncoder", Superclass: "Encoding", Builtin: true, Methods: fileReferences("JSONEncoder class", []string{"encoding", "encode: value"})},
-		{Class: "JSONDecoder", Superclass: "Encoding", Builtin: true, Methods: fileReferences("JSONDecoder class", []string{"decoding", "decode: text"})},
+
 		{Class: "Net", Superclass: "Object", Builtin: true},
 		{Class: "HTTPClient", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPClient class", []string{"requests", "get: url", "request: method url: url body: text"})},
 		{Class: "HTTPServer", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPServer class", []string{"serving", "on: port do: block"})},
-		{Class: "JSONDocument", Superclass: "Encoding", Builtin: true, Methods: []object.MethodReference{
-			{Protocol: "navigation", Selector: "at:", Header: "at: aPath", Owner: "JSONDocument", Description: "Return the value at a slash-delimited path as an ordinary Smalltalk object."},
-			{Protocol: "navigation", Selector: "includesPath:", Header: "includesPath: aPath", Owner: "JSONDocument", Description: "Test whether the path exists, including JSON null."},
-			{Protocol: "enumerating", Selector: "at:keysAndValuesDo:", Header: "at: aPath keysAndValuesDo: aBlock", Owner: "JSONDocument", Description: "Iterate object keys or one-based array indexes with their values."},
-			{Protocol: "navigation", Selector: "jsonDocumentAt:", Header: "jsonDocumentAt: aPath", Owner: "JSONDocument", Description: "Return a read-only document rooted at the selected value, or nil when absent."},
-			{Protocol: "converting", Selector: "jsonAt:", Header: "jsonAt: aPath", Owner: "JSONDocument", Description: "Return the selected value as JSON text."},
-			{Protocol: "converting", Selector: "asObject", Header: "asObject", Owner: "JSONDocument", Description: "Return a detached Smalltalk value for the entire document."},
-			{Protocol: "converting", Selector: "asJSONString", Header: "asJSONString", Owner: "JSONDocument", Description: "Serialize the entire document to JSON text."},
-		}},
 		{Class: "Transcript", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "output", Selector: "show:", Header: "show: aString", Owner: "Transcript class", Description: "Append a String."},
 			{Protocol: "output", Selector: "cr", Header: "cr", Owner: "Transcript class", Description: "Append a line break."},
@@ -547,23 +562,32 @@ func (s *Service) DeleteClass(identifier string, version int) (string, error) {
 	return "", errors.New("class changed or no longer exists; reload it before deleting")
 }
 
-// sameStrings compares ordered source slot declarations.
+// validateSlotHierarchy checks both directions of a staged inheritance chain,
+// including descendants that have never been instantiated.
 //
-// Implements: J-06@1/AC-03.
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	values := map[string]bool{}
-	for _, value := range a {
-		values[value] = true
-	}
-	for _, value := range b {
-		if !values[value] {
-			return false
+// Implements: J-19@2/AC-18.
+func validateSlotHierarchy(layouts map[string]smalltalk.Definition, changed string) error {
+	for _, child := range layouts {
+		seen := map[string]bool{}
+		for name := child.Superclass; name != "" && !seen[name]; {
+			seen[name] = true
+			parent, ok := layouts[name]
+			if !ok {
+				break
+			}
+			if child.Class == changed || parent.Class == changed {
+				for _, group := range [][]string{child.Slots, child.ClassVariables} {
+					for _, slot := range group {
+						if slices.Contains(parent.Slots, slot) || slices.Contains(parent.ClassVariables, slot) {
+							return fmt.Errorf("variable %s in %s conflicts with %s", slot, child.Class, parent.Class)
+						}
+					}
+				}
+			}
+			name = parent.Superclass
 		}
 	}
-	return true
+	return nil
 }
 
 // Revision returns an immutable definition value only while service ownership holds.

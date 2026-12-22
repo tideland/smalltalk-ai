@@ -50,7 +50,7 @@ func (s *Service) StageMarkdownExample() (project.Revision, error) {
 
 // markdownExample defines editable Smalltalk classes backed by a fixed text fixture.
 //
-// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-01.
+// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-01, J-19@1/AC-11.
 func markdownExample() ([]project.Revision, error) {
 	definitions := []struct {
 		identifier, class string
@@ -58,7 +58,7 @@ func markdownExample() ([]project.Revision, error) {
 		workspace         string
 		methods           []smalltalk.Method
 	}{
-		{markdownPreprocess, "MarkdownPreprocessor", nil, []string{"MarkdownReader", "MarkdownDocument"},
+		{markdownPreprocess, "MarkdownPreprocessor", nil, []string{"MarkdownReader", "EditorialDocument"},
 			"MarkdownPreprocessor new prepare", []smalltalk.Method{{Protocol: "preprocessing", Selector: "prepare", Source: `prepare
     | source prompt reply tree data document |
     source := MarkdownReader new asString.
@@ -71,18 +71,18 @@ func markdownExample() ([]project.Revision, error) {
     data := Dictionary new.
     data at: 'source' put: source.
     data at: 'sections' put: (tree at: 'sections').
-    document := MarkdownDocument new fromJSON: (JSONDecoder decode: (JSONEncoder encode: data)).
+    document := EditorialDocument new fromJSON: (JSONDecoder decode: (JSONEncoder encode: data)).
     Transcript show: document tableOfContents.
     PreparedDocument := document toJSON asJSONString.
     ^ PreparedDocument`},
 				{Protocol: "execution", Selector: "prepared", Source: "prepared\n    (PreparedDocument = nil) ifTrue: [ self prepare ].\n    ^ PreparedDocument"},
 				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self prepare"}}},
-		{markdownReview, "MarkdownReviewer", nil, []string{"MarkdownDocument", "MarkdownPreprocessor"}, "MarkdownReviewer new review",
+		{markdownReview, "MarkdownReviewer", nil, []string{"EditorialDocument", "MarkdownPreprocessor"}, "MarkdownReviewer new review",
 			[]smalltalk.Method{{Protocol: "reviewing", Selector: "review", Source: `review
     | document |
-    document := MarkdownDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON).
+    document := EditorialDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON).
     ^ self reviewText: document asString`},
-				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self reviewText: (MarkdownDocument new fromJSON: (JSONDecoder decode: MarkdownPreprocessor new prepared)) asString"},
+				{Protocol: "execution", Selector: "run", Source: "run\n    ^ self reviewText: (EditorialDocument new fromJSON: (JSONDecoder decode: MarkdownPreprocessor new prepared)) asString"},
 				{Protocol: "reviewing", Selector: "reviewText:", Source: `reviewText: text
     | prompt |
     prompt := Prompt new task: 'Review the Markdown using the selected editorial policy.'.
@@ -104,8 +104,8 @@ func markdownExample() ([]project.Revision, error) {
     lines add: (number , ' ' , title).
     children do: [:child | child appendContentsTo: lines]`},
 			}},
-		{"markdown-document", "MarkdownDocument", []string{"source", "sections"}, []string{"MarkdownSection"},
-			"(MarkdownDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON)) tableOfContents",
+		{"markdown-document", "EditorialDocument", []string{"source", "sections"}, []string{"MarkdownSection"},
+			"(EditorialDocument new fromJSON: (JSONDecoder decode: Prompt documentJSON)) tableOfContents",
 			[]smalltalk.Method{
 				{Protocol: "mapping", Selector: "jsonFieldMap", Source: `jsonFieldMap
     | fields |

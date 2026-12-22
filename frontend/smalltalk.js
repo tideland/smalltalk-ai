@@ -181,3 +181,15 @@ export function smalltalkLanguage(method = false) {
   EditorView.decorations.of(selectedOccurrences)
  ];
 }
+
+// classAtCaret recognizes one highlighted class, including either token boundary.
+export function classAtCaret(state) {
+ const {from,to,empty}=state.selection.main;
+ const tree=syntaxTree(state);
+ for (const side of [1,-1]) {
+  const node=tree.resolveInner(from,side);
+  if (node.name==='className' && (empty || (node.from===from && node.to===to))) {
+   return state.sliceDoc(node.from,node.to);
+  }
+ }
+}

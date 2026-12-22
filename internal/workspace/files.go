@@ -158,34 +158,13 @@ func regularFile(root *os.Root, name string) (fs.FileInfo, error) {
 
 // readDataText reads a bounded regular UTF-8 file from the open data root.
 //
-// Implements: J-11@3/AC-13.
+// Implements: J-11@3/AC-13, J-19@1/AC-04.
 func readDataText(ctx context.Context, root *os.Root, name string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	name, err := dataPath(name)
-	if err != nil {
-		return "", err
-	}
-	info, err := regularFile(root, name)
-	if err != nil {
-		return "", err
-	}
-	if info == nil {
-		return "", fs.ErrNotExist
-	}
-	file, err := root.Open(name)
+	file, err := openData(ctx, root, name)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	info, err = file.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New("FileSystem requires a regular file")
-	}
 	data, err := io.ReadAll(io.LimitReader(file, maxDataText+1))
 	if err != nil {
 		return "", err
@@ -198,7 +177,7 @@ func readDataText(ctx context.Context, root *os.Root, name string) (string, erro
 
 // runFiles opens the data root for a source run and records a single proposed write.
 //
-// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09.
+// Implements: J-11@3/AC-13, J-11@3/AC-14, J-13@1/AC-08, J-13@1/AC-09, J-19@1/AC-05.
 func (s *Service) runFiles(directory, projectPath string) (smalltalk.TextFiles, func()) {
 	var root *os.Root
 	// Open the configured directory only if source actually uses FileSystem.
@@ -293,6 +272,13 @@ func (s *Service) runFiles(directory, projectPath string) (smalltalk.TextFiles, 
 				directory: dir, parent: parent,
 			})
 		},
+		Open: func(ctx context.Context, name string) (io.ReadSeekCloser, error) {
+			root, err := acquire()
+			if err != nil {
+				return nil, err
+			}
+			return openData(ctx, root, name)
+		},
 		Read: func(ctx context.Context, name string) (string, error) {
 			root, err := acquire()
 			if err != nil {
@@ -378,7 +364,7 @@ func (s *Service) PendingFileWrite() *FileWrite {
 
 // ApplyFileWrite publishes the confirmed proposal without truncating existing files.
 //
-// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07.
+// Implements: J-11@3/AC-14, J-11@3/AC-15, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-19@1/AC-04.
 func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -387,6 +373,34 @@ func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	}
 	s.observation.Lock()
 	defer s.observation.Unlock()
+	return s.applyWrite(id, replace)
+}
+
+// ResolveApplicationWrite applies or discards one verified proposal for the current outer panel.
+//
+// Implements: J-19@1/AC-04, J-19@1/AC-15.
+func (s *Service) ResolveApplicationWrite(a SettingsAccess, id string, replace, discard bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settingsActive() || !s.settingsPanel(a) {
+		return ErrBusy
+	}
+	s.observation.Lock()
+	defer s.observation.Unlock()
+	if s.fileWrite == nil || !s.fileWrite.verifiedUI || s.fileWrite.ID != id {
+		return errors.New("stale file proposal")
+	}
+	if discard {
+		s.fileWrite = nil
+		return nil
+	}
+	return s.applyWrite(id, replace)
+}
+
+// applyWrite checks destination identity under both service and observation locks.
+//
+// Implements: J-19@1/AC-04.
+func (s *Service) applyWrite(id string, replace bool) error {
 	write := s.fileWrite
 	if write == nil || id != write.ID || (!write.verifiedUI && (s.run == nil || s.run.Snapshot().State != agent.Succeeded)) {
 		return errors.New("the verified file write is no longer available")
@@ -460,4 +474,39 @@ func (s *Service) ApplyFileWrite(id string, replace bool) error {
 	}
 	s.fileWrite = nil
 	return nil
+}
+
+// openData opens a confined regular file without reading its contents.
+//
+// Implements: J-19@1/AC-05.
+func openData(ctx context.Context, root *os.Root, name string) (io.ReadSeekCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	name, err := dataPath(name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := regularFile(root, name)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil {
+		return nil, fs.ErrNotExist
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err = file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		file.Close()
+		return nil, errors.New("FileSystem requires a regular file")
+	}
+	return file, nil
 }

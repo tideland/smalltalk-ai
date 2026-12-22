@@ -9,7 +9,7 @@ import (
 
 // StageCalculator packages editable sources without configuring any service.
 //
-// Implements: J-18@1/AC-07, J-18@1/AC-15.
+// Implements: J-18@1/AC-07, J-18@1/AC-15, J-19@1/AC-15.
 func (s *Service) StageCalculator(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -49,6 +49,14 @@ func (s *Service) StageCalculator(id string) error {
 }
 
 var calculatorMethods = []smalltalk.Method{
+	{Protocol: "history", Selector: "exportCSV", Source: `exportCSV
+    "Propose a CSV copy without changing the saved values or references."
+    ^ (FileSystem workingDirectory / 'history.csv') writeStreamDo: [:stream |
+        CSVEncoder write: {'Reference'. 'Timestamp'. 'Type'. 'Result'} on: stream.
+        self history do: [:entry |
+            CSVEncoder write: {entry at: 1. (entry at: 2) localShortString. (entry at: 3) className. (entry at: 3) asString} on: stream
+        ]
+    ]`},
 	{Protocol: "history", Selector: "clear", Source: `clear
     "Reset all successful results and restart automatic numbering."
     History := OrderedCollection new.
@@ -188,7 +196,7 @@ var calculatorUI = []smalltalk.Method{
     ^ dialog`},
 	{Protocol: "interface", Selector: "run", Source: `run
     "Rebuild transient controls over the saved calculator history."
-    | model panel types name left first op right second execute output scale mode table clear done save status |
+    | model panel types name left first op right second execute output scale mode table clear done save status export |
     model := DemoCalculator new.
     panel := UIPanel new application.
     panel text: 'DemoTableCalculator'.
@@ -252,7 +260,7 @@ var calculatorUI = []smalltalk.Method{
     panel add: (UILabel new text: 'Decimal scale') column: 1 row: 2 width: 3 height: 1.
     panel add: scale column: 4 row: 2 width: 2 height: 1.
     panel add: mode column: 6 row: 2 width: 4 height: 1.
-    panel add: status column: 10 row: 2 width: 10 height: 1.
+    panel add: status column: 10 row: 2 width: 7 height: 1.
     panel add: clear column: 20 row: 2 width: 4 height: 1.
     panel add: done column: 27 row: 2 width: 2 height: 1.
     panel add: table column: 1 row: 3 width: 28 height: 9.
@@ -261,6 +269,9 @@ var calculatorUI = []smalltalk.Method{
         save onAction: [panel save].
         panel add: save column: 24 row: 2 width: 3 height: 1
     ].
+    export := UIButton new text: 'Export CSV'.
+    export onAction: [model exportCSV].
+    panel add: export column: 17 row: 2 width: 3 height: 1.
     ^ panel`},
 }
 

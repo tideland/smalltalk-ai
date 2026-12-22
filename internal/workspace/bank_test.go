@@ -20,7 +20,7 @@ import (
 
 // TestBankInteraction drives real MCP requests and both Prompt builders with deterministic model replies.
 //
-// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16.
+// Verifies: J-16@2/AC-10, J-16@2/AC-11, J-16@2/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16, J-19@1/AC-03, J-19@1/AC-11, J-19@1/AC-15.
 func TestBankInteraction(t *testing.T) {
 	t.Run("Model", func(t *testing.T) { checkBank(t, false, false) })
 	t.Run("Agent", func(t *testing.T) { checkBank(t, true, false) })
@@ -38,7 +38,7 @@ func TestBankKiwi(t *testing.T) {
 
 // checkBank exercises the documented choice of analyst after reopening the project.
 //
-// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16.
+// Verifies: J-16@2/AC-11, J-16@4/AC-16, J-16@4/AC-18, J-16@5/AC-23, J-16@7/AC-28, J-16@7/AC-29, J-16@8/AC-33, J-16@9/AC-36, J-16@10/AC-39, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-14, J-17@1/AC-16, J-17@1/AC-21, INC-0002/AC-05, J-18@1/AC-14, J-18@1/AC-15, J-18@1/AC-16, J-19@1/AC-15.
 func checkBank(t *testing.T, useAgent, live bool) {
 	if useAgent {
 		configureACP(t)
@@ -114,7 +114,7 @@ func checkBank(t *testing.T, useAgent, live bool) {
 		if !strings.Contains(prompt, "latest five insurance bookings") || !strings.Contains(prompt, string(data)) {
 			t.Error("missing USD bookings")
 		}
-		return "-$211.30", nil
+		return "# Statement\n## Report\n-$211.30", nil
 	})
 	defer s.Shutdown()
 	path := filepath.Join(t.TempDir(), "bank.db")

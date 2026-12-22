@@ -103,6 +103,11 @@ OrderedCollection subclass inherits its element storage and messages and can
 declare its own slots. Snapshot restore requires the current kernel classes,
 identities and superclass relationships.
 
+A later revision may add private instance variables. Activation extends
+existing objects and subclass instances with nil defaults. Access remains
+private to methods of the defining class. Activating an older revision
+does not discard added storage or its values.
+
 The source envelope fields are `schema`, `class`, `superclass`, `slots`, optional `classVariables`, `methods`,
 and `workspace`. Each ordered method contains `protocol`, `selector`, and exact
 `source`. Protocol is navigation metadata; it does not participate in dispatch.
@@ -541,15 +546,18 @@ OrderedCollections, and strings, booleans, and null to String, Boolean,
 and nil values. Whole numbers in the signed 64-bit range become Integers,
 including exact decimal and exponent forms such as `1.0` and `1e2`. Larger plain integer tokens become LargeIntegers. Other decimal or exponent
 forms use Float when representable. Duplicate keys and trailing data produce
-diagnostics. `Encoding` groups `JSONEncoder`, `JSONDecoder` and `JSONDocument`.
+diagnostics. Under `Encoding`, the abstract `Encoder`, `Decoder` and
+`Document` classes group JSON, CSV and Markdown by role. See
+[Data types](../../docs/data-types.md) and [Streams](../../docs/streams.md)
+for section lookup, row callbacks and the common read and write protocol.
 Nonfinite Floats cannot be encoded.
 
 Build a payload with ordinary Smalltalk objects and send `JSONEncoder encode: payload`
 to get JSON text for a model prompt. Encoding supports Dictionaries with
 String keys, OrderedCollections, Arrays, and the JSON scalar types above.
 It rejects cycles and unsupported objects. Input and output have a 256 KiB
-limit, with nesting and execution subject to additional bounds. Use
-`asObject` or `asJSONString` to persist a decoded document as a project result.
+limit, with nesting and execution subject to additional bounds. Save Project retains reachable documents. Use
+`asObject` for a detached copy or `asJSONString` for serialized text.
 
 ## Transcript output
 
@@ -616,7 +624,7 @@ For example, the Markdown document uses `'sections []MarkdownSection required no
 Declare maps independently of instance state. Each class contributes its own
 fields, and a subclass declaration with the same JSON key overrides the
 inherited entry. From Smalltalk source, use
-`MarkdownDocument new fromJSON: (JSONDecoder decode: jsonText)` to hydrate an object
+`EditorialDocument new fromJSON: (JSONDecoder decode: jsonText)` to hydrate an object
 and `document toJSON asJSONString` to serialize it.
 
 A missing optional key leaves its slot as it was. A nullable key accepts JSON
@@ -669,7 +677,9 @@ after the block.
 
 Streams support `next`, `next:`, `upToEnd`, `contents`, `atEnd`,
 `position`, `position:`, `reset`, `nextPut:`, `nextPutAll:`, and `close`.
-Text is bounded to 256 KiB of UTF-8. Positions count Unicode code points from
+Whole text and write proposals are bounded to 256 KiB of UTF-8.
+`CSVDecoder readFrom: stream do: block` accepts larger project files
+with a 64 KiB logical record limit. Positions count Unicode code points from
 zero. A write stream starts with an empty buffer and proposes its contents
 when closed. The owner can approve one file or directory mutation after
 successful verification. The file's parent directory must already exist.

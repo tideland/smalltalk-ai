@@ -197,7 +197,7 @@ func (m *jsonMapping) convert(value *Object, kind, path string, depth int) (*Obj
 
 // convertObject applies an explicit set of fields to one JSON object.
 //
-// Implements: J-11@1/AC-06, J-11@1/AC-07.
+// Implements: J-11@1/AC-06, J-11@1/AC-07, J-19@2/AC-19.
 func (m *jsonMapping) convertObject(target, value *Object, fields map[string]jsonField, path string, depth int) (*Object, error) {
 	r := m.runtime
 	result := target
@@ -222,7 +222,7 @@ func (m *jsonMapping) convertObject(target, value *Object, fields map[string]jso
 		if m.remaining < 0 {
 			return nil, fmt.Errorf("%s exceeds JSON mapping size limit", childPath)
 		}
-		child := target.slots[field.slot]
+		child := target.slotValue(field.slot)
 		if m.hydrating {
 			child = r.DictionaryStringEntry(value, key)
 		}

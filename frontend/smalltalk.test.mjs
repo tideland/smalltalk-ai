@@ -5,7 +5,7 @@ import {EditorState} from '@codemirror/state';
 import {getIndentation, highlightingFor, indentUnit, matchBrackets, syntaxTree} from '@codemirror/language';
 import {insertNewlineAndIndent} from '@codemirror/commands';
 import {getStyleTags} from '@lezer/highlight';
-import {smalltalkLanguage, renderBrackets, selectedOccurrences} from './smalltalk.js';
+import {classAtCaret, smalltalkLanguage, renderBrackets, selectedOccurrences} from './smalltalk.js';
 
 function editor(doc, method = false, selection) {
  return EditorState.create({doc, selection, extensions:[indentUnit.of('    '), smalltalkLanguage(method)]});
@@ -82,4 +82,19 @@ test('Only exact identifiers in visible source count as occurrences', () => {
  assert.equal(count(1,5),0);
  const start = doc.indexOf("'value")+1;
  assert.equal(count(start,start+5),0);
+});
+
+test('keyboard class navigation recognizes caret boundaries and exact selections only',()=>{
+ for (const method of [true,false]) {
+  const doc=(method?'run\n':'')+"myThing := MyClass new. 'MyClass'. \"MyClass\"";
+  const start=doc.indexOf('MyClass');
+  for(const anchor of [start,start+3,start+7]){
+   assert.equal(classAtCaret(editor(doc,method,{anchor})),'MyClass');
+  }
+  assert.equal(classAtCaret(editor(doc,method,{anchor:start+7,head:start})),'MyClass');
+  assert.equal(classAtCaret(editor(doc,method,{anchor:start,head:start+2})),undefined);
+  for(const anchor of [start+9,doc.indexOf("'")+2,doc.lastIndexOf('MyClass')+2]){
+   assert.equal(classAtCaret(editor(doc,method,{anchor})),undefined);
+  }
+ }
 });

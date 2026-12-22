@@ -2,6 +2,12 @@
 
 ## DemoTableCalculator
 
+Choose **Export CSV** to propose `history.csv` in the project FileSystem
+directory. Confirm creation or replacement, or cancel to keep the current
+file. This works from the Workbench and in direct launches. The CSV contains
+the reference, local timestamp, type and result in history order. Export
+preserves the original values and references. See [Streams](streams.md).
+
 Open a fresh project, choose **Demos → Stage DemoTableCalculator**, select
 **DemoTableCalculator run** in Run Status and click **Run**. No model,
 agent or service is required. Choose **EXECUTE AS** to append each row.
@@ -50,6 +56,12 @@ Run the latter in **Run Status → Technical tests**. To reproduce the demo,
 stage those classes and their `Demo` superclass in another fresh project.
 
 ## DemoBank
+
+In Questions, DemoAnalyst requests a Markdown reply with a `## Report`
+heading. It extracts the first Report body with `section:` and passes it
+to UIMarkdown, falling back to the full reply if the heading is missing.
+The deterministic model fixture exercises this flow offline. The decoder
+never renders HTML or executes diagram text.
 
 In an open Workbench project choose **Demos → Stage DemoBank**. For a
 [direct launch](applications.md#give-each-user-a-working-copy), start
