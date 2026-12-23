@@ -44,26 +44,26 @@ var assets embed.FS
 // The directory must be controlled by the local user, without concurrent hostile
 // filesystem modifications. All browser requests share one workspace.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07, J-14@1/AC-02, J-17@1/AC-11, J-17@1/AC-19, INC-0002/AC-01.
+// Implements: J-05@1/AC-01, J-05@1/AC-03, J-05@1/AC-07, J-14@1/AC-02, J-17@1/AC-11, J-17@1/AC-19, INC-0002/AC-01, J-20@1/AC-16, J-20@4/AC-24.
 type Server struct {
-	Service    *workspace.Service
-	direct     bool
-	batchRetry bool
-	root       string
-	briefs     string
-	host       string
-	token      string
-	done       chan struct{}
-	once       sync.Once
-	forms      sync.Map
-	commands   sync.Mutex
-	runLogs    sync.WaitGroup
-	logger     *log.Logger
+	Service         *workspace.Service
+	direct, details bool
+	batchRetry      bool
+	root            string
+	briefs, files   string
+	host            string
+	token           string
+	done            chan struct{}
+	once            sync.Once
+	forms           sync.Map
+	commands        sync.Mutex
+	runLogs         sync.WaitGroup
+	logger          *log.Logger
 }
 
 // New validates a local directory and exact loopback authority and creates a capability.
 //
-// Implements: J-05@1/AC-03.
+// Implements: J-05@1/AC-03, J-20@1/AC-14.
 func New(directory, host string, service *workspace.Service) (*Server, error) {
 	hostname, _, err := net.SplitHostPort(host)
 	if err != nil || net.ParseIP(hostname) == nil || !net.ParseIP(hostname).IsLoopback() {
@@ -88,6 +88,7 @@ func New(directory, host string, service *workspace.Service) (*Server, error) {
 	if _, err := rand.Read(secret[:]); err != nil {
 		return nil, err
 	}
+	service.SetDiagnosticAccess(hex.EncodeToString(secret[:]), false)
 	return &Server{
 		Service: service, root: root, host: host, token: hex.EncodeToString(secret[:]),
 		done: make(chan struct{}), logger: log.New(os.Stderr, "", log.LstdFlags),
@@ -117,14 +118,14 @@ func (s *Server) Stop() error {
 
 // logAction records a successful browser action with a quoted label and no source text.
 //
-// Implements: J-05@1/AC-02, J-06@1/AC-09.
+// Implements: J-05@1/AC-02, J-06@1/AC-09, J-20@1/AC-14.
 func (s *Server) logAction(action, label string) {
-	s.logger.Printf("%s %q", action, label)
+	s.logger.Printf("%s %q", action, s.Service.SafeDiagnosticText(label))
 }
 
 // ServeHTTP enforces authority, origin, capability, and bounded JSON commands.
 //
-// Implements: J-05@1/AC-03, J-05@1/AC-07, J-17@1/AC-09, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-17, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-01, J-17@2/AC-24.
+// Implements: J-05@1/AC-03, J-05@1/AC-07, J-17@1/AC-09, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-17, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-01, J-17@2/AC-24, J-20@1/AC-14, J-20@1/AC-16, J-20@3/AC-21, J-20@4/AC-24.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -237,7 +238,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		view, err := s.Service.DispatchUIProgress(s.interactive(r.Context(), w, command.ProjectID), command.Panel, command.Control, command.Name, command.Values, publish)
 		if err != nil {
-			_ = encoder.Encode(map[string]any{"error": err.Error(), "view": s.Service.CurrentUI()})
+			_ = encoder.Encode(map[string]any{"error": s.executionError(err), "view": s.Service.CurrentUI()})
 			return
 		}
 		_ = encoder.Encode(map[string]any{"result": view})
@@ -252,7 +253,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		problem := err.Error()
+		if command.Action == "ui-event" || command.Action == "launch-ui" {
+			problem = s.executionError(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": problem})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -264,8 +269,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // command carries one explicit lifecycle or definition operation.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-19, INC-0002/AC-01, J-17@2/AC-24.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-11@1/AC-02, J-14@1/AC-07, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-19, INC-0002/AC-01, J-17@2/AC-24, J-20@3/AC-21.
 type command struct {
+	Library                  workspace.LibrarySelection
 	Owner, Dialog, Operation string
 	Sequence                 uint64
 	Version                  uint64
@@ -319,28 +325,33 @@ func (s *Server) path(name string) (string, error) {
 
 // execute handles parser-only checks independently and routes project commands through the workspace service.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24, J-18@1/AC-07, J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-15.
+// Implements: J-05@1/AC-02, J-05@1/AC-03, J-05@1/AC-04, J-05@1/AC-07, J-09@1/AC-05, J-10@1, J-10@2/AC-09, J-11@1/AC-02, J-11@2/AC-11, J-11@2/AC-12, J-11@3/AC-13, J-11@3/AC-14, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-03, J-12@1/AC-07, J-14@1/AC-02, J-14@1/AC-03, J-14@1/AC-04, J-14@1/AC-05, J-14@1/AC-06, J-14@1/AC-07, J-14@1/AC-08, J-15@1/AC-03, J-15@1/AC-06, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, INC-0002/AC-01, J-17@2/AC-24, J-18@1/AC-07, J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-15, J-20@1/AC-03, J-20@1/AC-15, J-20@1/AC-16, J-20@3/AC-21, J-20@4/AC-24, J-20@5/AC-25.
 func (s *Server) execute(ctx context.Context, c command) (any, error) {
 	switch c.Action {
 	case "check-syntax":
 		return checkSyntax(c.Name, c.Source)
-	case "export-class", "preview-class", "import-class", "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
+	case "diagnostics", "clear-diagnostics", "library-files", "export-library", "preview-library", "import-library", "technical-tests", "run-technical-tests", "historical-brief", "launch-ui", "run-ui", "ui-event", "close-ui", "brief-files", "preview-brief", "export-brief", "import-brief", "delete-brief", "brief-identity", "merge-brief", "stage-brief-merge", "brief-learning", "set-brief-learn", "cancel-brief-learning", "delete-class", "draft-event", "classes", "navigation", "saved-execution", "stage", "read", "save", "close", "cancel", "release", "run", "run-workspace", "run-entry", "accept", "accept-execution", "inspect", "set-data-directory", "apply-file-write":
 		if current := s.Service.Snapshot(); c.ProjectID == "" || c.ProjectID != current.ID {
 			return nil, errors.New("project changed; refresh before applying this command")
 		}
 	}
 	if s.direct || s.Service.Snapshot().Application {
 		switch c.Action {
-		case "application-write", "state", "resume-ui", "ui-event", "close-ui", "open-settings", "settings", "close-settings":
+		case "diagnostics", "clear-diagnostics", "application-write", "state", "resume-ui", "ui-event", "close-ui", "open-settings", "settings", "close-settings":
 		default:
 			return nil, workspace.ErrBusy
 		}
 	}
 	switch c.Action {
+	case "diagnostics", "clear-diagnostics":
+		if s.direct && !s.details {
+			return nil, workspace.ErrBusy
+		}
+		return s.Service.Diagnostics(c.ProjectID, c.Action == "clear-diagnostics")
 	case "application-write":
 		return nil, s.Service.ResolveApplicationWrite(workspace.SettingsAccess{ProjectID: c.ProjectID, Panel: c.Panel, Version: c.Version}, c.Name, c.Replace, c.Discard)
 	case "resume-ui":
-		return map[string]any{"view": s.Service.ResumeUI(c.Owner), "direct": s.direct, "batchRetry": s.batchRetry}, nil
+		return map[string]any{"view": s.Service.ResumeUI(c.Owner), "direct": s.direct, "batchRetry": s.batchRetry, "diagnosticsEnabled": !s.direct || s.details}, nil
 	case "open-settings", "settings", "close-settings":
 		if s.batchRetry {
 			return nil, workspace.ErrBusy
@@ -537,24 +548,24 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 		return nil, err
 	case "classes":
 		return s.Service.Classes()
-	case "export-class":
-		return s.Service.ExportClass(c.ProjectID, c.Revision.Identifier, c.Revision.Version)
-	case "preview-class", "import-class":
-		return s.Service.ImportClass(c.ProjectID, c.Source, c.Action == "import-class", c.Revision.Identifier, c.Revision.Version)
+	case "library-files", "export-library", "preview-library", "import-library":
+		return s.libraryCommand(c)
 	case "stage":
 		if err := s.Service.Stage(c.Revision); err != nil {
 			return nil, err
 		}
 		s.logAction("staged definition", fmt.Sprintf("%s %s@%d", c.Revision.Kind, c.Revision.Identifier, c.Revision.Version))
 		return nil, nil
-	case "run-entry", "run":
+	case "run-entry", "run-workspace", "run":
 		selections := c.Briefs
 		if len(selections) == 0 && c.Brief != (agent.Reference{}) {
 			selections = []agent.Reference{c.Brief}
 		}
 		var run *agent.Run
 		var err error
-		if c.Action == "run-entry" {
+		if c.Action == "run-workspace" {
+			run, err = s.Service.StartWorkspace(c.Query, c.Source)
+		} else if c.Action == "run-entry" {
 			run, err = s.Service.StartEntry(c.Query)
 		} else {
 			run, err = s.Service.StartSourceWithBriefs(c.Agent, c.Query, selections, c.InputRoot)
@@ -575,7 +586,7 @@ func (s *Server) execute(ctx context.Context, c command) (any, error) {
 			finished, _ := run.Wait(context.Background())
 			s.logAction("finished run", fmt.Sprintf("%s state %s", label, finished.State))
 		})
-		return map[string]any{"ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
+		return map[string]any{"Workspace": record.Workspace, "ID": record.ID, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "SubmittedAt": record.SubmittedAt, "Model": model}, nil
 	case "accept-execution":
 		id, err := s.Service.AcceptExecution(c.Name, c.RunID)
 		return id, err
@@ -641,7 +652,7 @@ func (s *Server) runModel(record agent.Record) string {
 // events streams copied state on a bounded polling interval without borrowing projects.
 // Disconnect ends only this observation, never execution. Stop closes all streams.
 //
-// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18, J-12@1/AC-05, J-12@1/AC-07, J-12@1/AC-09.
+// Implements: J-05@1/AC-07, J-05@1/AC-09, J-10@1/AC-03, J-10@1/AC-05, J-10@7/AC-20, J-11@1/AC-03, J-11@2/AC-11, J-11@3/AC-14, J-11@6/AC-18, J-12@1/AC-05, J-12@1/AC-07, J-12@1/AC-09, J-20@1/AC-03, J-20@1/AC-14, J-20@1/AC-16, J-20@5/AC-25.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -667,10 +678,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				}
 				duration = end.Sub(record.StartedAt)
 			}
-			run = map[string]any{"ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace, "Completions": completions, "BriefLearning": s.Service.LearningEvaluation(*record)}
+			run = map[string]any{"Workspace": record.Workspace, "ID": record.ID, "SubmittedAt": record.SubmittedAt, "State": record.State, "Agent": record.Agent, "Query": record.Query, "Brief": record.Brief, "Briefs": record.Briefs, "Model": s.runModel(*record), "Result": record.Result, "Verdict": record.Verdict, "VerificationCompleted": record.VerificationCompleted, "Error": problem, "Duration": duration.String(), "Trace": trace, "Completions": completions, "BriefLearning": s.Service.LearningEvaluation(*record)}
 		}
 		value := map[string]any{"state": state, "run": run, "preview": preview, "transcript": transcript, "modelOutput": modelOutput, "fileWrite": s.Service.PendingFileWrite()}
+		if s.direct {
+			value = map[string]any{"state": state}
+		}
+		value["diagnosticsVersion"] = s.Service.DiagnosticsVersion()
 		data, _ := json.Marshal(value)
+		data = s.Service.FilterObservation(data)
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: workspace\ndata: %s\n\n", data); err != nil {
 			return
@@ -699,10 +715,10 @@ func Run(ctx context.Context, directory string, port int, output, logOutput io.W
 
 // RunStartup serves the existing workspace with an optional startup project.
 //
-// Implements: J-17@1/AC-11, J-17@1/AC-13.
+// Implements: J-17@1/AC-11, J-17@1/AC-13, J-20@4/AC-24.
 func RunStartup(ctx context.Context, directory string, port int, output, logOutput io.Writer, start Startup) error {
 	projects := filepath.Join(directory, "projects")
-	for _, path := range []string{projects, filepath.Join(directory, "briefs")} {
+	for _, path := range []string{projects, filepath.Join(directory, "briefs"), filepath.Join(directory, "files")} {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
 		}
@@ -724,6 +740,7 @@ func RunStartup(ctx context.Context, directory string, port int, output, logOutp
 	}
 	defer app.Stop()
 	app.briefs = filepath.Join(directory, "briefs")
+	app.files = filepath.Join(directory, "files")
 	if err := service.ConfigureProviders(filepath.Dir(app.root), key); err != nil {
 		return err
 	}
@@ -775,4 +792,14 @@ func RunStartup(ctx context.Context, directory string, port int, output, logOutp
 		_ = server.Close()
 	}
 	return errors.Join(err, app.Stop())
+}
+
+// executionError keeps callback internals behind the diagnostics access check.
+//
+// Implements: J-20@1/AC-14, J-20@1/AC-16.
+func (s *Server) executionError(err error) string {
+	if s.direct && !s.details {
+		return "Application action failed."
+	}
+	return s.Service.SafeDiagnosticText(err.Error())
 }

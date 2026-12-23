@@ -43,6 +43,13 @@ operations ignore the disabled controls. Power uses integer exponents for
 exact bases. Remainder uses the integer protocol. Invalid input leaves the
 draft available for correction. **Clear history** requires confirmation.
 
+Try the **retry** example before correcting the divisor. Choose
+**Diagnostics** in the error dialog and select the division frame.
+Check the operands in **Inspector**. Close Diagnostics and the error
+dialog, change zero to two and execute again. Earlier successful rows
+survive the error. The calculator's **Clear history** changes calculator
+data. **Clear history** inside Diagnostics only discards execution records.
+
 Choose **Done** and save the staged project. Reopen and try `$1` again.
 For a saved project named Calculator, launch directly with
 `stai --data-dir ./smalltalk-data --project Calculator --run --entry DemoTableCalculator`.
@@ -56,6 +63,13 @@ Run the latter in **Run Status → Technical tests**. To reproduce the demo,
 stage those classes and their `Demo` superclass in another fresh project.
 
 ## DemoBank
+
+After **Fetch**, open **Diagnostics → Interactions** in a Workbench
+launch. Select the fetch callback and compare the MCP statement with the
+Model request and response. If the Model returned malformed JSON, the
+completion can show success while the callback shows failure. Select
+**Diagnostics** to locate the decoder call. Reviewing that reply incurs
+no second completion.
 
 In Questions, DemoAnalyst requests a Markdown reply with a `## Report`
 heading. It extracts the first Report body with `section:` and passes it

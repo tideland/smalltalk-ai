@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -102,8 +103,10 @@ func ExecuteWithPromptBriefs(ctx context.Context, rt *object.Runtime, source, re
 
 // frame evaluates source in one lexical activation over the existing object runtime.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02, J-20@1/AC-04, J-20@1/AC-07, J-20@1/AC-10.
 type frame struct {
+	owner, selector            string
+	pos                        int
 	source, document, revision string
 	rt                         *object.Runtime
 	activation                 *object.Activation
@@ -121,8 +124,9 @@ type budgetKey struct{}
 
 // executionBudget shares step, depth, bounded trace, and model allowance across source calls.
 //
-// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-15@1/AC-05, J-19@1/AC-06, J-19@1/AC-08.
+// Implements: J-06@1/AC-05, J-06@1/AC-06, J-06@1/AC-10, J-09@1/AC-01, J-11@1/AC-03, J-11@1/AC-04, J-11@3/AC-13, J-11@6/AC-18, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-07, J-15@1/AC-05, J-19@1/AC-06, J-19@1/AC-08, J-20@1/AC-04.
 type executionBudget struct {
+	active       []*frame
 	csvColumns   map[*object.Object][]string
 	codecs       map[*object.Object]csvOptions
 	uiEvent      bool
@@ -143,8 +147,11 @@ type executionBudget struct {
 
 // run evaluates statements and returns self for implicit method returns.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-02, J-20@1/AC-04, J-20@1/AC-10.
 func (f *frame) run(stmts []statement, method bool) (*object.Object, error) {
+	if diagnostics.Enabled(f.ctx) {
+		defer f.enter()()
+	}
 	last := f.rt.Nil()
 	for _, s := range stmts {
 		v, err := f.eval(s.value, 0)
@@ -153,6 +160,7 @@ func (f *frame) run(stmts []statement, method bool) (*object.Object, error) {
 		}
 		if s.hasAssign {
 			if err := f.assign(s.name, v); err != nil {
+				f.selector = s.name
 				return nil, f.locate(s.assignPos, err)
 			}
 		}
@@ -198,7 +206,7 @@ func (f *frame) assign(name string, value *object.Object) error {
 
 // locate adds source coordinates and the current call stack to an unlocated error.
 //
-// Implements: J-06@1/AC-01, J-07@1/AC-05.
+// Implements: J-06@1/AC-01, J-07@1/AC-05, J-20@1/AC-04.
 func (f *frame) locate(pos int, failure error) error {
 	var located *Diagnostic
 	if failure == nil || errors.As(failure, &located) {
@@ -207,14 +215,16 @@ func (f *frame) locate(pos int, failure error) error {
 	located = diagnostic(f.source, f.document, f.revision, pos, failure.Error())
 	located.cause = failure
 	located.Stack = append([]string(nil), f.budget.stack...)
+	f.pos = pos
+	f.captureFailure(located)
 	return located
 }
 
 // closure captures the defining frame while each call allocates fresh locals.
 //
-// Implements: J-07@1/AC-02, J-07@1/AC-05, J-14@1/AC-07.
+// Implements: J-07@1/AC-02, J-07@1/AC-05, J-14@1/AC-07, J-20@1/AC-07, J-20@1/AC-08.
 func (f *frame) closure(e expr) (*object.Object, error) {
-	return f.rt.NewBlock(len(e.block.args), func(ctx context.Context, args []*object.Object) (*object.Object, error) {
+	return f.rt.NewLexicalBlock(len(e.block.args), func(ctx context.Context, args []*object.Object) (*object.Object, error) {
 		budget, _ := ctx.Value(budgetKey{}).(*executionBudget)
 		if budget == nil || (budget != f.budget && !budget.uiEvent) {
 			return nil, errors.New("block can only be invoked within its defining source execution")
@@ -233,7 +243,7 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 			budget.stack = budget.stack[:len(budget.stack)-1]
 		}()
 		child := frame{
-			source: f.source, document: f.document, revision: f.revision,
+			owner: f.owner, source: f.source, document: f.document, revision: f.revision,
 			rt: f.rt, activation: f.activation, slots: f.slots,
 			ctx: ctx, budget: budget, parent: f,
 			locals: map[string]*object.Object{}, args: map[string]*object.Object{},
@@ -245,14 +255,22 @@ func (f *frame) closure(e expr) (*object.Object, error) {
 			child.locals[name] = f.rt.Nil()
 		}
 		return child.run(e.block.body, false)
-	})
+	}, f.bindings)
 }
 
 // eval evaluates an AST node and checks cancellation, depth, and step bounds first.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-06, J-17@1/AC-07, J-17@4/AC-26, J-19@1/AC-02.
+// Implements: J-06@1/AC-01, J-06@1/AC-02, J-06@1/AC-06, J-07@1/AC-05, J-08@1/AC-02, J-09@1/AC-01, J-10@7/AC-19, J-10@8/AC-21, J-10@8/AC-22, J-11@1/AC-04, J-11@3/AC-13, J-11@4/AC-16, J-11@6/AC-20, J-13@1/AC-05, J-13@1/AC-07, J-13@1/AC-08, J-13@1/AC-09, J-14@1/AC-01, J-15@1/AC-05, J-16@1, J-16@4/AC-16, J-16@5/AC-22, J-16@7/AC-28, J-16@10/AC-37, J-16@14/AC-50, J-17@1/AC-01, J-17@1/AC-02, J-17@1/AC-03, J-17@1/AC-04, J-17@1/AC-05, J-17@1/AC-06, J-17@1/AC-07, J-17@4/AC-26, J-19@1/AC-02, J-20@1/AC-04, J-20@1/AC-09, J-20@1/AC-10.
 func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
-	defer func() { failure = f.locate(e.pos, failure) }()
+	oldPos, oldSelector := f.pos, f.selector
+	f.pos, f.selector = e.pos, ""
+	if e.kind == "send" || e.kind == "name" {
+		f.selector = e.text
+	}
+	defer func() {
+		failure = f.locate(e.pos, failure)
+		f.pos, f.selector = oldPos, oldSelector
+	}()
 	if err := f.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -333,6 +351,9 @@ func (f *frame) eval(e expr, depth int) (result *object.Object, failure error) {
 		return nil, fmt.Errorf("unknown variable %s", e.text)
 	case "send":
 		if class, ok := f.className(e.args[0]); ok {
+			if class == "Diagnostics" && (e.text == "inspect:" || e.text == "inspect:named:") {
+				return f.inspectMessage(e, depth)
+			}
 			if class == "Character" {
 				if ch, ok := map[string]rune{"space": ' ', "tab": '\t', "cr": '\r', "lf": '\n'}[e.text]; ok {
 					return f.rt.Character(ch), nil

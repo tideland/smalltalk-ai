@@ -11,8 +11,8 @@ either current demo. If STAI reports invalid provider settings after an update,
 move the old `.providers.json` out of the data directory and register providers again.
 
 Read [Data types and exchange](docs/data-types.md) and [Streams](docs/streams.md)
-to work with JSON, CSV and Markdown. Use [Export Class and Import Class](docs/workbench.md#exchange-one-class)
-to reuse one staged definition in another project.
+to work with JSON, CSV and Markdown. Use [Export Library and Import Library](docs/workbench.md#reuse-a-library)
+to reuse one or more staged classes and optional Briefs in another project.
 
 For an offline introduction, choose **Demos → Stage DemoTableCalculator**
 and run **DemoTableCalculator run**. [Calculate with named results](docs/demos.md#demotablecalculator),
@@ -67,6 +67,9 @@ Start the local workspace with a data directory:
 ./stai --web --data-dir ./smalltalk-data --port 8080
 ```
 
+STAI creates `projects/`, `briefs/` and `files/` below `--data-dir`. All projects
+using that data directory can import libraries from `files/`.
+
 Open the complete capability URL printed by the executable. It binds only to
 127.0.0.1 and serves all assets locally. Omit `--port` to choose an available port.
 Press Ctrl+C to stop; shutdown does not automatically save. The project directory
@@ -108,7 +111,13 @@ discarding editor drafts.
 | Run | Run Status |
 
 The right group has **Editor**, **Workspace**, **Inspector**,
-**Debugger**, and **Evaluations**. **Transcript** and **Run Output** follow **Workspace**.
+**Diagnostics**, and **Evaluations**. **Transcript** and **Run Output** follow **Workspace**.
+Use [execution diagnostics](docs/workbench.md#diagnostics) to locate a
+failure or inspect a successful request and its reply. Capture a value
+with `Diagnostics inspect: reply named: 'Original reply'`. History is
+private to the open project session and may contain sensitive text.
+For [direct applications](docs/applications.md#application-diagnostics)
+add `--diagnostics` to `--run` to enable it.
 The [Smalltalk editors](docs/workbench.md#editor) colour source, match brackets,
 indent blocks and underline syntax errors as you type. Hover over the
 underline for the parser message.
@@ -119,7 +128,9 @@ The Class Browser groups references under Object, SmalltalkAI, and AI.
 Create a class and choose its superclass, then add a protocol and method. A
 protocol is persisted with its first method. **Stage class changes** creates an
 immutable revision containing the class and its methods. **Save Project** commits
-it durably. The Workspace has a separate draft and a **Stage workspace expression**
+it durably. Choose **Run Workspace** to evaluate the current text in an open
+project and see the result in **Run Output**. No staging or entry point is
+required. The Workspace has a separate draft and a **Stage workspace expression**
 action, which creates a revision of the same source envelope when the class is
 clean. The class browser lists the latest staged revision of each class.
 Built-in classes show their protocols and a read-only reference with method

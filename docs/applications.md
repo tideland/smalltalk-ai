@@ -85,6 +85,24 @@ the staged work. A browser disconnect is not a request to save or exit.
 Reconnect using the original URL while STAI is running. Stopping the
 process can lose unsaved work. Cancellation cannot reverse external effects.
 
+## Application diagnostics
+
+Applications opened from the Workbench provide **Diagnostics** beside
+**Settings** and in the error dialog. Direct launches show concise errors
+by default. To investigate a saved Travel project, opt in at startup.
+
+```sh
+./stai --data-dir "$HOME/stai" --project Travel --run --diagnostics
+```
+
+Use **Interactions** to select a completed callback, including a successful
+one. **Diagnostics** shows the failure and executing source. **Inspector**
+shows the selected frame or explicit snapshot. See the [Workbench guide](workbench.md#diagnostics)
+for examples and retention limits. Close the diagnostics view to return
+to the application or its previous dialog. The application keeps exclusive
+control of the project. Reading or clearing history cannot repeat a request,
+approve a write, save changes or exit the application.
+
 ## Application settings
 
 In a full-screen application, choose **Settings** beside **×** in the

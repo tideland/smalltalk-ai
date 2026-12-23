@@ -17,6 +17,7 @@ import (
 
 	"github.com/tideland/smalltalk-ai/internal/acp"
 	"github.com/tideland/smalltalk-ai/internal/agent"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 	"github.com/tideland/smalltalk-ai/internal/project"
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
@@ -48,8 +49,13 @@ type State struct {
 // Trusted task callbacks must not call service methods or close the project.
 // Bindings and callback implementations must obey the native host contracts.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, INC-0002/AC-01.
+// Implements: J-05@1/AC-02, J-05@1/AC-07, J-09@1/AC-01, J-09@1/AC-04, J-11@3/AC-14, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, INC-0002/AC-01, J-20@1/AC-01, J-20@1/AC-03.
 type Service struct {
+	history                     diagnostics.History
+	diagnosticEnv               []string
+	recording                   *diagnostics.Recorder
+	capability                  string
+	directDetails               bool
 	settings                    *settingsDialog
 	adapters                    []acp.Adapter
 	adapterError                error
@@ -260,7 +266,7 @@ func (s *Service) Stage(revision project.Revision) error {
 
 // validateStage checks source ownership and layout while the service owns the project.
 //
-// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-13@1/AC-04, J-16@1/AC-03, J-19@2/AC-18.
+// Implements: J-08@1/AC-01, J-10@2/AC-09, J-11@1/AC-01, J-16@1/AC-03, J-19@2/AC-18, J-20@2/AC-19.
 func (s *Service) validateStage(revision project.Revision) error {
 	if (revision.Kind == "brief" || revision.Kind == "context") && (!utf8.ValidString(revision.Identifier) || !utf8.ValidString(revision.Text) || len(revision.Text) > smalltalk.MaxSource) {
 		return errors.New("Brief requires UTF-8 text within the source size limit")
@@ -314,7 +320,7 @@ func (s *Service) validateStage(revision project.Revision) error {
 				if !smalltalk.RetainsSlots(before.Slots, after.Slots) {
 					return errors.New("cannot remove or rename staged instance variables")
 				}
-				if other.Superclass != definition.Superclass && !smalltalk.MarkdownLayoutUpgrade(revision.Identifier, other, definition) && !smalltalk.MarkdownLayoutUpgrade(revision.Identifier, definition, other) {
+				if other.Superclass != definition.Superclass {
 					return errors.New("cannot change a staged superclass")
 				}
 			}
@@ -363,7 +369,7 @@ func (s *Service) Classes() ([]ClassRevision, error) {
 
 // browserClasses includes reserved service names while the caller owns the service lock.
 //
-// Implements: J-19@1/AC-13, J-19@1/AC-01.
+// Implements: J-19@1/AC-13, J-19@1/AC-01, J-20@1/AC-09.
 func (s *Service) browserClasses() ([]ClassRevision, error) {
 	classes, err := s.classes()
 	if err != nil {
@@ -451,6 +457,10 @@ func (s *Service) browserClasses() ([]ClassRevision, error) {
 		{Class: "Net", Superclass: "Object", Builtin: true},
 		{Class: "HTTPClient", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPClient class", []string{"requests", "get: url", "request: method url: url body: text"})},
 		{Class: "HTTPServer", Superclass: "Net", Builtin: true, Methods: fileReferences("HTTPServer class", []string{"serving", "on: port do: block"})},
+		{Class: "Diagnostics", Superclass: "Object", Builtin: true, Methods: []object.MethodReference{
+			{Protocol: "inspection", Selector: "inspect:", Header: "inspect: aValue", Owner: "Diagnostics class", Description: "Capture a read-only snapshot in the execution history and return the original value. With diagnostics disabled, simply return the value."},
+			{Protocol: "inspection", Selector: "inspect:named:", Header: "inspect: aValue named: aString", Owner: "Diagnostics class", Description: "Label the snapshot with a String. Return the original value without pausing or writing to Transcript."},
+		}},
 		{Class: "Transcript", Builtin: true, Methods: []object.MethodReference{
 			{Protocol: "output", Selector: "show:", Header: "show: aString", Owner: "Transcript class", Description: "Append a String."},
 			{Protocol: "output", Selector: "cr", Header: "cr", Owner: "Transcript class", Description: "Append a line break."},
@@ -636,7 +646,7 @@ func (s *Service) saveOwned() error {
 
 // Close releases the project without saving and requires explicit staged discard.
 //
-// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10.
+// Implements: J-05@1/AC-02, J-05@1/AC-04, J-05@1/AC-07, J-10@1/AC-05, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, J-20@1/AC-03.
 func (s *Service) Close(discard bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -652,6 +662,9 @@ func (s *Service) Close(discard bool) error {
 	s.learningName, s.learningState, s.pendingLearned = "", "", nil
 	err := s.project.Close()
 	s.project = nil
+	s.history.Clear()
+	s.diagnosticEnv = nil
+	s.directDetails = false
 	s.direct = false
 	s.clearPanel()
 	s.savedExecutions = nil
@@ -717,24 +730,26 @@ func (s *Service) StartSourceWithInputs(agentRef, queryRef, selection agent.Refe
 func (s *Service) StartSourceWithBriefs(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot string) (*agent.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startSource(agentRef, queryRef, selections, inputRoot, "")
+	return s.startSource(agentRef, queryRef, selections, inputRoot, "", "")
 }
 
-// startSource submits a staged workspace expression or entry method under the service lock.
+// startSource submits a transient expression, staged expression or entry method under the service lock.
 //
-// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05, J-16@4/AC-16, J-17@1/AC-08, J-17@1/AC-11.
-func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry string) (*agent.Run, error) {
+// Implements: J-12@1/AC-10, J-13@1/AC-05, J-13@1/AC-07, J-14@1/AC-07, J-15@1/AC-05, J-16@4/AC-16, J-17@1/AC-08, J-17@1/AC-11, J-20@1/AC-11, J-20@1/AC-01, J-20@1/AC-17, J-20@5/AC-25.
+func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []agent.Reference, inputRoot, entry, expression string) (*agent.Run, error) {
 	if err := s.access(); err != nil {
 		return nil, err
 	}
 	if s.builder == nil {
 		return nil, errors.New("source execution is not configured")
 	}
-	if _, ok := s.project.Revision("query", queryRef.Identifier, queryRef.Version); !ok {
+	workspace := expression != ""
+	contextRevision, found := s.project.Revision("query", queryRef.Identifier, queryRef.Version)
+	if !found && (!workspace || queryRef != (agent.Reference{})) {
 		return nil, errors.New("exact staged source query does not exist")
 	}
 	agentRevision, ok := s.project.Revision("agent", agentRef.Identifier, agentRef.Version)
-	if !ok || (agentRevision.Text != localStrategy && agentRevision.Text != modelStrategy) {
+	if !workspace && (!ok || (agentRevision.Text != localStrategy && agentRevision.Text != modelStrategy)) {
 		return nil, errors.New("exact execution agent revision is missing or unsupported")
 	}
 	briefs := make([]agent.Reference, 0, len(selections))
@@ -763,12 +778,12 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		inputs = append(inputs, input)
 	}
 	modelRun := agentRevision.Text == modelStrategy
-	allowModel := modelRun || entry != ""
+	allowModel := modelRun || entry != "" || workspace
 	deadline := 5 * time.Second
 	defaultHandle, buffered, stream := s.defaultModel()
 	var complete smalltalk.TextCompletion
 	if allowModel {
-		if entry == "" && (buffered == nil || strings.TrimSpace(defaultHandle.Model) == "") && !s.hasProviderCredentials() {
+		if !workspace && entry == "" && (buffered == nil || strings.TrimSpace(defaultHandle.Model) == "") && !s.hasProviderCredentials() {
 			return nil, errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 		}
 		complete = buffered
@@ -776,13 +791,27 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 	}
 	rollback := s.project.SourceRollback()
 	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), object.DirectUIKey{}, s.direct), deadline)
+	origin := strings.TrimSpace("Workspace " + queryRef.Identifier)
+	if entry != "" {
+		origin = "Entry " + entry
+	}
+	ctx, recorder := s.beginDiagnostics(ctx, origin)
 	s.clearPanel()
 	s.clearSourceObservation()
 	directory, projectPath := s.state.DataDirectory, s.state.Path
 	task := func(runCtx context.Context, inv agent.Invocation) (*object.Object, error) {
-		def, inheritance, err := activateSource(inv.Project, inv.Query)
-		if err != nil {
-			return nil, err
+		query := inv.Query
+		if workspace {
+			query = contextRevision
+		}
+		var def smalltalk.Definition
+		var inheritance []string
+		if query.Identifier != "" {
+			var err error
+			def, inheritance, err = activateSource(inv.Project, query)
+			if err != nil {
+				return nil, err
+			}
 		}
 		var input *object.Object
 		if len(inv.Inputs) > 0 {
@@ -817,7 +846,8 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		resolveMCP, closeMCP := sourceMCP(inv.Project)
 		defer closeMCP(runCtx)
 		access := smalltalk.PromptBriefAccess{
-			MCP: resolveMCP, Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
+			ModelIdentity: s.modelIdentity(defaultHandle),
+			MCP:           resolveMCP, Project: projectSource(inv.Project), Resolve: edits.resolveActive, Stage: edits.stageActive, OnCompletion: recordCompletion,
 			OnReply: func(model object.ModelHandle, refs []object.PromptBrief, prompt, reply string) {
 				if learning == nil {
 					if model.Connection == "" {
@@ -827,7 +857,7 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 				}
 			},
 		}
-		if entry != "" {
+		if entry != "" || workspace {
 			access.Agents = s.agentScope()
 			access.Agents.Output = s.appendModelOutput
 			defer access.Agents.Close()
@@ -844,10 +874,13 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 			}
 		}
 		source := def.Workspace
-		if entry != "" {
+		revision := fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version)
+		if workspace {
+			source, revision = expression, "workspace draft"
+		} else if entry != "" {
 			source = entry + " new run"
 		}
-		result, trace, err := smalltalk.ExecuteWithPromptBriefs(runCtx, inv.Project.Runtime(), source, fmt.Sprintf("%s@%d", inv.Query.Identifier, inv.Query.Version), complete, smalltalk.TranscriptOutput{Append: s.appendTranscript, Clear: s.clearTranscript}, selected, input, files, access)
+		result, trace, err := smalltalk.ExecuteWithPromptBriefs(runCtx, inv.Project.Runtime(), source, revision, complete, smalltalk.TranscriptOutput{Append: s.appendTranscript, Clear: s.clearTranscript}, selected, input, files, access)
 		if err != nil {
 			s.observation.Lock()
 			s.trace = append(append(inheritance, trace...), err.Error())
@@ -919,34 +952,41 @@ func (s *Service) startSource(agentRef, queryRef agent.Reference, selections []a
 		cancel()
 		return nil, err
 	}
-	run, err := runner.Submit(ctx, agent.Request{Project: s.project, Agent: agentRef, Query: queryRef, Briefs: briefs, Inputs: inputs, Task: task, Verify: verify})
+	requestQuery := queryRef
+	if workspace {
+		requestQuery = agent.Reference{}
+	}
+	run, err := runner.Submit(ctx, agent.Request{Workspace: workspace, Project: s.project, Agent: agentRef, Query: requestQuery, Briefs: briefs, Inputs: inputs, Task: task, Verify: verify})
 	if err != nil {
 		cancel()
 		runner.Shutdown()
 		return nil, err
 	}
 	s.run = run
+	s.recording = recorder
 	s.sourceRollback = rollback
 	s.modelRun = modelRun
 	s.borrowedCatalog = catalog
 	s.runner = runner
 	s.runCancel = cancel
 	s.state.Borrowed = true
-	go s.releaseUnsuccessfulSource(run)
+	go s.finishSource(run)
 	return run, nil
 }
 
-// releaseUnsuccessfulSource joins a failed or cancelled source run if it still owns the project.
+// finishSource releases failed runs and completed scratch evaluations unless a panel needs handoff.
 //
-// Implements: J-08@3/AC-06, J-09@1/AC-03.
-func (s *Service) releaseUnsuccessfulSource(run *agent.Run) {
+// Implements: J-08@3/AC-06, J-09@1/AC-03, J-20@1/AC-01, J-20@1/AC-17, J-20@5/AC-25.
+func (s *Service) finishSource(run *agent.Run) {
 	record, _ := run.Wait(context.Background())
-	if record.State != agent.Failed && record.State != agent.Cancelled {
-		return
-	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.run == run {
+		s.publishRun()
+		if record.State == agent.Succeeded && (!record.Workspace || s.preview != nil && s.preview.Class == "UIPanel") {
+			return
+		}
 		_ = s.release()
 	}
 }
@@ -1071,7 +1111,7 @@ func (s *Service) AcceptExecution(label string, runID uint64) (string, error) {
 
 // acceptResult stages a verified result under the requested storage key.
 //
-// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09, J-14@1/AC-07, J-16@4/AC-16.
+// Implements: J-10@1/AC-04, J-11@6/AC-18, J-11@6/AC-19, J-12@1/AC-05, J-13@1/AC-09, J-14@1/AC-07, J-16@4/AC-16, J-20@5/AC-25.
 func (s *Service) acceptResult(root, label string, generated, replace bool, runID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1085,6 +1125,9 @@ func (s *Service) acceptResult(root, label string, generated, replace bool, runI
 		return errors.New("the selected run is not a successful verified result")
 	}
 	record := s.run.Snapshot()
+	if record.Workspace {
+		return errors.New("a Workspace draft has no saved revision to accept")
+	}
 	if generated && label == "" {
 		label = fmt.Sprintf("%s · Run %d · %s", record.Query.Identifier, record.ID, record.SubmittedAt.Format("Jan 2 15:04:05"))
 	}
@@ -1222,12 +1265,13 @@ func (s *Service) InspectRoot(name string) (*object.PreviewNode, error) {
 // release joins native work before restoring project ownership under the lock.
 // It conservatively marks staged state because callbacks may have mutated it.
 //
-// Implements: J-05@1/AC-07, J-10@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07.
+// Implements: J-05@1/AC-07, J-10@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07, J-20@1/AC-01, J-20@1/AC-17.
 func (s *Service) release() error {
 	if s.runner == nil {
 		return nil
 	}
 	s.runner.Shutdown()
+	s.publishRun()
 	if s.runCancel != nil {
 		s.runCancel()
 		s.runCancel = nil
@@ -1281,7 +1325,7 @@ func (s *Service) Release() error {
 // Shutdown joins the runner and closes storage without implicitly saving.
 // Concurrent callers serialize; uncooperative native callbacks can delay return.
 //
-// Implements: J-05@1/AC-01, J-05@1/AC-07, J-14@1/AC-07, J-16@4/AC-17.
+// Implements: J-05@1/AC-01, J-05@1/AC-07, J-14@1/AC-07, J-16@4/AC-17, J-20@1/AC-03.
 func (s *Service) Shutdown() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1295,6 +1339,9 @@ func (s *Service) Shutdown() error {
 	if s.project != nil {
 		err = errors.Join(err, s.project.Close())
 		s.project = nil
+		s.history.Clear()
+		s.diagnosticEnv = nil
+		s.directDetails = false
 		s.clearPanel()
 	}
 	s.savedExecutions = nil

@@ -45,6 +45,26 @@ return the complete reply as a String. **Run Output** shows incoming
 text while it streams. **Evaluations** shows the run phase and completion
 provenance, including the model and Brief revisions.
 
+## Review an interaction
+
+Select a completed execution in **Evaluations** or open **Diagnostics →
+Interactions** in an [application](applications.md#application-diagnostics).
+Expand an interaction to see its call site when known, time, duration and
+outcome. A successful response can precede a failed local operation.
+
+| Interaction | What to check |
+| --- | --- |
+| Model | Provider, connection, model, Prompt fields, submitted text, ordered Brief revisions and content, reply and reported usage when supplied. |
+| ACP Agent | Adapter, task, reported progress, questions, answers, response and diagnostics visible to STAI. Internal agent decisions are outside this view. |
+| MCP | Connection, operation, tool, arguments and result. |
+| Outbound HTTP | Method, sanitised destination and status when received. The HTTP event excludes raw headers and bodies. |
+
+Review the captured Brief text when investigating an earlier answer.
+Editing a Brief leaves that record unchanged. Reviewing the evidence
+does not send another request. Known credentials are filtered, but
+business data and source literals can still be sensitive. Keep secrets
+out of Smalltalk source, prompts and explicit observations.
+
 ## ACP agents
 
 Use `Agent complete:` when a local agent should manage the interaction.

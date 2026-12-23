@@ -6,6 +6,7 @@ import {EditorView, drawSelection, keymap, lineNumbers} from '@codemirror/view';
 import {defaultKeymap, history, historyKeymap, indentWithTab} from '@codemirror/commands';
 import {smalltalkLanguage, classAtCaret} from './smalltalk.js';
 import {syntaxCheck} from './syntax-check.js';
+import {diagnostics,expressionRange} from './diagnostics.js';
 import './style.css';
 
 const token = location.hash.slice(1);
@@ -47,7 +48,7 @@ function dirty() {
 function workspaceChanged() {
  return Boolean(sourceDefinition && workspaceEditor && workspaceEditor.state.doc.toString() !== sourceDefinition.workspace);
 }
-function ask({title, text = '', inputs = [], confirmLabel,validate}) {
+function ask({title, text = '', inputs = [], groups = [], confirmLabel,validate}) {
  const dialog = document.querySelector('#workbench-dialog');
  if (dialog.open) return Promise.resolve(null);
  const form = dialog.querySelector('form');
@@ -90,6 +91,30 @@ function ask({title, text = '', inputs = [], confirmLabel,validate}) {
   field.append(input);
   return field;
  }));
+ if (groups.length) {
+  const list=document.createElement('div');
+  list.className='library-items';
+  for (const {title,entries} of groups) {
+   if (!entries.length) continue;
+   const box=document.createElement('fieldset');
+   const legend=document.createElement('legend');
+   legend.textContent=title;
+   box.append(legend);
+   for (const entry of entries) {
+    const row=document.createElement('label');
+    const input=document.createElement('input');
+    input.type='checkbox';
+    input.name=entry.name;
+    input.checked=entry.checked;
+    const detail=document.createElement('small');
+    detail.textContent=entry.detail;
+    row.append(input,entry.label,detail);
+    box.append(row);
+   }
+   list.append(box);
+  }
+  container.append(list);
+ }
  const validation = new AbortController();
  if(inputs.length && document.querySelector('#application-settings[open]')){
   let edited=false;
@@ -348,39 +373,82 @@ function loadDefinitionDraft(revision) {
   setBuffer(revision);
  }
 }
-// Implements: J-19@1/AC-12.
-async function exportClass() {
- const current = classes.find(item=>!item.Builtin && item.Class===sourceDefinition?.class);
- if (!current || selectedBuiltin) throw Error('Select a staged project class.');
- const {Identifier,Version,Class} = current;
- const ProjectID = state.ID;
- if (!await ask({title:'Export Class',text:`${Class} · ${Identifier} revision ${Version}. Includes source literals and Workspace text. Unstaged edits, dependencies and service settings are excluded.`,confirmLabel:'Export Class'})) return;
- const source = await api('export-class',{ProjectID,Revision:{Identifier,Version}});
- const link = document.createElement('a');
- link.href = URL.createObjectURL(new Blob([source],{type:'application/json;charset=utf-8'}));
- link.download = `${Class}-${Version}.json`;
- link.click();
- setTimeout(()=>URL.revokeObjectURL(link.href),30000);
- report(`Exported ${Class} revision ${Version}.`);
+// Build checkbox groups from staged metadata only. Input names never contain user text.
+// Implements: J-20@3/AC-20, J-20@3/AC-21, J-20@3/AC-22.
+function libraryChoices(items,briefs,importing) {
+ const entries = items.map((item,index)=>{
+  const status = importing ? (item.Version>1 ? 'Local revision '+(item.Version-1)+' exists · stage '+item.Version : 'New') : 'revision '+item.Version;
+  const missing = importing && item.Missing ? (items.some(c=>c.Name===item.Superclass) ? ' · select parent too' : ' · missing superclass') : '';
+  const origin = importing ? ' · '+item.OriginID+'@'+item.OriginVersion : '';
+  return {name:'class'+index,label:item.Name+' extends '+item.Superclass,detail:status+origin+missing,
+   checked:importing ? item.Version===1 && (!item.Missing || items.some(c=>c.Name===item.Superclass && c.Version===1)) : item.Name===sourceDefinition?.class};
+ });
+ const policies = briefs.map((item,index)=>({
+  name:'brief'+index,label:item.Name,checked:false,
+  detail:importing ? (item.Version ? 'Replace active Brief at revision '+item.Version : 'New')+' · revision '+item.OriginVersion+' · Learn '+(item.Learn?'on':'off') : 'revision '+item.Version
+ }));
+ const selection = values=>({
+  Classes:items.filter((_,i)=>values['class'+i]).map(c=>c.Name),
+  Briefs:briefs.filter((_,i)=>values['brief'+i]).map(b=>b.Name)
+ });
+ const validate = values=>{
+  const selected=selection(values);
+  if (!selected.Classes.length) throw Error('Select at least one class.');
+  if (!importing && !values.Name.trim()) throw Error('Enter a library name.');
+  if (!importing) return;
+  for (const item of items) {
+   if (!selected.Classes.includes(item.Name)) continue;
+   if (item.Missing && !selected.Classes.includes(item.Superclass)) throw Error(item.Name+' requires '+item.Superclass+'. Select or stage the superclass first.');
+   if (item.Version===1 && sourceDefinition?.class===item.Name && (dirty() || workspaceChanged() || extraProtocols.length)) throw Error('Stage your new '+item.Name+' draft first or deselect it.');
+  }
+  if (briefChanged() && selected.Briefs.includes(projectContent.querySelector('#brief-name').value.trim())) throw Error('Stage the Brief draft first or deselect it.');
+ };
+ return {selection,validate,groups:[{title:'Classes',entries},{title:'Briefs · optional',entries:policies}]};
 }
 
-// Implements: J-19@1/AC-13.
-async function importClass(file,ProjectID) {
- if (file.size>512*1024) throw Error('Class file exceeds 512 KiB.');
- const Source = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
- const preview = await api('preview-class',{ProjectID,Source});
- const {Identifier,Version,OriginID,OriginVersion} = preview;
- const definition = JSON.parse(preview.Text);
- if (Version===1 && documentProject===ProjectID && sourceDefinition?.class===definition.class && dirty()) {
-  await ask({title:'Unstaged class',text:`Stage your new ${definition.class} class before importing another revision with the same name. The draft has been preserved.`,confirmLabel:'Keep Draft'});
+// Implements: J-20@3/AC-20, J-20@3/AC-22, J-20@3/AC-23, J-20@4/AC-24.
+async function exportLibrary() {
+ const ProjectID = state.ID;
+ const items=classes.filter(c=>!c.Builtin).map(c=>({...c,Name:c.Class}));
+ const briefs=[...new Map((catalog.Briefs ?? []).map(ref=>[ref.Identifier,{Name:ref.Identifier,Version:ref.Version}])).values()];
+ const choices=libraryChoices(items,briefs,false);
+ const current=items.find(c=>c.Name===sourceDefinition?.class);
+ const values=await ask({title:'Export Library',text:'Save a new .stai.json file in the shared files/ directory. Includes staged source, comments, Workspace text and selected Brief text. Check for private data before sharing. Drafts and service settings stay here.',
+  inputs:[{name:'Name',label:'Library name',value:current?.Name ?? ''},{name:'Description',label:'Description',required:false}],
+  groups:choices.groups,validate:choices.validate,confirmLabel:'Export Library'});
+ if (!values) return;
+ const Library={Name:values.Name.trim(),Description:values.Description,...choices.selection(values)};
+ Library.ClassVersions=Object.fromEntries(items.filter(c=>Library.Classes.includes(c.Name)).map(c=>[c.Name,c.Version]));
+ Library.BriefVersions=Object.fromEntries(briefs.filter(b=>Library.Briefs.includes(b.Name)).map(b=>[b.Name,b.Version]));
+ const file=await api('export-library',{ProjectID,Library});
+ report('Exported files/'+file+'.');
+}
+
+// Implements: J-20@3/AC-21, J-20@3/AC-22, J-20@3/AC-23, J-20@4/AC-24.
+async function importLibrary() {
+ const ProjectID=state.ID;
+ const files=await api('library-files',{ProjectID});
+ if (ProjectID!==state.ID) return;
+ if (!files.length) {
+  report('No libraries in files/. Export a library or copy a .stai.json file into the shared files/ directory.');
   return;
  }
- const conflict = Version>1 ? `Local revision ${Version-1} exists. ` : '';
- if (!await ask({title:'Import Class',text:`${definition.class} extends ${definition.superclass} · ${OriginID} revision ${OriginVersion}. ${conflict}Stage local revision ${Version}? Existing drafts stay on their original revisions. Review source before running it.`,confirmLabel:'Stage Class'})) return;
- await api('import-class',{ProjectID,Source,Revision:{Identifier,Version}});
+ const selected=await ask({title:'Import Library',text:'Choose a library from the shared files/ directory.',
+  inputs:[{name:'File',label:'Library file',value:files[0],options:files.map(value=>({value,label:value}))}],confirmLabel:'Preview'});
+ if (!selected || ProjectID!==state.ID) return;
+ const {File}=selected;
+ const view=await api('preview-library',{ProjectID,File});
+ if (ProjectID!==state.ID) return;
+ const choices=libraryChoices(view.Classes,view.Briefs,true);
+ const values=await ask({title:'Import Library',text:[view.Name,view.Description,'Existing items and Briefs start unchecked. Selected classes gain local revisions. Review source before running it.'].filter(Boolean).join('\n'),
+  groups:choices.groups,validate:choices.validate,confirmLabel:'Stage Selection'});
+ if (!values) return;
+ const Library=choices.selection(values);
+ await api('import-library',{ProjectID,File,Library,Digest:view.Digest});
+ if (ProjectID!==state.ID) return;
  await refresh();
- if (!dirty() && !workspaceChanged() && !extraProtocols.length) await loadClass({Identifier,Version});
- report(`Staged ${definition.class} revision ${Version}. Save Project to keep it.`);
+ const summary=Library.Classes.length===1 ? Library.Classes[0]+' revision '+view.Classes.find(c=>c.Name===Library.Classes[0]).Version : Library.Classes.length+' classes';
+ report('Staged '+summary+' and '+Library.Briefs.length+' Briefs. Save Project to keep them.');
 }
 
 async function newClass() {
@@ -895,7 +963,6 @@ function renderEvaluation() {
  const output = activityContent.querySelector('#run');
  const title = saved ? `Saved execution · ${inspectedExecution.Label || saved}` : 'Current execution';
  const text = details ? JSON.stringify(details,null,2) : 'No source execution yet.';
- if (heading.textContent !== title) document.querySelector('#active-project').textContent = filename ?? '';
  heading.textContent = title;
  if (output.textContent !== text) output.textContent = text;
  const links = activityContent.querySelector('#historical-briefs');
@@ -1094,7 +1161,7 @@ function renderNavigation() {
     const children = [];
     available.filter(item=>category(item)===group).forEach(item=>add(item,children,1));
     if (group==='SmalltalkAI') {
-     for (const [label,id] of [['Workspace','workspace'],['Inspector','inspector'],['Debugger','debugger'],['Evaluations','activity']]) {
+     for (const [label,id] of [['Workspace','workspace'],['Inspector','inspector'],['Diagnostics tab','debugger'],['Evaluations','activity']]) {
       children.push(reference(label,()=>dock.getPanel(id).api.setActive()));
      }
     } else {
@@ -1128,8 +1195,8 @@ function renderNavigation() {
  if (!selectedBuiltin) activeProtocol = protocols.includes(activeProtocol) ? activeProtocol : methods[activeMethodIndex]?.protocol ?? protocols[0];
  const browser = classList?.closest('.class-browser');
  if (browser) {
-  browser.querySelector('#import-class').disabled = !state.ID || state.Borrowed;
-  browser.querySelector('#export-class').disabled = !!selectedBuiltin || state.Borrowed || !classes.some(c=>!c.Builtin && c.Class===definition?.class);
+  browser.querySelector('#import-library').disabled = !state.ID || state.Borrowed;
+  browser.querySelector('#export-library').disabled = !state.ID || state.Borrowed || !classes.some(c=>!c.Builtin);
   browser.querySelector('#delete-class').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-protocol').disabled = !!selectedBuiltin || !definition || state.Borrowed;
   browser.querySelector('#new-method').disabled = !!selectedBuiltin || !definition || state.Borrowed;
@@ -1207,7 +1274,7 @@ function renderState(next, recover = true) {
  const projectChanged = state.ID !== next.ID;
  const accessChanged = state.Borrowed !== next.Borrowed;
  if (projectChanged) {
-  showDiagnosticSource();
+  executionHistory.reset();
   inheritedPreview=undefined;
   branchExpansion.clear();
   classes = [];
@@ -1324,6 +1391,7 @@ let projectView = 'tree';
 function renderProjectTitle() {
  const heading = projectContent.querySelector('#project-title');
  const filename = state.Path?.split(/[\\/]/).pop();
+ document.querySelector('#active-project').textContent = filename ?? '';
  const title = projectView === 'tree' && filename ? `Project: ${filename}` : projectViewTitles[projectView];
  heading.textContent = title;
  heading.title = title;
@@ -1424,14 +1492,14 @@ function renderRunStatus() {
  const run = current ? `Run ${current.ID} (${stopping ? 'cancelling' : current.State})` : 'No run yet.';
  const execution = current?.Completions?.at(-1)?.Model || current?.Model || '';
  projectContent.querySelector('#run-state').textContent = current
-  ? [activity || run, reference(current.Query), execution].filter(Boolean).join(' · ')
+  ? [activity || run, current.Workspace ? 'Workspace' : reference(current.Query), execution].filter(Boolean).join(' · ')
   : run;
  const stillOpen = state.ID ? 'The project is open.' : 'Open or create a project to run a query.';
  const guidance = {
   queued:'Waiting for the local worker to start the query. No model request has been sent.',
   running:'The query is executing. A model query can wait for its provider response.',
   verifying:'Checking the result.',
-  succeeded:state.Borrowed ? 'Finish the run, check output in Run Output, then accept the verified result.'
+  succeeded:current?.Workspace ? 'Workspace complete. See Run Output or Inspector.' : state.Borrowed ? 'Finish the run, check output in Run Output, then accept the verified result.'
    : 'Check output in Run Output, then accept the verified result.',
   cancelled:state.Borrowed ? 'Cancellation is complete. Returning access to the project…' : `Run cancelled. ${stillOpen}`,
   failed:state.Borrowed ? 'Run failed. Returning access to the project…' : `Run failed. ${stillOpen} See Evaluations for details.`
@@ -1470,7 +1538,7 @@ function renderRunStatus() {
  }
  projectContent.querySelector('#cancel').disabled = !active || stopping;
  projectContent.querySelector('#release').disabled = !state.Borrowed || active;
- projectContent.querySelector('#accept-result').disabled = !available || latestRun?.State !== 'succeeded' || latestOutcome?.class === 'UIPanel';
+ projectContent.querySelector('#accept-result').disabled = !available || latestRun?.Workspace || latestRun?.State !== 'succeeded' || latestOutcome?.class === 'UIPanel';
 }
 
 async function runEntry() {
@@ -1748,29 +1816,21 @@ function editorPanel() {
 
 }
 function activityPanel() {
-	activityContent=element('<h2>Current execution</h2><p id="connection">Connecting notifications…</p><section id="technical-results" hidden><h3>Technical test results</h3><ul class="navigation-list"></ul></section><div id="historical-briefs"></div><pre id="run">No source execution yet.</pre>');
- activityContent.classList.add('output-panel');
+	activityContent=element('<section id="session-history"></section><h2>Current execution</h2><p id="connection">Connecting notifications…</p><section id="technical-results" hidden><h3>Technical test results</h3><ul class="navigation-list"></ul></section><div id="historical-briefs"></div><pre id="run">No source execution yet.</pre>');
+ activityContent.classList.add('output-panel','evaluation-panel');
+ const release = executionHistory.mount('interactions',activityContent.querySelector('#session-history'));
  renderTechnicalResults();
  renderEvaluation();
- return {element:activityContent,init(){},dispose(){activityContent=null;}};
+ return {element:activityContent,init(){},dispose(){release();activityContent=null;}};
 }
 function browserPanel() {
- const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><div class="list-heading"><button id="export-class">Export Class</button><button id="import-class">Import Class</button><input hidden type="file" id="class-file" accept=".json,application/json"></div><ul id="classes" class="navigation-list" aria-label="Class tree" tabindex="0"></ul>
+ const content = element(`<section><div class="list-heading"><h2>Classes</h2><button id="new-class">New</button><button id="delete-class" aria-label="Delete class">Delete</button></div><div class="list-heading"><button id="export-library">Export Library</button><button id="import-library">Import Library</button></div><ul id="classes" class="navigation-list" aria-label="Class tree" tabindex="0"></ul>
  </section>
  <section><div class="list-heading"><h2>Protocols</h2><button id="new-protocol">New</button><button id="delete-protocol" aria-label="Delete protocol">Delete</button></div><div id="protocols" class="navigation-list"></div></section>
  <section><div class="list-heading"><h2>Methods</h2><button id="new-method">New</button><button id="delete-method" aria-label="Delete method">Delete</button></div><div id="methods" class="navigation-list"></div></section>`);
  content.classList.add('class-browser');
- const picker = content.querySelector('#class-file');
- content.querySelector('#export-class').onclick=()=>action(exportClass);
- content.querySelector('#import-class').onclick=()=>{
-  const project = state.ID;
-  picker.value='';
-  picker.onchange=()=>{
-   const file=picker.files[0];
-   if(file) action(()=>importClass(file,project));
-  };
-  picker.click();
- };
+ content.querySelector('#export-library').onclick=()=>action(exportLibrary);
+ content.querySelector('#import-library').onclick=()=>action(importLibrary);
  classList = content.querySelector('#classes');
  protocolContent = content.querySelector('#protocols');
  methodsContent = content.querySelector('#methods');
@@ -1920,6 +1980,7 @@ let interactionView, interactionLauncher, lastInterfaceRun;
 
 const sourceEditors = new Map(), panelFocus = new Map();
 let directApplication=document.body.dataset.direct==='true';
+let diagnosticsEnabled=!directApplication;
 let directFinished=false, batchRetry=false, refreshConnectionsOnExit=false;
 function clearEditors(){
  for(const editor of sourceEditors.values()) editor.destroy();
@@ -2075,6 +2136,7 @@ function finishView(view){
  disposeInteraction();
  if(directApplication){
   directFinished=true;
+  executionHistory.reset();
   source.close();
   document.body.replaceChildren('Application saved and closed. You can close this tab.');
   return;
@@ -2452,15 +2514,52 @@ const settingsButton=document.createElement('button');
 settingsButton.type='button';
 settingsButton.textContent='⚙ Settings';
 settingsButton.setAttribute('aria-label','Settings');
+const diagnosticsButton=document.createElement('button');
+diagnosticsButton.type='button';
+diagnosticsButton.textContent='Diagnostics';
 const closeButton=interactionDialog.querySelector('.interaction-titlebar button');
-closeButton.before(settingsButton);
+closeButton.before(diagnosticsButton,settingsButton);
 settingsButton.onpointerdown=event=>{
  // Keep field focus until input dispatch is suspended, including CodeMirror blur handlers.
  if(event.button===0)event.preventDefault();
 };
 settingsButton.onclick=openSettings;
+diagnosticsButton.onpointerdown=settingsButton.onpointerdown;
+diagnosticsButton.onclick=openApplicationDiagnostics;
+
+// Modal inspection must not commit an input on blur, release a panel or resend a callback.
+// Implements: J-20@1/AC-15, J-20@1/AC-16, J-20@1/AC-17.
+function openApplicationDiagnostics(){
+ if (!diagnosticsEnabled || !interactionView || interactionPending) return;
+ const focus = document.activeElement;
+ interactionPending=true;
+ syncSettingsButton();
+ executionHistory.open(()=>{
+  interactionPending=false;
+  syncSettingsButton();
+  if (focus?.isConnected) focus.focus({preventScroll:true});
+ });
+}
+
+function applicationError(message) {
+ const dialog=document.createElement('dialog');
+ dialog.className='app-dialog';
+ dialog.id='application-error';
+ dialog.setAttribute('aria-label','Application error');
+ dialog.innerHTML='<form method="dialog"><h2>Application error</h2><p></p><div class="dialog-actions"><button type="button">Diagnostics</button><button autofocus>Close</button></div></form>';
+ dialog.querySelector('p').textContent=message;
+ const inspect=dialog.querySelector('button');
+ inspect.hidden=!diagnosticsEnabled;
+ inspect.onclick=openApplicationDiagnostics;
+ dialog.onclose=()=>dialog.remove();
+ document.body.append(dialog);
+ dialog.showModal();
+}
+
 
 function syncSettingsButton(){
+ diagnosticsButton.hidden=!diagnosticsEnabled;
+ diagnosticsButton.disabled=interactionPending;
  const nested=interactionView?.Nested;
  settingsButton.hidden=batchRetry||nested||!(directApplication||interactionView?.Application);
  settingsButton.disabled=settingsButton.hidden||interactionPending;
@@ -2687,6 +2786,7 @@ async function recoverInteraction(error){
  }
  renderInteraction(view);
  alert.textContent=message;
+ if (error.view && error.name!=='AbortError') applicationError(message);
 }
 
 async function sendInteraction(Control,Name){
@@ -2747,6 +2847,29 @@ async function closeInteraction(){
 closeButton.onclick=closeInteraction;
 interactionDialog.oncancel=e=>{e.preventDefault();closeInteraction();};
 
+// Implements: J-20@5/AC-25.
+async function runWorkspace() {
+ if (!state.ID) throw Error('Open or create a project first.');
+ if (state.Borrowed) throw Error('Finish the current run first.');
+ if (documentProject && documentProject !== state.ID) throw Error('This Workspace belongs to another project.');
+ const Source = workspaceEditor.state.doc.toString();
+ if (!Source.trim()) throw Error('Enter a Workspace expression first.');
+ const Query = baseline?.Kind === 'query' && sourceDefinition && baseline.Text &&
+  classes.some(item=>!item.Builtin && item.Identifier===baseline.Identifier)
+  ? {Identifier:baseline.Identifier,Version:baseline.Version} : undefined;
+ const value = await api('run-workspace',{Source,Query,ProjectID:state.ID});
+ inspectedExecution = undefined;
+ if (latestRun?.SubmittedAt !== value.SubmittedAt) {
+  latestRun = value;
+  latestOutcome = undefined;
+  modelOutputText = '';
+  renderRunOutput();
+ }
+ renderEvaluation();
+ renderRunStatus();
+ if (latestRun.State !== 'failed') dock.getPanel('run-output').api.setActive();
+}
+
 async function launchWorkspaceUI() {
  const Text = workspaceEditor.state.doc.toString();
  const Query = baseline?.Kind === 'query' && sourceDefinition && baseline.Text
@@ -2754,7 +2877,7 @@ async function launchWorkspaceUI() {
  renderInteraction(await api('launch-ui',{Revision:{Text},Query}));
 }
 
-function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Status</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState('','workspace'),parent:content.querySelector('#workspace-editor')});enableClassLinks(workspaceEditor);workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>selectProjectView('run');const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
+function workspacePanel(){const content=element('<div class="editor-toolbar"><button id="run-workspace">Run Workspace</button><button id="launch-workspace-ui">Open interface</button><button id="stage-workspace">Stage workspace expression</button></div><div id="workspace-editor"></div>');content.classList.add('editor-panel');content.querySelector('#launch-workspace-ui').onclick=()=>action(launchWorkspaceUI);content.querySelector('#stage-workspace').onclick=()=>action(()=>stageDefinition(true));workspaceEditor=new EditorView({state:makeState('','workspace'),parent:content.querySelector('#workspace-editor')});enableClassLinks(workspaceEditor);workspaceEditor.dom.addEventListener('keyup',changed);content.querySelector('#run-workspace').onclick=()=>action(runWorkspace);const resize=new ResizeObserver(()=>workspaceEditor?.requestMeasure());resize.observe(content);return {element:content,init(){},layout(){workspaceEditor.requestMeasure();},dispose(){resize.disconnect();workspaceEditor.destroy();workspaceEditor=null;}};}
 function renderTranscript(text) {
  transcriptText = text;
  const output = document.querySelector('#transcript-output');
@@ -2772,7 +2895,7 @@ function transcriptPanel() {
 function renderRunOutput(panel = document.querySelector('#run-output')) {
  if (!panel) return;
  const result = latestOutcome;
- const output = result?.class === 'String'
+ const output = result?.class === 'String' || (latestRun?.Workspace && ['Integer','LargeInteger','Decimal','Float','Fraction','Boolean'].includes(result?.class))
   ? (result.value ?? '') + (result.truncated ? '\n[Preview truncated]' : '')
   : result ? JSON.stringify(result,null,2) : modelOutputText;
  if (panel.textContent !== output) panel.textContent = output;
@@ -2786,32 +2909,71 @@ function runOutputPanel() {
 }
 
 function inspectorPanel() {
- inspectorContent = element('<h2>Inspector</h2><pre id="object-preview">No result produced.</pre><pre id="agent-definition" aria-label="Executor definition" hidden></pre>');
+ inspectorContent = element('<h2>Inspector</h2><section id="detached-inspector"></section><pre id="object-preview">No result produced.</pre><pre id="agent-definition" aria-label="Executor definition" hidden></pre>');
  inspectorContent.classList.add('output-panel');
+ const release = executionHistory.mount('inspector',inspectorContent.querySelector('#detached-inspector'));
  renderInspector();
- return {element:inspectorContent,init(){},dispose(){inspectorContent=null;}};
+ return {element:inspectorContent,init(){},dispose(){release();inspectorContent=null;}};
 }
-// The Debugger only shows a snapshot when a diagnostic matches the loaded revision.
-// Implements: J-17@2/AC-23.
-let diagnosticEditor, diagnosticTitle;
-function showDiagnosticSource(snapshot) {
- if (!diagnosticEditor) return;
- diagnosticTitle.textContent = snapshot?.title ?? 'No matching source location. See Evaluations for execution details.';
- const container = diagnosticEditor.dom.parentElement;
- container.hidden = !snapshot;
- diagnosticEditor.setState(makeState(snapshot?.text ?? '',snapshot?.kind ?? 'method',null,'Diagnostic source'));
- if (snapshot) diagnosticEditor.dispatch({selection:snapshot.selection,scrollIntoView:true});
+// Keep executing source independent of editable buffers, even when revisions match.
+// Implements: J-20@1/AC-05, J-20@1/AC-06.
+function selectExpression(view,frame) {
+ if (frame.line>0 && frame.line<=view.state.doc.lines && frame.column>0) {
+  view.dispatch({selection:expressionRange(view.state.doc.line(frame.line),frame),scrollIntoView:true});
+ }
 }
-function debuggerPanel() {
- const content = element('<p></p><div id="diagnostic-source" hidden></div>');
- content.classList.add('editor-panel');
- diagnosticTitle = content.querySelector('p');
- diagnosticEditor = new EditorView({state:makeState('','method',null,'Diagnostic source'),parent:content.querySelector('#diagnostic-source')});
- showDiagnosticSource();
- return {element:content,init(){},onShow(){diagnosticEditor.requestMeasure();},dispose(){
-  diagnosticEditor.destroy();
-  diagnosticEditor = diagnosticTitle = null;
- }};
+
+async function openFrame(frame) {
+ if (state.Borrowed) throw Error('Finish the run before opening an editable definition.');
+ const workspace = frame.document==='workspace' && !frame.class;
+ if (workspace && ['interaction','workspace draft'].includes(frame.revision)) {
+  dock.getPanel('workspace').api.setActive();
+  if (workspaceEditor.state.doc.toString()===frame.source) selectExpression(workspaceEditor,frame);
+  else report('The current Workspace differs from the executed expression. Its contents were preserved.');
+  return;
+ }
+ const ProjectID = state.ID;
+ const identifier = frame.revision?.replace(/@\d+$/u,'');
+ const current = (await api('classes',{ProjectID})).find(item=>!item.Builtin && (frame.class
+  ? item.Class===frame.class : item.Identifier===identifier));
+ if (!current) throw Error('Definition unavailable. It may have been removed or rolled back.');
+ const revision = current.Identifier+'@'+current.Version;
+ const staged = JSON.parse((await api('read',{ProjectID,Revision:{Kind:'query',Identifier:current.Identifier,Version:current.Version}})).Text);
+ if (ProjectID!==state.ID) return;
+ if (!workspace && !staged.methods?.some(method=>method.selector===frame.document)) {
+  throw Error('Method unavailable in '+revision+'. The executing source remains in Diagnostics.');
+ }
+ if (!await loadClass(current)) return;
+ if (workspace) dock.getPanel('workspace').api.setActive();
+ else {
+  const index = sourceDefinition.methods.findIndex(method=>method.selector===frame.document);
+  if (index<0) throw Error('Method unavailable in the current draft. Draft preserved.');
+  activeProtocol = sourceDefinition.methods[index].protocol;
+  selectMethod(index);
+ }
+ const target = workspace ? workspaceEditor : editor;
+ const matches = target.state.doc.toString()===frame.source;
+ if (matches) selectExpression(target,frame);
+ report('Executed '+frame.revision+' · opened '+revision+
+  (matches ? '.' : '. The current text differs. Executing source remains in Diagnostics.'));
+}
+
+const executionHistory = diagnostics({
+ api, openEditor:frame=>action(()=>openFrame(frame)),
+ activate(name) {
+  if (!interactionView && !directApplication) dock.getPanel({diagnostics:'debugger',interactions:'activity',inspector:'inspector'}[name]).api.setActive();
+ },
+ renderSource(parent,frame) {
+  const kind = frame.document==='workspace' && !frame.class ? 'workspace' : 'method';
+  const view = new EditorView({parent,state:makeState(frame.source,kind,null,'Diagnostic source')});
+  selectExpression(view,frame);
+  return view;
+ }
+});
+
+function diagnosticsPanel() {
+ const content = element('');
+ return {element:content,init(){},dispose:executionHistory.mount('diagnostics',content)};
 }
 const projectTabs = [
  ['project','Project','tree'],
@@ -2851,7 +3013,7 @@ function classDetailsPanel() {
 }
 const components = {...Object.fromEntries(projectTabs.map(([id])=>[id,()=>projectTab(id)])),
  browser:browserPanel,properties:classDetailsPanel,
- editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,'run-output':runOutputPanel,inspector:inspectorPanel,debugger:debuggerPanel,activity:activityPanel};
+ editor:editorPanel,workspace:workspacePanel,transcript:transcriptPanel,'run-output':runOutputPanel,inspector:inspectorPanel,debugger:diagnosticsPanel,activity:activityPanel};
 const layoutVersion = 15;
 const permanentTab = 'permanent';
 const workbench = document.querySelector('#workspace');
@@ -2928,7 +3090,7 @@ function defaults() {
  }
  configureProjectGroup();
  dock.addPanel({id:'editor',component:'editor',title:'Editor',position:{referencePanel:'project',direction:'right'}});
- for (const [index,[id,title]] of [['workspace','Workspace'],['transcript','Transcript'],['run-output','Run Output'],['inspector','Inspector'],['debugger','Debugger'],['activity','Evaluations']].entries()) {
+ for (const [index,[id,title]] of [['workspace','Workspace'],['transcript','Transcript'],['run-output','Run Output'],['inspector','Inspector'],['debugger','Diagnostics'],['activity','Evaluations']].entries()) {
   dock.addPanel({id,component:id,title,renderer:'always',inactive:true,position:{referencePanel:'editor',direction:'within',index:index+1}});
  }
  const width = document.querySelector('#workspace').clientWidth;
@@ -3021,6 +3183,7 @@ function restore() {
   if(migrate && !data.panels.agents) insertSavedTab(data,'provider','agents','Agents');
   const entries=Object.entries(data.panels ?? {});
   if(entries.length!==Object.keys(components).length || !entries.every(([id,p])=>Object.hasOwn(components,id) && p.id===id && p.contentComponent===id && (!p.tabComponent || p.tabComponent===permanentTab)))throw Error();
+  data.panels.debugger.title='Diagnostics';
   dock.fromJSON(data);
   dock.getPanel('contexts').api.setTitle('Briefs');
   configureProjectGroup();
@@ -3473,11 +3636,15 @@ const learningStatusTimer = setInterval(()=>{
 subscriptions.push({dispose(){clearInterval(learningStatusTimer);}});
 const source=new EventSource('/events?token='+encodeURIComponent(token));
 source.addEventListener('workspace',event=>{
- if(directApplication)return;
  const update = JSON.parse(event.data);
+ if (directApplication) {
+  if (diagnosticsEnabled && state.ID && update.diagnosticsVersion!==undefined) executionHistory.observe(update.diagnosticsVersion,true);
+  return;
+ }
  const projectChanged = update.state.ID !== state.ID;
  const stateChanged = JSON.stringify(update.state) !== JSON.stringify(state);
  if (projectChanged) {
+  document.querySelector('#application-error')?.close();
   if(interactionDialog.open)disposeInteraction();
   lastInterfaceRun = undefined;
   observedPreview = undefined;
@@ -3485,6 +3652,7 @@ source.addEventListener('workspace',event=>{
   inspectorContent.querySelector('#object-preview').textContent = 'No result produced.';
  }
  if (stateChanged) renderState(update.state,false);
+ if (state.ID && update.diagnosticsVersion!==undefined) executionHistory.observe(update.diagnosticsVersion,!!interactionView);
  latestRun = update.run;
  pendingFileWrite = update.fileWrite;
  latestOutcome = update.preview;
@@ -3508,35 +3676,6 @@ source.addEventListener('workspace',event=>{
  const diagnosticRun = update.run?.SubmittedAt;
  if (update.run?.Error && diagnosticRun !== selectedDiagnostic) {
   selectedDiagnostic = diagnosticRun;
-  showDiagnosticSource();
-  const match = update.run.Error.match(/(?:^|\n)([^\s]+) ([^\s]+@\d+):(\d+):(\d+):/);
-  if (match && !dirty() && !(inspectedExecution && dock.getPanel('activity').api.isActive)) {
-   const [, documentName, revision, lineNumber, column] = match;
-   const current = `${fields.identifier.value}@${fields.version.value}`;
-   if (revision === current) {
-    const methodIndex = sourceDefinition?.methods.findIndex(method => method.selector === documentName);
-    if (methodIndex >= 0 && methodIndex !== activeMethodIndex) {
-     activeProtocol = sourceDefinition.methods[methodIndex].protocol;
-     selectMethod(methodIndex);
-    }
-    const target = documentName === 'workspace' ? (!workspaceChanged() ? workspaceEditor : null)
-     : sourceDefinition?.methods[activeMethodIndex]?.selector === documentName ? editor : null;
-    if (target) {
-     dock.getPanel(documentName === 'workspace' ? 'workspace' : 'editor').api.setActive();
-     const line = target.state.doc.line(Math.min(Number(lineNumber), target.state.doc.lines));
-     const characters = Array.from(line.text);
-     const from = line.from + characters.slice(0, Number(column) - 1).join('').length;
-     const width = characters[Number(column) - 1]?.length ?? 0;
-     const selection = {anchor:from,head:from + width};
-     target.dispatch({selection});
-     showDiagnosticSource({
-      title:`${documentName} · ${revision} · line ${lineNumber}, column ${column}`,
-      kind:target === workspaceEditor ? 'workspace' : 'method',
-      text:target.state.doc.toString(), selection
-     });
-    }
-   }
-  }
   report(update.run.Error,true);
  }
 });
@@ -3546,6 +3685,7 @@ window.addEventListener('pagehide',()=>{source.close();for(const subscription of
 api('resume-ui',{Owner}).then(async startup=>{
  if(startup.view.ID){
   directApplication=startup.direct;
+  diagnosticsEnabled=startup.diagnosticsEnabled;
   batchRetry=startup.batchRetry;
   const current=await api('state');
   if(directApplication)state=current;

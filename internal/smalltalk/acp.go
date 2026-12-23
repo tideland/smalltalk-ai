@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/tideland/smalltalk-ai/internal/acp"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -73,7 +74,7 @@ func (f *frame) chooseAgent(arg expr, depth int) (*object.Object, error) {
 
 // agentMessage handles selection, multi-turn calls and idempotent close.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-20.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-20, J-20@1/AC-10, J-20@1/AC-12.
 func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, depth int) (*object.Object, error) {
 	var handler *object.Object
 	if e.text == "complete:ifUnavailable:" && !h.Session {
@@ -112,6 +113,10 @@ func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, 
 	if e.text != "complete:" && (h.Session || e.text != "newSession") {
 		return nil, fmt.Errorf("unsupported ACP message %s", e.text)
 	}
+	var details map[string]any
+	if diagnostics.Enabled(f.ctx) {
+		details = map[string]any{"agent": a.Name, "operation": e.text}
+	}
 	var prompt string
 	if e.text == "complete:" {
 		if h.Session && scope.sessions[recv] == nil {
@@ -125,7 +130,7 @@ func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, 
 			return nil, errors.New("at most four completions per execution")
 		}
 		var refs []object.PromptBrief
-		prompt, refs, err = f.composePrompt(value)
+		prompt, refs, err = f.composePrompt(value, details)
 		if err != nil {
 			return nil, err
 		}
@@ -138,12 +143,17 @@ func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, 
 	if h.Session && session == nil {
 		return nil, errors.New("ACP session closed")
 	}
+	if !h.Session && len(scope.sessions) >= 4 {
+		return nil, errors.New("at most four open ACP sessions")
+	}
+	if details != nil {
+		details["submitted"] = prompt
+	}
+	finish := diagnostics.Start(f.ctx, "Agent", details)
 	if !h.Session {
-		if len(scope.sessions) >= 4 {
-			return nil, errors.New("at most four open ACP sessions")
-		}
 		session, err = acp.Open(f.ctx, a)
 		if err != nil {
+			finish(nil, err)
 			return unavailable(err)
 		}
 		if e.text == "newSession" {
@@ -152,11 +162,13 @@ func (f *frame) agentMessage(recv *object.Object, h object.AgentHandle, e expr, 
 				scope.sessions = make(map[*object.Object]*acp.Session)
 			}
 			scope.sessions[handle] = session
+			finish(nil, nil)
 			return handle, nil
 		}
 		defer session.Close()
 	}
 	reply, err := session.Complete(f.ctx, prompt, MaxModelTextBytes, scope.Output)
+	finish(map[string]any{"response": reply}, err)
 	if err != nil {
 		if h.Session {
 			delete(scope.sessions, recv)

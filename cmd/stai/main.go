@@ -29,7 +29,7 @@ func main() {
 // the process exit code: 0 for success or help, 1 for server failure, and 2 for
 // invalid arguments.
 //
-// Implements: J-01@1/AC-02, J-05@1/AC-01, J-10@9/AC-26, J-14@1/AC-01, J-15@1/AC-01, J-17@1/AC-11, J-17@1/AC-13.
+// Implements: J-01@1/AC-02, J-05@1/AC-01, J-10@9/AC-26, J-14@1/AC-01, J-15@1/AC-01, J-17@1/AC-11, J-17@1/AC-13, J-20@1/AC-16, J-20@4/AC-24.
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("stai", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -38,9 +38,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&start.Project, "project", "", "open a project by name")
 	flags.StringVar(&start.Copy, "copy-from", "", "initialize a new project from a saved .db file")
 	flags.StringVar(&start.Entry, "entry", "DemoApplication", "entry class for --run")
+	flags.BoolVar(&start.Diagnostics, "diagnostics", false, "enable read-only execution diagnostics with --run")
 	flags.BoolVar(&start.Direct, "run", false, "run the selected project directly")
 	web := flags.Bool("web", false, "serve the local Web UI")
-	directory := flags.String("data-dir", ".", "daemon data directory containing projects/ and briefs/")
+	directory := flags.String("data-dir", ".", "daemon data directory containing projects/, briefs/ and files/")
 	port := flags.Int("port", 0, "loopback HTTP port (0 selects an available port)")
 	logPath := flags.String("log-file", "", "append Web UI logs to a file")
 	showVersion := flags.Bool("version", false, "print version and exit")
@@ -59,6 +60,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	var invalid string
+	if start.Diagnostics && !start.Direct {
+		invalid = "--diagnostics needs --run"
+	}
 	flags.Visit(func(option *flag.Flag) {
 		switch option.Name {
 		case "entry", "project", "copy-from", "export-demobank":

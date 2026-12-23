@@ -1,0 +1,151 @@
+{
+  "format": "stai-library",
+  "version": 1,
+  "name": "DemoCalculator",
+  "description": "UI providing a flexible calculator to demonstrate type conversion ",
+  "classes": [
+    {
+      "identifier": "Demo",
+      "revision": 1,
+      "definition": {
+        "schema": "smalltalk-ai/source-query/v1",
+        "class": "Demo",
+        "superclass": "Object",
+        "slots": null,
+        "methods": [],
+        "workspace": "Demo new"
+      }
+    },
+    {
+      "identifier": "DemoCalculator",
+      "revision": 1,
+      "definition": {
+        "schema": "smalltalk-ai/source-query/v1",
+        "class": "DemoCalculator",
+        "superclass": "Demo",
+        "classVariables": [
+          "History",
+          "Results",
+          "NextID"
+        ],
+        "slots": null,
+        "methods": [
+          {
+            "protocol": "history",
+            "selector": "exportCSV",
+            "source": "exportCSV\n    \"Propose a CSV copy without changing the saved values or references.\"\n    ^ (FileSystem workingDirectory / 'history.csv') writeStreamDo: [:stream |\n        CSVEncoder write: {'Reference'. 'Timestamp'. 'Type'. 'Result'} on: stream.\n        self history do: [:entry |\n            CSVEncoder write: {entry at: 1. (entry at: 2) localShortString. (entry at: 3) className. (entry at: 3) asString} on: stream\n        ]\n    ]"
+          },
+          {
+            "protocol": "history",
+            "selector": "clear",
+            "source": "clear\n    \"Reset all successful results and restart automatic numbering.\"\n    History := OrderedCollection new.\n    Results := Dictionary new.\n    NextID := 1"
+          },
+          {
+            "protocol": "history",
+            "selector": "history",
+            "source": "history\n    \"Read completed entries in execution order.\"\n    (History = nil) ifTrue: [self clear].\n    ^ History"
+          },
+          {
+            "protocol": "history",
+            "selector": "resolve:",
+            "source": "resolve: text\n    \"Read the original typed result for a dollar reference.\"\n    | key |\n    ^ ((text findString: '$') = 1) ifTrue: [\n        key := text copyFrom: 2 to: text size.\n        (Results includesKey: key) ifFalse: [self error: 'Unknown reference ' , text].\n        Results at: key\n    ] ifFalse: [text]"
+          },
+          {
+            "protocol": "conversion",
+            "selector": "convert:to:",
+            "source": "convert: value to: kind\n    \"Apply exactly one selected conversion. Both integer choices promote automatically.\"\n    | conversions |\n    conversions := Dictionary new.\n    conversions at: 'String' put: [value asString].\n    conversions at: 'Integer' put: [value asInteger].\n    conversions at: 'LargeInteger' put: [value asInteger].\n    conversions at: 'Fraction' put: [value asFraction].\n    conversions at: 'Float' put: [value asFloat].\n    conversions at: 'Decimal' put: [value asDecimal].\n    conversions at: 'Automatic' put: [value].\n    ^ self finite: (conversions at: kind) value"
+          },
+          {
+            "protocol": "conversion",
+            "selector": "finite:",
+            "source": "finite: value\n    \"Reject infinities and NaN before storing or printing a result.\"\n    (value className = 'Float') ifTrue: [\n        value isFinite ifFalse: [self error: 'Expected a finite result']\n    ].\n    ^ value"
+          },
+          {
+            "protocol": "conversion",
+            "selector": "infer:",
+            "source": "infer: text\n    \"Infer a literal for arithmetic on text without evaluating source.\"\n    | kind |\n    kind := 'Integer'.\n    (text includesSubstring: '.') ifTrue: [kind := 'Decimal'].\n    (text includesSubstring: '/') ifTrue: [kind := 'Fraction'].\n    (text asLowercase includesSubstring: 'e') ifTrue: [kind := 'Float'].\n    ^ self convert: text to: kind"
+          },
+          {
+            "protocol": "operations",
+            "selector": "binary:",
+            "source": "binary: operation\n    \"Determine whether the second input participates.\"\n    | found |\n    found := false.\n    {'Add'. 'Subtract'. 'Multiply'. 'Divide'. 'Integer divide'. 'Remainder'. 'Power'} do: [:item | (item = operation) ifTrue: [found := true]].\n    ^ found"
+          },
+          {
+            "protocol": "operations",
+            "selector": "apply:to:with:",
+            "source": "apply: operation to: left with: right\n    \"Resolve numeric text locally, preserving the selected numeric partner.\"\n    | a b actions |\n    a := left.\n    b := right.\n    (left className = 'String') ifTrue: [\n        a := ((right = nil) ifTrue: [true] ifFalse: [right className = 'String'])\n            ifTrue: [self infer: left] ifFalse: [self convert: left to: right className]\n    ].\n    (right className = 'String') ifTrue: [\n        b := (left className = 'String')\n            ifTrue: [self infer: right] ifFalse: [self convert: right to: left className]\n    ].\n    actions := Dictionary new.\n    actions at: 'Add' put: [a + b].\n    actions at: 'Subtract' put: [a - b].\n    actions at: 'Multiply' put: [a * b].\n    actions at: 'Divide' put: [b isZero ifTrue: [nil] ifFalse: [a / b]].\n    actions at: 'Integer divide' put: [a // b].\n    actions at: 'Remainder' put: [a \\\\ b].\n    actions at: 'Power' put: [(a className = 'Float') ifTrue: [a raisedTo: b] ifFalse: [a raisedToInteger: b]].\n    actions at: 'Negate' put: [a negated].\n    actions at: 'Absolute' put: [a abs].\n    actions at: 'Reciprocal' put: [a reciprocal].\n    actions at: 'Square' put: [a squared].\n    actions at: 'Square root' put: [a sqrt].\n    actions at: 'Round' put: [a rounded].\n    actions at: 'Truncate' put: [a truncated].\n    actions at: 'Floor' put: [a floor].\n    actions at: 'Ceiling' put: [a ceiling].\n    ^ self finite: (actions at: operation) value"
+          },
+          {
+            "protocol": "history",
+            "selector": "execute:",
+            "source": "execute: draft\n    \"Report a zero divisor as a failed application callback.\"\n    ^ self execute: draft ifZero: [self error: 'Division by zero']"
+          },
+          {
+            "protocol": "history",
+            "selector": "execute:ifZero:",
+            "source": "execute: draft ifZero: failure\n    \"Return the failure block value for zero division and record only successful results.\"\n    | name left right operation result output entry binary |\n    self history.\n    name := draft at: 1.\n    (name = '') ifTrue: [name := NextID asString] ifFalse: [\n        name isIdentifier ifFalse: [self error: 'Start with a letter and use only letters, digits and underscores']\n    ].\n    (Results includesKey: name) ifTrue: [self error: 'Duplicate reference ' , name].\n    operation := draft at: 4.\n    output := draft at: 7.\n    binary := self binary: operation.\n    left := self resolve: (draft at: 2).\n    binary ifTrue: [right := self resolve: (draft at: 5)].\n    left := self convert: left to: (draft at: 3).\n    binary ifTrue: [right := self convert: right to: (draft at: 6)].\n    result := (operation = 'Convert') ifTrue: [left] ifFalse: [self apply: operation to: left with: right].\n    ^ (result = nil) ifTrue: [failure value] ifFalse: [\n        result := (output = 'Decimal')\n            ifTrue: [result asDecimal: (draft at: 8) asInteger rounding: (draft at: 9) asSymbol]\n            ifFalse: [self convert: result to: output].\n        entry := {name. DateTime now. result. draft}.\n        History add: entry.\n        Results at: name put: result.\n        ((draft at: 1) = '') ifTrue: [NextID := NextID + 1].\n        entry\n    ]"
+          }
+        ],
+        "workspace": "DemoCalculator new"
+      }
+    },
+    {
+      "identifier": "DemoCalculatorTest",
+      "revision": 1,
+      "definition": {
+        "schema": "smalltalk-ai/source-query/v1",
+        "class": "DemoCalculatorTest",
+        "superclass": "TestCase",
+        "slots": null,
+        "imports": [
+          "DemoCalculator"
+        ],
+        "methods": [
+          {
+            "protocol": "tests",
+            "selector": "testWalkthrough",
+            "source": "testWalkthrough\n    \"Exercise typed references, rounding, promotion and text without any widgets.\"\n    | calculator check |\n    calculator := DemoCalculator new.\n    calculator clear.\n    check := [:draft :expected | self assert: ((calculator execute: draft) at: 3) asString equals: expected].\n    check value: {'price'. '12.5'. 'String'. 'Add'. '150'. 'Decimal'. 'Float'. '2'. 'halfEven'} value: '162.5'.\n    check value: {'total'. '$price'. 'Decimal'. 'Multiply'. '10'. 'Integer'. 'Decimal'. '2'. 'halfEven'} value: '1625.00'.\n    check value: {''. '$total'. 'Decimal'. 'Divide'. '3'. 'Integer'. 'Fraction'. '2'. 'halfEven'} value: '1625/3'.\n    check value: {''. '$1'. 'Fraction'. 'Convert'. '$missing'. 'String'. 'Decimal'. '2'. 'halfEven'} value: '541.67'.\n    check value: {''. '$1'. 'Fraction'. 'Multiply'. '3'. 'Integer'. 'Automatic'. '2'. 'halfEven'} value: '1625'.\n    check value: {''. '9223372036854775807'. 'Integer'. 'Add'. '1'. 'Integer'. 'Automatic'. '2'. 'halfEven'} value: '9223372036854775808'.\n    self assert: (calculator resolve: '$4') className equals: 'LargeInteger'.\n    check value: {''. '$3'. 'Integer'. 'Convert'. ''. 'String'. 'String'. '2'. 'halfEven'} value: '1625'.\n    self assert: (calculator resolve: '$5') className equals: 'String'.\n    self assert: (calculator execute: {''. '4'. 'Integer'. 'Divide'. '0'. 'Integer'. 'Automatic'. '2'. 'halfEven'} ifZero: ['failed']) equals: 'failed'.\n    self assert: calculator history size equals: 7.\n    check value: {''. '4'. 'Integer'. 'Divide'. '2'. 'Integer'. 'Automatic'. '2'. 'halfEven'} value: '2'.\n    self assert: (calculator resolve: '$6') equals: 2"
+          }
+        ],
+        "workspace": "DemoCalculatorTest new"
+      }
+    },
+    {
+      "identifier": "DemoTableCalculator",
+      "revision": 1,
+      "definition": {
+        "schema": "smalltalk-ai/source-query/v1",
+        "class": "DemoTableCalculator",
+        "superclass": "Demo",
+        "slots": null,
+        "imports": [
+          "DemoCalculator"
+        ],
+        "methods": [
+          {
+            "protocol": "interface",
+            "selector": "choice:items:default:",
+            "source": "choice: label items: items default: initial\n    \"Build a labeled choice with an explicit initial value.\"\n    | box |\n    box := UIDropdown new text: label.\n    items do: [:item | box addItem: item].\n    ^ box value: initial"
+          },
+          {
+            "protocol": "interface",
+            "selector": "append:to:",
+            "source": "append: entry to: table\n    \"Present a completed entry without converting the result to display text.\"\n    | result |\n    result := entry at: 3.\n    table addRow: {entry at: 1. entry at: 2. result className. result}"
+          },
+          {
+            "protocol": "interface",
+            "selector": "confirm:",
+            "source": "confirm: action\n    \"Clear only on explicit confirmation in a child dialog.\"\n    | dialog yes no |\n    dialog := UIPanel new text: 'Clear all calculation history?'.\n    dialog columns: 2 rows: 1.\n    dialog paddingX: 30 y: 40.\n    yes := UIButton new text: 'Clear history'.\n    no := UIButton new text: 'Cancel'.\n    yes onAction: [action value. dialog close].\n    no onAction: [dialog close].\n    dialog add: no column: 1 row: 1 width: 1 height: 1.\n    dialog add: yes column: 2 row: 1 width: 1 height: 1.\n    ^ dialog"
+          },
+          {
+            "protocol": "interface",
+            "selector": "run",
+            "source": "run\n    \"Rebuild transient controls over the saved calculator history.\"\n    | model panel types name left first op right second execute output scale mode table clear done save status export |\n    model := DemoCalculator new.\n    panel := UIPanel new application.\n    panel text: 'DemoTableCalculator'.\n    panel columns: 28 rows: 11.\n    types := {'String'. 'Integer'. 'LargeInteger'. 'Fraction'. 'Decimal'. 'Float'}.\n    name := UITextInput new text: 'Reference'.\n    left := UITextInput new text: 'Left value'.\n    first := self choice: 'Left type' items: types default: 'String'.\n    op := self choice: 'Operation' items: {'Add'. 'Subtract'. 'Multiply'. 'Divide'. 'Integer divide'. 'Remainder'. 'Power'. 'Convert'. 'Negate'. 'Absolute'. 'Reciprocal'. 'Square'. 'Square root'. 'Round'. 'Truncate'. 'Floor'. 'Ceiling'} default: 'Add'.\n    right := UITextInput new text: 'Right value'.\n    second := self choice: 'Right type' items: types default: 'String'.\n    op onSelect: [:item | (model binary: item)\n        ifTrue: [right enable. second enable]\n        ifFalse: [right disable. second disable]].\n    execute := UIButton new text: 'EXECUTE AS'.\n    output := self choice: 'Result type' items: types default: 'String'.\n    output addItem: 'Automatic'.\n    output value: 'Automatic'.\n    scale := UITextInput new text: 'Decimal scale'.\n    scale value: '2'.\n    mode := self choice: 'Rounding' items: {'down'. 'up'. 'halfUp'. 'halfDown'. 'halfEven'. 'ceiling'. 'floor'} default: 'halfEven'.\n    status := UIStatus new text: 'Select a row to reuse its result.'.\n    table := UITable new text: 'Calculation history'.\n    table headers: {'Reference'. 'Timestamp'. 'Type'. 'Result'}.\n    table column: 2 align: #center format: [:stamp | stamp localShortString].\n    table column: 4 align: #right format: [:value | value asString].\n    model history do: [:entry | self append: entry to: table].\n    table onSelect: [:index :fields |\n        name value: ''.\n        left value: '$' , (fields at: 1).\n        first value: (fields at: 4) className.\n        status text: 'Selected ' , left value\n    ].\n    execute onAction: [\n        | entry |\n        entry := model execute: {name value. left value. first value. op value. right value. second value. output value. scale value. mode value}.\n        self append: entry to: table.\n        name value: ''.\n        left value: ''.\n        first value: 'String'.\n        op value: 'Add'.\n        right enable.\n        right value: ''.\n        second enable.\n        second value: 'String'.\n        output value: 'Automatic'.\n        status text: ('Saved ${1} = {2}' format: {entry at: 1. entry at: 3})\n    ].\n    clear := UIButton new text: 'Clear history'.\n    clear onAction: [self confirm: [model clear. table clearRows. status text: 'History cleared']].\n    done := UIButton new text: 'Done'.\n    done onAction: [panel close].\n    panel add: name column: 1 row: 1 width: 3 height: 1.\n    panel add: left column: 4 row: 1 width: 4 height: 1.\n    panel add: first column: 8 row: 1 width: 3 height: 1.\n    panel add: op column: 11 row: 1 width: 4 height: 1.\n    panel add: right column: 15 row: 1 width: 4 height: 1.\n    panel add: second column: 19 row: 1 width: 3 height: 1.\n    panel add: execute column: 22 row: 1 width: 4 height: 1.\n    panel add: output column: 26 row: 1 width: 3 height: 1.\n    panel add: (UILabel new text: 'Decimal scale') column: 1 row: 2 width: 3 height: 1.\n    panel add: scale column: 4 row: 2 width: 2 height: 1.\n    panel add: mode column: 6 row: 2 width: 4 height: 1.\n    panel add: status column: 10 row: 2 width: 7 height: 1.\n    panel add: clear column: 20 row: 2 width: 4 height: 1.\n    panel add: done column: 27 row: 2 width: 2 height: 1.\n    panel add: table column: 1 row: 3 width: 28 height: 9.\n    panel direct ifTrue: [\n        save := UIButton new text: 'Save'.\n        save onAction: [panel save].\n        panel add: save column: 24 row: 2 width: 3 height: 1\n    ].\n    export := UIButton new text: 'Export CSV'.\n    export onAction: [model exportCSV].\n    panel add: export column: 17 row: 2 width: 3 height: 1.\n    ^ panel"
+          }
+        ],
+        "workspace": "DemoTableCalculator new run"
+      }
+    }
+  ],
+  "briefs": []
+}

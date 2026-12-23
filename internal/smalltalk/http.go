@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -45,7 +46,7 @@ func httpBody(reader io.Reader) (string, error) {
 
 // httpMessage evaluates explicit synchronous HTTP requests and listener blocks.
 //
-// Implements: J-16@1/AC-07.
+// Implements: J-16@1/AC-07, J-20@1/AC-10, J-20@1/AC-13, J-20@1/AC-14.
 func (f *frame) httpMessage(class string, e expr, depth int) (*object.Object, error) {
 	var args []*object.Object
 	for _, arg := range e.args[1:] {
@@ -96,16 +97,30 @@ func (f *frame) httpMessage(class string, e expr, depth int) (*object.Object, er
 	}
 	req, err := http.NewRequestWithContext(ctx, fields[0], fields[1], strings.NewReader(fields[2]))
 	if err != nil {
+		diagnostics.Secret(ctx, fields[1])
+		diagnostics.Start(ctx, "HTTP", map[string]any{"method": fields[0]})(nil, errors.New("invalid request"))
 		return nil, err
 	}
+	if req.URL.User != nil || req.URL.RawQuery != "" || req.URL.Fragment != "" {
+		password, _ := req.URL.User.Password()
+		diagnostics.Secret(ctx, fields[1], req.URL.RawQuery, req.URL.User.String(), password, req.URL.Fragment)
+	}
+	finish := diagnostics.Start(ctx, "HTTP", map[string]any{"method": req.Method, "destination": req.URL.Scheme + "://" + req.URL.Host})
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	client := http.Client{Transport: network.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
+		// Transport errors may repeat credentials from the URL.
+		cause := ctx.Err()
+		if cause == nil {
+			cause = errors.New("HTTP transport failed")
+		}
+		finish(nil, cause)
 		return nil, err
 	}
 	defer resp.Body.Close()
 	body, err := httpBody(resp.Body)
+	finish(map[string]any{"status": resp.StatusCode}, err)
 	if err != nil {
 		return nil, err
 	}

@@ -183,8 +183,13 @@ later. Brief text stays plain.
 
 ### Workspace
 
-The Workspace contains a Smalltalk expression associated with the selected
-class. **Stage workspace expression** records it in the class revision.
+Open a project, type `6 * 7` in **Workspace** and click **Run Workspace**.
+**Run Output** shows `42`. You can edit and run again without staging or
+creating a class. A selected staged class provides the execution context.
+The expression remains a draft. Inspect results in **Inspector**, messages
+in **Transcript** and failures in **Diagnostics**.
+
+To keep the expression with a class, select that class before editing. **Stage workspace expression** records it in the class revision.
 **Open interface** evaluates the expression to open a `UIPanel`. To run
 a class entry point, open **Run Status** and select its `run` method.
 
@@ -206,12 +211,56 @@ program's own progress messages and Evaluations for run provenance.
 nested values. For example, read a returned Dictionary preview to inspect keys,
 values, or collections inside it.
 
-### Debugger
+### Diagnostics
 
-When a failed run points to a method or Workspace expression in the
-loaded, unchanged revision, the Debugger shows a read-only snapshot with
-the location selected. Use Evaluations for execution details. Stepping
-and breakpoints remain unavailable.
+A failed Workbench execution opens **Diagnostics**. The first frame
+shows where the error arose. Select a caller to see which message led
+there. The highlighted source belongs to the executing revision, even if
+you have since changed the method. Syntax and host errors can have a
+location or message without a Smalltalk stack.
+
+Choose **Inspector** for the selected frame's receiver, arguments,
+temporaries, captured names and instance and class variables. A block
+can retain a variable after the defining method returns. For example,
+in `([:x | [:x | 1 / x]] value: 7) value: 0`, the argument is zero
+and the first enclosing scope still holds seven. Look for **argument x**
+and **capture 1 argument x**. The defining block has returned and does
+not appear among the active callers.
+
+Expand values to see their contents at failure, before rollback.
+An identity such as `#2` applies within its snapshot. A shared reference
+points to a value already shown. A cycle points back up the current
+branch. `nil` is a Smalltalk value. Unavailable data could not be inspected.
+STAI limits frames, bindings, graph depth, elements and text, and marks
+truncated evidence. Opening a branch only reveals previously captured data.
+
+In the Workbench, choose **Open in Editor** to locate the current
+definition. Finish an active run first. Check the revision and any draft
+differences before making edits. Removed or rolled-back definitions can
+still be read in Diagnostics while the record remains available.
+
+### Capture a value
+
+In a fresh class, add the following `run` method and stage the class.
+Select its entry in **Run Status** and choose **Run**. This works offline.
+
+```smalltalk
+run
+    | values |
+    values := OrderedCollection new.
+    values add: 'first'.
+    Diagnostics inspect: values named: 'Before append'.
+    values add: 'second'.
+    Diagnostics inspect: values.
+    ^ values size
+```
+
+In **Evaluations**, select the execution under **Session history**.
+Expand each **Inspect** interaction and choose **Open in Inspector**.
+The first snapshot has one item and the second has two. Both messages
+return the supplied object. The optional label must be a String.
+Neither message pauses execution or writes to Transcript. With detailed
+diagnostics disabled, the same code runs without recording the values.
 
 ### Evaluations
 
@@ -220,6 +269,20 @@ Keep it open during a model run to follow the phase and inspect the
 model and exact Brief revisions as completion records become available.
 It also shows verification, source diagnostics, and technical test results.
 Open **Run Output** when you want to read the streamed reply itself.
+
+**Session history** lists completed Workspace evaluations, entry runs and
+individual application callbacks, newest first. Choose a record to see
+its outcome, timing and [interactions](ai.md#review-an-interaction) in
+execution order. Select **Diagnostics** to revisit a failure. You can
+also follow **Interactions** from the failure to its requests and replies.
+
+STAI keeps at most 20 executions within 16 MiB per open project session.
+Oldest records drop out first. A large execution may omit details even
+when it is the only one. Choose **Clear history** to discard these
+snapshots, or close the project. Saving or copying the project does not
+include diagnostic history. Saved results keep their ordinary revision
+information. Anyone sharing your session may see prompts, replies and
+other confidential values. Keep the launch URL private.
 
 ## Use files in a project
 
@@ -258,36 +321,53 @@ the copied snapshot. The copy has a fresh project identity and opens in
 the Workbench.
 
 
-## Exchange one class
+## Reuse a library
 
-1. In **Mode → Classes**, select a project class. **Export Class** names
-   the latest staged revision. Confirm to download a UTF-8 JSON file.
-   Unstaged edits stay in the browser.
-2. Open the destination project, choose **Import Class** and select that
-   file. Review the class, superclass, original identifier and revision,
-   and proposed local revision. Cancel to leave the project unchanged.
-3. **Stage Class** creates a local revision. A matching class keeps its
-   previous revisions. An open draft stays associated with its original
-   revision. Select the class again to open the imported version. If you
-   just created a class of the same name, stage that new draft first so
-   the import can use a separate revision.
-4. Review the source and use **Save Project** to keep it. Import runs
-   neither the methods nor the Workspace expression.
+A library is a UTF-8 JSON file on your computer. It can hold one class or
+a set of classes that work together, plus any Briefs you choose. Imported
+classes are ordinary project classes. Editing them never changes the file.
 
-The file uses format `stai-class`, version 1. Its `definition` contains
-the class name, superclass, imports, slots, class variable declarations,
-protocols, selectors, exact method sources including comments, and
-Workspace text. The file limit is 512 KiB and the source definition limit
-is 256 KiB. Service settings, credentials from settings, roots, runtime
-values, dependencies and other classes are excluded. **Source literals
-and comments are included.** Review them before sharing a file.
+### Export Library
 
-Import stores the original identifier and revision separately from local
-numbering. Built-in names are reserved. Normal staging rules apply,
-including additive slot changes and a fixed superclass. Stage ancestors
-first where possible. Missing project superclasses and explicit imports
-must be available at activation. An ordinary method reference can remain
-unresolved until execution. Configure each service separately. For
-example, after importing an MCP convenience class, add the named connection
-in **AI → MCP** before invoking its methods. STAI installs no dependencies
-and contacts no service during import.
+1. Open **Mode → Classes** and stage the definitions you want to share.
+   Choose **Export Library**. The current project class starts selected.
+2. Enter a name such as `StatementProcessing` and an optional description.
+   Select the classes you need, including any project superclasses. Include
+   helpers and explicitly imported classes that the destination will need.
+3. Optionally select Briefs. Each includes its title, latest staged text,
+   revision number and Learn setting. Use the separate Brief export for
+   complete histories.
+4. Choose **Export Library**. STAI creates
+   `files/StatementProcessing.stai.json` under the daemon's data directory.
+   Choose a new name if the file already exists. The file remains available
+   when you close or delete the originating project.
+
+The shared `files/` directory is separate from project data such as
+`projects/review.db.files/`. To move a library between installations,
+copy the regular `.stai.json` file into the destination's `files/` directory.
+
+Review source literals, comments, Workspace expressions and Brief text for
+private information before sharing. The file excludes drafts, earlier
+revisions, instances, roots, service configurations and host credentials.
+The `stai-library` format version is 1. A file can contain up to 256 items
+and 4 MiB. The usual 256 KiB source limit per definition still applies.
+
+### Import Library
+
+1. Open the destination project and choose **Mode → Classes → Import Library**.
+   Select a shared file and choose **Preview**. Review its name, description, class origins, proposed
+   local revisions and required superclasses. Cancel leaves the project unchanged.
+2. Select at least one class. Existing classes and all Briefs start unchecked.
+   For a missing superclass, select it from the file or stage it separately.
+   A selected existing class receives a new local revision. Normal layout
+   rules apply. Selecting an existing Brief replaces its active history with
+   the exported revision and Learn setting. Prior saved references remain valid.
+3. Choose **Stage Selection**. The selection stages together or nothing
+   changes. Import never runs methods or Workspace expressions. Open drafts
+   keep their original revisions. Stage a same-name new draft first.
+4. Review the source and configure any required services. STAI does not
+   install dependencies. Choose **Save Project** to keep the changes.
+
+To share a revised solution, export the classes again. STAI keeps no
+package membership, file link or update subscription. For older
+`stai-class` files, re-export from the original project in library format.

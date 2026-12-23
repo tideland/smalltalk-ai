@@ -129,3 +129,15 @@ func (r *Runtime) installPrompt(root *Class) {
 		return a.receiver, a.receiver.payload.(*prompt).addBrief(a.args[0], int(version), "")
 	})
 }
+
+// PromptFields copies the sections in their canonical presentation order
+// without executing user code or resolving any Brief a second time.
+//
+// Implements: J-20@1/AC-11.
+func (o *Object) PromptFields() map[string]any {
+	p, ok := o.payload.(*prompt)
+	if !ok {
+		return nil
+	}
+	return map[string]any{"task": p.task, "inputs": append([]string(nil), p.inputs...), "rules": append([]string(nil), p.rules...), "output": p.output, "references": append([]PromptBrief(nil), p.briefs...)}
+}

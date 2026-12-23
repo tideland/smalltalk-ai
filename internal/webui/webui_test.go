@@ -36,7 +36,7 @@ func fixture(t *testing.T) *Server {
 
 // request sends an authenticated JSON command directly through the handler.
 //
-// Implements: J-05@1.
+// Implements: J-05@1, J-20@3/AC-21.
 func request(t *testing.T, app *Server, c command) *httptest.ResponseRecorder {
 	t.Helper()
 	if c.ProjectID == "" {
@@ -795,11 +795,12 @@ func TestAgentCatalog(t *testing.T) {
 	}
 }
 
-// TestClassExchangeCommands checks authenticated preview and transfer of source with unresolved dependencies.
+// TestLibraryExchangeCommands checks authenticated preview and transfer of source with unresolved dependencies.
 //
-// Verifies: J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-14.
-func TestClassExchangeCommands(t *testing.T) {
+// Verifies: J-19@1/AC-12, J-19@1/AC-13, J-19@1/AC-14, J-20@3/AC-20, J-20@3/AC-21, J-20@4/AC-24.
+func TestLibraryExchangeCommands(t *testing.T) {
 	app := fixture(t)
+	app.files = t.TempDir()
 	send := func(c command) []byte {
 		t.Helper()
 		res := request(t, app, c)
@@ -812,29 +813,59 @@ func TestClassExchangeCommands(t *testing.T) {
 	src := `{"schema":"smalltalk-ai/source-query/v1","class":"Report","superclass":"Object","slots":["title"],"classVariables":["Total"],"imports":["Missing"],"methods":[{"protocol":"testing","selector":"run","source":"run\n    \"Grüße\"\n    ^ Unknown new"}],"workspace":"'stop' error: 'do not execute'"}`
 	r := project.Revision{Kind: "query", Identifier: "report-origin", Version: 7, Text: src}
 	send(command{Action: "stage", Revision: r})
+	selection := workspace.LibrarySelection{Name: "Reports", Classes: []string{"Report"}}
 	var file string
-	if err := json.Unmarshal(send(command{Action: "export-class", Revision: r}), &file); err != nil {
+	if err := json.Unmarshal(send(command{Action: "export-library", Library: selection}), &file); err != nil {
 		t.Fatal(err)
+	}
+	if file != "Reports.stai.json" || request(t, app, command{Action: "export-library", Library: selection}).Code == 200 {
+		t.Fatal("filename or overwrite")
+	}
+	path := filepath.Join(app.files, file)
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(path, filepath.Join(app.files, "alias.stai.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"alias.stai.json", "../Reports.stai.json", path, ".hidden.stai.json", "Reports.json"} {
+		if request(t, app, command{Action: "preview-library", File: bad}).Code == 200 {
+			t.Fatal("unsafe name", bad)
+		}
 	}
 	send(command{Action: "close", Discard: true})
 	send(command{Action: "create", Name: "destination.db"})
-	var preview project.Revision
-	if err := json.Unmarshal(send(command{Action: "preview-class", Source: file}), &preview); err != nil {
+	if got := strings.TrimSpace(string(send(command{Action: "library-files"}))); got != `["Reports.stai.json"]` {
+		t.Fatal(got)
+	}
+	var view workspace.LibraryPreview
+	if err := json.Unmarshal(send(command{Action: "preview-library", File: file}), &view); err != nil {
 		t.Fatal(err)
 	}
+	preview := view.Classes[0]
 	if preview.OriginID != r.Identifier || preview.OriginVersion != 7 || preview.Version != 1 || app.Service.Snapshot().Dirty {
 		t.Fatal(preview)
 	}
-	send(command{Action: "import-class", Source: file, Revision: preview})
+	if err = os.WriteFile(path, append(original, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if request(t, app, command{Action: "import-library", File: file, Library: selection, Digest: view.Digest}).Code == 200 || app.Service.Snapshot().Dirty {
+		t.Fatal("changed file accepted")
+	}
+	if err = os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(command{Action: "import-library", File: file, Library: selection, Digest: view.Digest})
 	var saved project.Revision
-	if err := json.Unmarshal(send(command{Action: "read", Revision: preview}), &saved); err != nil {
+	if err := json.Unmarshal(send(command{Action: "read", Revision: project.Revision{Kind: "query", Identifier: preview.Identifier, Version: preview.Version}}), &saved); err != nil {
 		t.Fatal(err)
 	}
 	var before, after map[string]any
 	if json.Unmarshal([]byte(src), &before) != nil || json.Unmarshal([]byte(saved.Text), &after) != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal(saved)
 	}
-	if request(t, app, command{Action: "import-class", Source: file, Revision: preview}).Code == 200 {
+	if request(t, app, command{Action: "import-library", File: file, Library: selection, Digest: view.Digest}).Code == 200 {
 		t.Fatal("stale confirmation accepted")
 	}
 }

@@ -24,7 +24,7 @@ func NewStreamingCompletion(key, model string) func(context.Context, string, fun
 
 // streamOutput decodes bounded SSE frames and returns text only on a completed response.
 //
-// Implements: J-12@1/AC-08, J-12@1/AC-09.
+// Implements: J-12@1/AC-08, J-12@1/AC-09, J-20@1/AC-11.
 func streamOutput(ctx context.Context, body io.Reader, publish func(string)) (string, error) {
 	const maxStreamBytes = 2 << 20
 	limited := &io.LimitedReader{R: body, N: maxStreamBytes + 1}
@@ -69,7 +69,7 @@ func streamOutput(ctx context.Context, body io.Reader, publish func(string)) (st
 			partial.WriteString(event.Delta)
 			publish(event.Delta)
 		case "response.completed":
-			return outputText(event.Response)
+			return outputText(ctx, event.Response)
 		case "error", "response.failed", "response.incomplete", "response.refusal.delta", "response.refusal.done":
 			return "", errors.New("OpenAI did not complete the streamed response")
 		}

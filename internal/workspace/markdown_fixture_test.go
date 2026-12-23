@@ -50,7 +50,7 @@ func (s *Service) StageMarkdownExample() (project.Revision, error) {
 
 // markdownExample defines editable Smalltalk classes backed by a fixed text fixture.
 //
-// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-01, J-19@1/AC-11.
+// Implements: J-11@1/AC-08, J-11@1/AC-09, J-11@6/AC-20, J-12@1/AC-05, J-13@1/AC-05, J-16@1/AC-01, J-19@1/AC-11, J-20@2/AC-19.
 func markdownExample() ([]project.Revision, error) {
 	definitions := []struct {
 		identifier, class string
@@ -130,7 +130,7 @@ func markdownExample() ([]project.Revision, error) {
 		if definition.identifier == markdownPreprocess {
 			shared = []string{"PreparedDocument"}
 		}
-		text, err := smalltalk.Encode(smalltalk.Definition{ClassVariables: shared, Schema: smalltalk.Schema, Class: definition.class, Superclass: "Markdown",
+		text, err := smalltalk.Encode(smalltalk.Definition{ClassVariables: shared, Schema: smalltalk.Schema, Class: definition.class, Superclass: "Object",
 			Slots: definition.slots, Imports: definition.imports, Methods: definition.methods, Workspace: definition.workspace})
 		if err != nil {
 			return nil, err

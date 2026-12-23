@@ -85,10 +85,11 @@ type Verifier func(context.Context, Invocation, *object.Object) (Verdict, error)
 
 // Request selects a borrowed project, exact revisions, inputs, and native adapters.
 // Submit copies its slices and references; callers must not mutate them during
-// Submit. Missing definitions and foreign objects fail before either adapter runs.
+// Submit. Transient Workspace tasks omit both stored references. Missing definitions and foreign objects fail before either adapter runs.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-06, J-11@1/AC-02, J-11@6/AC-18.
+// Implements: J-04@1/AC-01, J-04@1/AC-06, J-11@1/AC-02, J-11@6/AC-18, J-20@5/AC-25.
 type Request struct {
+	Workspace    bool // A transient Workspace task has no stored agent or query.
 	Project      *project.Project
 	Agent, Query Reference
 	Brief        Reference
@@ -119,8 +120,9 @@ const (
 // VerificationCompleted means a verifier returned a verdict, including rejection;
 // only Succeeded means that verification passed without error or cancellation.
 //
-// Implements: J-04@1/AC-06, J-04@1/AC-07, J-11@1/AC-03, J-11@6/AC-18.
+// Implements: J-04@1/AC-06, J-04@1/AC-07, J-11@1/AC-03, J-11@6/AC-18, J-20@5/AC-25.
 type Record struct {
+	Workspace                          bool
 	ID                                 uint64
 	Scope                              string
 	Agent, Query, Brief                Reference
@@ -241,14 +243,18 @@ func validReference(ref Reference) bool {
 // validation happens in a worker under exclusive ownership; missing revisions
 // and foreign/nil inputs produce failed records without invoking callbacks.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-02, J-04@1/AC-03, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18.
+// Implements: J-04@1/AC-01, J-04@1/AC-02, J-04@1/AC-03, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18, J-20@5/AC-25.
 func (r *Runner) Submit(ctx context.Context, request Request) (*Run, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		return nil, ErrClosed
 	}
-	if ctx == nil || request.Task == nil || request.Verify == nil || !validReference(request.Agent) || !validReference(request.Query) {
+	validSource := validReference(request.Agent) && validReference(request.Query)
+	if request.Workspace {
+		validSource = request.Agent == (Reference{}) && request.Query == (Reference{})
+	}
+	if ctx == nil || request.Task == nil || request.Verify == nil || !validSource {
 		return nil, ErrRequest
 	}
 	if err := cancellation(ctx); err != nil {
@@ -275,7 +281,7 @@ func (r *Runner) Submit(ctx context.Context, request Request) (*Run, error) {
 	}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	run := &Run{runner: r, domain: d, request: request, ctx: runCtx, cancel: cancel, done: make(chan struct{}),
-		record: Record{ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, Brief: request.Brief, Briefs: request.Briefs, State: Queued, SubmittedAt: time.Now()}}
+		record: Record{Workspace: request.Workspace, ID: r.next, Scope: d.scope, Agent: request.Agent, Query: request.Query, Brief: request.Brief, Briefs: request.Briefs, State: Queued, SubmittedAt: time.Now()}}
 	r.queue = append(r.queue, run)
 	run.stop = context.AfterFunc(runCtx, func() { run.Cancel(context.Cause(runCtx)) })
 	r.changed.Broadcast()
@@ -390,7 +396,7 @@ func (r *Runner) work() {
 // execute validates borrowed state and invokes adapters, converting callback panics
 // to failures. Trusted callbacks must not call Goexit or Shutdown on their runner.
 //
-// Implements: J-04@1/AC-01, J-04@1/AC-03, J-04@1/AC-04, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18.
+// Implements: J-04@1/AC-01, J-04@1/AC-03, J-04@1/AC-04, J-04@1/AC-06, J-11@1/AC-03, J-11@6/AC-18, J-20@5/AC-25.
 func (run *Run) execute() (err error) {
 	stage := ErrAgent
 	defer func() {
@@ -403,20 +409,24 @@ func (run *Run) execute() (err error) {
 		}
 	}()
 	p, rt := run.domain.project, run.domain.runtime
-	agent, ok := p.Revision("agent", run.request.Agent.Identifier, run.request.Agent.Version)
-	if !ok {
-		return fmt.Errorf("%w: agent %s@%d", ErrRevision, run.request.Agent.Identifier, run.request.Agent.Version)
+	var agent, query project.Revision
+	if !run.request.Workspace {
+		var ok bool
+		agent, ok = p.Revision("agent", run.request.Agent.Identifier, run.request.Agent.Version)
+		if !ok {
+			return fmt.Errorf("%w: agent %s@%d", ErrRevision, run.request.Agent.Identifier, run.request.Agent.Version)
+		}
+		run.runner.mu.Lock()
+		run.record.AgentRevision = agent
+		run.runner.mu.Unlock()
+		query, ok = p.Revision("query", run.request.Query.Identifier, run.request.Query.Version)
+		if !ok {
+			return fmt.Errorf("%w: query %s@%d", ErrRevision, run.request.Query.Identifier, run.request.Query.Version)
+		}
+		run.runner.mu.Lock()
+		run.record.QueryRevision = query
+		run.runner.mu.Unlock()
 	}
-	run.runner.mu.Lock()
-	run.record.AgentRevision = agent
-	run.runner.mu.Unlock()
-	query, ok := p.Revision("query", run.request.Query.Identifier, run.request.Query.Version)
-	if !ok {
-		return fmt.Errorf("%w: query %s@%d", ErrRevision, run.request.Query.Identifier, run.request.Query.Version)
-	}
-	run.runner.mu.Lock()
-	run.record.QueryRevision = query
-	run.runner.mu.Unlock()
 	var selected project.Revision
 	briefs := make([]project.Revision, 0, len(run.request.Briefs))
 	for _, ref := range run.request.Briefs {

@@ -291,13 +291,14 @@ func (p *parser) block(pos int) (expr, error) {
 
 // expression parses Smalltalk unary, binary, and keyword precedence.
 //
-// Implements: J-06@1/AC-01.
+// Implements: J-06@1/AC-01, J-20@1/AC-04, J-20@1/AC-10.
 func (p *parser) expression() (expr, error) {
 	left, err := p.binaryExpression()
 	if err != nil {
 		return expr{}, err
 	}
 	if p.peek().kind == "id" && strings.HasSuffix(p.peek().text, ":") {
+		pos := p.peek().pos
 		selector := ""
 		args := []expr{left}
 		for p.peek().kind == "id" && strings.HasSuffix(p.peek().text, ":") {
@@ -309,7 +310,7 @@ func (p *parser) expression() (expr, error) {
 			selector += part.text
 			args = append(args, v)
 		}
-		left = expr{kind: "send", text: selector, args: args, pos: left.pos}
+		left = expr{kind: "send", text: selector, args: args, pos: pos}
 	}
 	return left, nil
 }

@@ -153,7 +153,7 @@ func Decode(text string) (Definition, bool, error) {
 
 // Validate checks definition identity, source bounds, selector uniqueness, and method headers.
 //
-// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05, J-16@1/AC-03, J-19@1/AC-01.
+// Implements: J-06@1/AC-01, J-06@1/AC-03, J-06@1/AC-06, J-08@1/AC-02, J-11@1/AC-08, J-13@1/AC-05, J-16@1/AC-03, J-19@1/AC-01, J-20@1/AC-09, J-20@2/AC-19.
 func Validate(d Definition) error {
 	if d.Schema != Schema || !identifier(d.Class) || !identifier(d.Superclass) || d.Class == d.Superclass {
 		return errors.New("invalid source schema or class definition")
@@ -163,7 +163,7 @@ func Validate(d Definition) error {
 			return fmt.Errorf("invalid source import %q", name)
 		}
 	}
-	if strings.Contains(" Object UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Markdown Symbol Encoding Encoder Decoder Document JSONDocument JSONEncoder JSONDecoder CSVDocument CSVEncoder CSVDecoder MarkdownDocument MarkdownEncoder MarkdownDecoder ", " "+d.Class+" ") {
+	if strings.Contains(" Object Diagnostics UndefinedObject Boolean Integer String Dictionary Set OrderedCollection Collection SequenceableCollection Array Interval Symbol Encoding Encoder Decoder Document JSONDocument JSONEncoder JSONDecoder CSVDocument CSVEncoder CSVDecoder MarkdownDocument MarkdownEncoder MarkdownDecoder ", " "+d.Class+" ") {
 		return fmt.Errorf("source class %s uses a reserved built-in name", d.Class)
 	}
 	if len(d.Slots)+len(d.ClassVariables) > 128 || len(d.Methods) > 1000 {
@@ -237,7 +237,7 @@ func identifier(s string) bool {
 // BuildBindings compiles every explicit source revision into trusted factories before object restoration.
 // The factories close over immutable ASTs and always use the destination runtime.
 //
-// Implements: J-06@1/AC-08, J-07@1/AC-02, J-13@1/AC-04, J-13@1/AC-05, J-19@2/AC-18.
+// Implements: J-06@1/AC-08, J-07@1/AC-02, J-13@1/AC-05, J-19@2/AC-18, J-20@1/AC-04, J-20@2/AC-19.
 func BuildBindings(revisions []Revision) (object.Bindings, error) {
 	bindings := object.Bindings{}
 	owners := map[string]Revision{}
@@ -258,8 +258,7 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 		if old, exists := owners[d.Class]; exists && old.Identifier != revision.Identifier {
 			return nil, fmt.Errorf("class %s has competing query owners", d.Class)
 		}
-		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !RetainsSlots(old.Slots, d.Slots)) &&
-			!MarkdownLayoutUpgrade(revision.Identifier, old, d) && !MarkdownLayoutUpgrade(revision.Identifier, d, old) {
+		if old, exists := layouts[d.Class]; exists && (old.Superclass != d.Superclass || !RetainsSlots(old.Slots, d.Slots)) {
 			return nil, fmt.Errorf("source class %s changes superclass or removes instance variables", d.Class)
 		}
 		owners[d.Class] = revision
@@ -302,7 +301,7 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 						if len(budget.trace) < 1000 {
 							budget.trace = append(budget.trace, methodHeader.selector)
 						}
-						fr := frame{source: source, document: document, revision: revisionLabel, rt: rt, activation: a, ctx: ctx, budget: budget, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, slots: map[string]bool{}}
+						fr := frame{owner: d.Class, source: source, document: document, revision: revisionLabel, rt: rt, activation: a, ctx: ctx, budget: budget, locals: map[string]*object.Object{}, args: map[string]*object.Object{}, slots: map[string]bool{}}
 						for _, slot := range slots {
 							fr.slots[slot] = true
 						}
@@ -327,7 +326,7 @@ func BuildBindings(revisions []Revision) (object.Bindings, error) {
 
 // Activate installs the selected immutable source revision into a runtime, preserving existing instance storage.
 //
-// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-04, J-13@1/AC-05, J-16@1/AC-03, J-19@2/AC-19.
+// Implements: J-06@1/AC-03, J-06@1/AC-05, J-11@3/AC-15, J-13@1/AC-05, J-16@1/AC-03, J-19@2/AC-19, J-20@2/AC-19.
 func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 	d, ok, err := Decode(revision.Text)
 	if err != nil {
@@ -351,23 +350,15 @@ func Activate(rt *object.Runtime, revision Revision) (Definition, error) {
 			return d, err
 		}
 	} else {
-		layout := Definition{Class: class.Name(), Superclass: class.Superclass().Name(), Slots: class.DeclaredSlots()}
-		switch {
-		case layout.Superclass == d.Superclass:
-			if !RetainsSlots(layout.Slots, d.Slots) && !RetainsSlots(d.Slots, layout.Slots) {
-				return d, errors.New("incompatible instance variables")
-			}
-			if err := class.ExtendSlots(d.Slots); err != nil {
-				return d, err
-			}
-		case MarkdownLayoutUpgrade(revision.Identifier, layout, d):
-			if err := rt.GroupMarkdownClass(class); err != nil {
-				return d, err
-			}
-		case MarkdownLayoutUpgrade(revision.Identifier, d, layout):
-			// Historical methods still run on the compatible upgraded layout.
-		default:
+		if class.Superclass().Name() != d.Superclass {
 			return d, errors.New("source class layout is incompatible")
+		}
+		slots := class.DeclaredSlots()
+		if !RetainsSlots(slots, d.Slots) && !RetainsSlots(d.Slots, slots) {
+			return d, errors.New("incompatible instance variables")
+		}
+		if err := class.ExtendSlots(d.Slots); err != nil {
+			return d, err
 		}
 	}
 	if err := class.DeclareShared(d.ClassVariables); err != nil {
@@ -395,25 +386,6 @@ func bindingName(revision Revision, class, selector string, digest [32]byte) str
 	identity, _ := json.Marshal([]string{revision.Kind, revision.Identifier, strconv.Itoa(revision.Version), class, selector, hex.EncodeToString(digest[:])})
 	sum := sha256.Sum256(identity)
 	return sourceBindingPrefix + hex.EncodeToString(sum[:])
-}
-
-// sameSlotSet checks source-declared slots against the runtime's canonical slot list.
-//
-// Implements: J-06@1/AC-03.
-func sameSlotSet(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	set := map[string]bool{}
-	for _, name := range left {
-		set[name] = true
-	}
-	for _, name := range right {
-		if !set[name] {
-			return false
-		}
-	}
-	return true
 }
 
 // diagnostic maps a byte offset to one-based line and column coordinates.

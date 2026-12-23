@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -13,12 +14,16 @@ import (
 
 // LaunchUI evaluates a Workspace expression and validates its project changes.
 //
-// Implements: J-14@1/AC-06, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-08, J-17@1/AC-09, J-17@1/AC-21.
-func (s *Service) LaunchUI(ctx context.Context, source string, ref agent.Reference) (object.UIView, error) {
+// Implements: J-14@1/AC-06, J-14@1/AC-07, J-16@4/AC-17, J-17@1/AC-08, J-17@1/AC-09, J-17@1/AC-21, J-20@1/AC-01, J-20@1/AC-04.
+func (s *Service) LaunchUI(ctx context.Context, source string, ref agent.Reference) (_ object.UIView, problem error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.access(); err != nil {
 		return object.UIView{}, err
+	}
+	ctx, recorder := s.beginDiagnostics(ctx, "Workspace UI")
+	if recorder != nil {
+		defer func() { s.history.Add(recorder.Finish(problem)) }()
 	}
 	s.clearPanel()
 	priorDirty := s.state.Dirty
@@ -214,8 +219,8 @@ func (s *Service) DispatchUI(ctx context.Context, panel, control object.ID, sele
 
 // DispatchUIProgress publishes intermediate panel snapshots while retaining exclusive ownership.
 //
-// Implements: J-16@2/AC-11, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05.
-func (s *Service) DispatchUIProgress(ctx context.Context, panel, control object.ID, selection string, values map[object.ID]string, publish func(object.UIView) error) (object.UIView, error) {
+// Implements: J-16@2/AC-11, J-16@4/AC-17, J-17@1/AC-09, J-17@1/AC-10, J-17@1/AC-11, J-17@1/AC-12, J-17@1/AC-15, INC-0002/AC-01, INC-0002/AC-05, J-20@1/AC-11, J-20@1/AC-01, J-20@1/AC-15, J-20@1/AC-17.
+func (s *Service) DispatchUIProgress(ctx context.Context, panel, control object.ID, selection string, values map[object.ID]string, publish func(object.UIView) error) (_ object.UIView, problem error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settingsActive() {
@@ -227,6 +232,10 @@ func (s *Service) DispatchUIProgress(ctx context.Context, panel, control object.
 	}
 	if !s.applyCapabilities(&view, control) {
 		return object.UIView{}, errors.New("this action requires a configured ACP agent")
+	}
+	ctx, recorder := s.beginDiagnostics(ctx, fmt.Sprintf("Callback %d · control %d", panel, control))
+	if recorder != nil {
+		defer func() { s.history.Add(recorder.Finish(problem)) }()
 	}
 	rt := s.project.Runtime()
 	block, args, err := rt.UIAction(s.panel, control, selection, values)
@@ -268,7 +277,8 @@ func (s *Service) DispatchUIProgress(ctx context.Context, panel, control object.
 		}
 		return nil
 	}
-	_, complete, _ := s.defaultModel()
+	defaultHandle, complete, _ := s.defaultModel()
+	access.ModelIdentity = s.modelIdentity(defaultHandle)
 	access.SelectModel = func(h object.ModelHandle) (smalltalk.TextCompletion, error) {
 		stream, err := s.providerCompletion(h.Connection, h.Model)
 		if err != nil {

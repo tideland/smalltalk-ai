@@ -162,7 +162,7 @@ test('editor DOM, selection, undo survive updates, docking, tabs and resize',asy
    && panel('editor').group.panels.findIndex(p=>p.id==='transcript')===panel('editor').group.panels.findIndex(p=>p.id==='workspace')+1
    && ['workspace','inspector','debugger','activity'].every(id=>panel(id).group===panel('editor').group);
  })).toBe(true);
- for (const name of ['Project','Briefs','Models','Agents','Run Status','Classes','Details','Editor','Workspace','Inspector','Debugger','Evaluations']) {
+ for (const name of ['Project','Briefs','Models','Agents','Run Status','Classes','Details','Editor','Workspace','Inspector','Diagnostics','Evaluations']) {
   if (['Briefs','Models','Agents'].includes(name)) await mode(page,'AI');
   if (name==='Run Status') await mode(page,'Run');
   if (['Project','Classes','Details'].includes(name)) await mode(page,'Classes');
@@ -983,7 +983,7 @@ this is not Mermaid
 
 // launchBankCopy starts an independent direct application from a saved Workbench project.
 // Implements: J-17@1/AC-13, INC-0002/AC-05.
-async function launchBankCopy(page){
+async function launchBankCopy(page,options=[]){
  await ready(page);
  await create(page);
  await menu(page,'demos-menu','Stage DemoBank');
@@ -995,7 +995,7 @@ async function launchBankCopy(page){
  const exited=new Promise(resolve=>child.once('exit',resolve));
  child.kill('SIGTERM');
  await exited;
- await launch(['--project','BankCopy','--copy-from',join(directory,'projects','project.db'),'--run']);
+ await launch(['--project','BankCopy','--copy-from',join(directory,'projects','project.db'),'--run',...options]);
  await page.goto(url);
 }
 
@@ -1005,6 +1005,7 @@ test('J-17 launches a saved DemoBank copy directly, saves and exits',async({page
  const app=page.getByRole('dialog',{name:/DemoBank/});
  await expect(app).toBeVisible();
  await expect(page.locator('#workspace')).toBeHidden();
+ await expect(app.getByRole('button',{name:'Diagnostics'})).toHaveCount(0);
  await expect(app.getByRole('columnheader')).toHaveText(['Date','Booking','USD']);
  const saved=page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().Action==='ui-event');
  await app.getByRole('button',{name:'Save',exact:true}).click();
@@ -1232,7 +1233,8 @@ test('J-17 colours Workspace code and clears corrected syntax errors',async({pag
  await expect.poll(()=>page.evaluate(()=>workspaceUI.workspaceEditor.state.doc.toString())).toBe('true ifTrue: [\n    ');
 });
 
-test('J-18 typed calculator preserves selection, drafts and history',async({page})=>{
+// Verifies: J-20@1/AC-05, J-20@1/AC-07, J-20@1/AC-15, J-20@1/AC-17, J-20@1/AC-18.
+test('J-18 typed calculator preserves selection, drafts and history through J-20 diagnostics',async({page})=>{
  await ready(page);
  await create(page);
  await menu(page,'demos-menu','Stage DemoTableCalculator');
@@ -1263,6 +1265,19 @@ test('J-18 typed calculator preserves selection, drafts and history',async({page
   const count=await rows.count();
   await app.getByText('EXECUTE AS',{exact:true}).click();
   if(expected===null){
+   const error=page.locator('#application-error');
+   await expect(error).toContainText(/zero/i);
+   await error.getByRole('button',{name:'Diagnostics'}).click();
+   const diagnostics=page.locator('#application-diagnostics');
+   await expect(diagnostics.getByRole('tab')).toHaveText(['Diagnostics','Inspector','Interactions']);
+   await expect(diagnostics.locator('.diagnostic-error')).toContainText(/zero/i);
+   await expect(diagnostics.getByLabel('Diagnostic source')).toBeVisible();
+   await diagnostics.locator('.diagnostic-frames button').last().click();
+   await diagnostics.getByRole('tab',{name:'Inspector'}).click();
+   await expect(diagnostics.getByRole('tabpanel',{name:'Inspector'})).toContainText(/receiver|self/i);
+   await diagnostics.getByRole('button',{name:'Close diagnostics'}).click();
+   await expect(error).toBeVisible();
+   await error.getByRole('button',{name:'Close'}).click();
    await expect(app.getByRole('alert')).toContainText(/zero/i);
    await expect(field('Reference')).toHaveValue(name);
    await expect(rows).toHaveCount(count);
@@ -1346,7 +1361,7 @@ test('J-18 class links reveal the current class and follow overrides',async({pag
  await expect(page.locator('#builtin-reference')).toContainText('runtime (Number)');
 });
 
-test('J-19 exchange preserves a method draft and previews collisions',async({page})=>{
+test('J-20 library exchange preserves a method draft and previews collisions',async({page})=>{
  await ready(page);
  await create(page);
  await menu(page,'demos-menu','Stage DemoTableCalculator');
@@ -1360,23 +1375,23 @@ test('J-19 exchange preserves a method draft and previews collisions',async({pag
  await page.keyboard.press('ControlOrMeta+End');
  await page.keyboard.insertText(' "private draft"');
  const dialog=page.locator('#workbench-dialog');
- await page.locator('#export-class').click();
- const download=page.waitForEvent('download');
- await dialog.getByRole('button',{name:'Export Class'}).click();
- const file=await (await download).path();
- const source=await readFile(file,'utf8');
- expect(JSON.parse(source).definition.class).toBe('DemoTableCalculator');
+ await page.locator('#export-library').click();
+ await dialog.getByRole('button',{name:'Export Library'}).click();
+ await expect(page.locator('#message')).toContainText('files/DemoTableCalculator.stai.json');
+ const source=await readFile(join(directory,'files','DemoTableCalculator.stai.json'),'utf8');
+ expect(JSON.parse(source).classes[0].definition.class).toBe('DemoTableCalculator');
  expect(source).not.toContain('private draft');
  const choose=async()=>{
-  const picking=page.waitForEvent('filechooser');
-  await page.locator('#import-class').click();
-  await (await picking).setFiles(file);
+  await page.locator('#import-library').click();
+  await expect(dialog.getByLabel('Library file')).toHaveValue('DemoTableCalculator.stai.json');
+  await dialog.getByRole('button',{name:'Preview'}).click();
   await expect(dialog).toContainText('Local revision 1 exists');
  };
  await choose();
  await dialog.getByRole('button',{name:'Cancel'}).click();
  await choose();
- await dialog.getByRole('button',{name:'Stage Class'}).click();
+ await dialog.getByRole('checkbox',{name:/DemoTableCalculator extends/}).check();
+ await dialog.getByRole('button',{name:'Stage Selection'}).click();
  await expect(page.locator('#message')).toContainText('revision 2');
  await expect(editor).toContainText('private draft');
 });
@@ -1395,4 +1410,134 @@ test('J-19 calculator proposes CSV and respects cancellation',async({page})=>{
   await dialog.getByRole('button',{name:label}).click();
   await expect(app.locator('.interaction-grid')).not.toHaveAttribute('inert','');
  }
+});
+
+// Verifies: J-20@1/AC-01, J-20@1/AC-03, J-20@1/AC-04, J-20@1/AC-05,
+// J-20@1/AC-06, J-20@1/AC-07, J-20@1/AC-09, J-20@1/AC-18.
+test('J-20 Workspace failure preserves the executing source, inspected values and changed draft',async({page})=>{
+ await ready(page);
+ await create(page);
+ const tab=name=>page.getByRole('tab',{name,exact:true});
+ await tab('Workspace').click();
+ const source=page.locator('#workspace-editor .cm-content');
+ await source.click();
+ await page.keyboard.insertText(`| values |
+values := OrderedCollection new.
+values add: 'first'.
+Diagnostics inspect: values named: 'before'.
+values add: 'second'.
+Diagnostics inspect: values named: 'after'.
+true ifTrue: [true ifTrue: [1 / 0]]`);
+ await page.getByRole('button',{name:'Run Workspace'}).click();
+ await expect(tab('Diagnostics')).toHaveAttribute('aria-selected','true');
+ const snapshot=page.getByLabel('Diagnostic source');
+ await expect(snapshot).toHaveAttribute('contenteditable','false');
+ await expect(snapshot).toContainText('1 / 0');
+ await expect(page.locator('.diagnostic-frames button')).toHaveCount(3);
+ await tab('Workspace').click();
+ await source.click();
+ await page.keyboard.press('ControlOrMeta+a');
+ await page.keyboard.insertText('42');
+ await tab('Diagnostics').click();
+ await page.getByRole('button',{name:'Open in Editor'}).click();
+ await expect(source).toHaveText('42');
+ await tab('Evaluations').click();
+ const history=page.locator('#session-history');
+ for(const label of ['before','after']){
+  const item=history.locator('details').filter({hasText:label});
+  await item.locator('summary').click();
+  await item.getByRole('button',{name:'Open in Inspector'}).click();
+  const inspector=page.locator('#detached-inspector');
+  await inspector.locator('summary').first().click();
+  await expect(inspector).toContainText('first');
+  if(label==='before')await expect(inspector).not.toContainText('second');
+  else await expect(inspector).toContainText('second');
+  await tab('Evaluations').click();
+ }
+ await history.getByRole('button',{name:'Clear history'}).click();
+ await expect(history).toContainText('No completed executions');
+ await expect(page.locator('#detached-inspector')).toBeEmpty();
+ await expect(snapshot).toHaveCount(0);
+});
+
+// Verifies: J-20@1/AC-03, J-20@1/AC-10, J-20@1/AC-11, J-20@1/AC-13,
+// J-20@1/AC-14, J-20@1/AC-15, J-20@1/AC-16, J-20@1/AC-17, J-20@1/AC-18.
+test('J-20 direct DemoBank keeps a successful malformed reply separate from the decoder failure',async({page})=>{
+ const {createServer}=await import('node:http');
+ let completions=0;
+ const provider=createServer(async(req,res)=>{
+  if(req.headers.authorization!=='Bearer fixture-key')return res.writeHead(401).end();
+  if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture-model'}]}));
+  if(req.url!=='/v1/responses')return res.writeHead(404).end();
+  completions++;
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const text='malformed fixture-key';
+  const response={status:'completed',output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text}]}]};
+  if(JSON.parse(body).stream){
+   res.writeHead(200,{'Content-Type':'text/event-stream'});
+   res.end('data: '+JSON.stringify({type:'response.completed',response})+'\n\n');
+  }else res.end(JSON.stringify(response));
+ });
+ await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+ try{
+  await launchBankCopy(page,['--diagnostics']);
+  const panel=page.locator('#interaction-dialog');
+  const modal=page.locator('#application-settings');
+  const editor=page.locator('#workbench-dialog');
+  const confirm=name=>editor.getByRole('button',{name,exact:true}).click();
+  await panel.getByRole('button',{name:'Settings'}).click();
+  await modal.getByRole('button',{name:'Add provider'}).click();
+  await editor.getByLabel('Connection name').fill('Local');
+  await editor.getByLabel('API base URL').fill('http://127.0.0.1:'+provider.address().port+'/v1');
+  await confirm('Next');
+  await editor.getByLabel('Session API key').fill('fixture-key');
+  await confirm('Retrieve models');
+  await confirm('Use model');
+  await modal.getByRole('button',{name:/^Return to/}).click();
+  await panel.getByRole('button',{name:'Fetch'}).click();
+  const error=page.locator('#application-error');
+  await error.getByRole('button',{name:'Diagnostics'}).click();
+  const diagnostics=page.locator('#application-diagnostics');
+  await expect(diagnostics.locator('.diagnostic-frames')).toContainText('decode:');
+  await diagnostics.getByRole('tab',{name:'Interactions'}).click();
+  const entries=diagnostics.locator('.diagnostic-event');
+  await expect(entries.filter({hasText:/MCP.*success/}).first()).toBeVisible();
+  const model=entries.filter({hasText:/Model.*success/}).first();
+  await model.locator('summary').click();
+  await expect(model).toContainText('malformed');
+  await expect(diagnostics).not.toContainText('fixture-key');
+  await page.keyboard.press('Escape');
+  await error.getByRole('button',{name:'Close'}).click();
+  await panel.getByRole('button',{name:'Save',exact:true}).click();
+  await panel.getByRole('button',{name:'Diagnostics'}).click();
+  await diagnostics.getByRole('tab',{name:'Interactions'}).click();
+  await expect(diagnostics.locator('.diagnostic-history button').first()).toContainText('success');
+  await page.keyboard.press('Escape');
+  await expect(panel.getByRole('button',{name:'Fetch'})).toBeVisible();
+  expect(completions).toBe(1);
+  const closed=new Promise(resolve=>child.once('exit',resolve));
+  await panel.getByRole('button',{name:'Done'}).click();
+  expect(await closed).toBe(0);
+  await launch(['--project','BankCopy']);
+  await ready(page);
+  await expect(page.locator('#session-history')).toContainText('No completed executions');
+ }finally{
+  provider.close();
+ }
+});
+
+// Verifies: J-20@5/AC-25.
+test('J-20 Run Workspace evaluates an unstaged expression without an entry point',async({page})=>{
+ await ready(page);
+ await create(page);
+ const workspace=page.getByRole('tab',{name:'Workspace',exact:true});
+ await workspace.click();
+ const source=page.locator('#workspace-editor .cm-content');
+ await source.click();
+ await page.keyboard.insertText('6 * 7');
+ await page.getByRole('button',{name:'Run Workspace'}).click();
+ await expect(page.locator('#run-output')).toHaveText('42');
+ await workspace.click();
+ await expect(source).toHaveText('6 * 7');
 });

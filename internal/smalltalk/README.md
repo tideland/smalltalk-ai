@@ -42,6 +42,14 @@ before keyword sends, and binary sends associate left to right. A workspace does
 not accept `^`. Cascades, literal arrays, `super`, non-local returns,
 loops, reflection, and unknown syntax are rejected.
 
+## Explicit inspection
+
+`Diagnostics inspect: value` and `Diagnostics inspect: value named: aString`
+return the evaluated value. Both evaluate their operands exactly once
+and use the current execution's diagnostic recorder when enabled.
+The [Workbench example](../../docs/workbench.md#capture-a-value) shows
+two observations of a mutable collection.
+
 ## Semantics and limits
 
 Arguments and declared temporaries are lexical names; temporaries start as the

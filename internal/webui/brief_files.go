@@ -77,12 +77,19 @@ func (s *Server) writeBriefFile(name string, file workspace.BriefFile) error {
 	if len(data)+1 > maxBriefFile {
 		return errors.New("encoded Brief exceeds the exchange file limit")
 	}
-	temp, err := os.CreateTemp(s.briefs, ".brief-export-*")
+	return publishExchange(path, append(data, '\n'))
+}
+
+// publishExchange publishes a complete private file without replacing an existing entry.
+//
+// Implements: J-14@1/AC-02, J-20@4/AC-24.
+func publishExchange(path string, data []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), ".exchange-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(temp.Name())
-	_, err = temp.Write(append(data, '\n'))
+	_, err = temp.Write(data)
 	closeErr := temp.Close()
 	if err != nil {
 		return err

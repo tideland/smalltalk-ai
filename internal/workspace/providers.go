@@ -368,3 +368,24 @@ func (s *Service) hasProviderCredentials() bool {
 	defer s.providers.mu.Unlock()
 	return len(s.providers.keys) > 0
 }
+
+// modelIdentity resolves the public identity without selecting another adapter
+// or modifying the handle used for completion and persistence.
+//
+// Implements: J-20@1/AC-11.
+func (s *Service) modelIdentity(defaultHandle object.ModelHandle) func(object.ModelHandle) object.ModelHandle {
+	return func(h object.ModelHandle) object.ModelHandle {
+		if h.Connection == "" {
+			h = defaultHandle
+		}
+		if h.Provider == "" {
+			s.providers.mu.Lock()
+			h.Provider = s.providers.connections[h.Connection].Provider
+			s.providers.mu.Unlock()
+			if h.Provider == "" && h.Connection == "environment" {
+				h.Provider = "OpenAI"
+			}
+		}
+		return h
+	}
+}

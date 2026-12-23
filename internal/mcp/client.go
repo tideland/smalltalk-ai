@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/mcpfixture"
 	"io"
 	"net"
@@ -83,7 +84,7 @@ type envelope struct {
 
 // Open initializes a tool session and acknowledges initialization.
 //
-// Implements: J-15@1/AC-04.
+// Implements: J-15@1/AC-04, J-20@1/AC-14.
 func Open(ctx context.Context, d Definition) (*Session, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
@@ -98,6 +99,7 @@ func Open(ctx context.Context, d Definition) (*Session, error) {
 			return nil, fmt.Errorf("MCP token environment variable %s is unset", d.TokenEnv)
 		}
 	}
+	diagnostics.Secret(ctx, token)
 	s := &Session{endpoint: d.Endpoint, token: token, client: &http.Client{
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -219,7 +221,7 @@ func (s *Session) Call(ctx context.Context, name string, args json.RawMessage) (
 
 // post sends a JSON-RPC request and reads its matching JSON or SSE response.
 //
-// Implements: J-15@1/AC-04, J-16@7/AC-28.
+// Implements: J-15@1/AC-04, J-16@7/AC-28, J-20@1/AC-14.
 func (s *Session) post(ctx context.Context, method string, params any, notification bool) (json.RawMessage, error) {
 	message := map[string]any{"jsonrpc": "2.0", "method": method}
 	if params != nil {
@@ -262,6 +264,7 @@ func (s *Session) post(ctx context.Context, method string, params any, notificat
 	}
 	if method == "initialize" {
 		s.id = response.Header.Get("Mcp-Session-Id")
+		diagnostics.Secret(ctx, s.id)
 	}
 	reader := io.LimitReader(response.Body, 1<<20)
 	var reply envelope

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/smalltalk"
 )
 
@@ -72,8 +73,9 @@ func At(base, key, model string) func(context.Context, string, func(string)) (st
 
 // requestAt sends a bounded completion only to the selected provider.
 //
-// Implements: J-16@6/AC-25.
+// Implements: J-16@6/AC-25, J-20@1/AC-14.
 func requestAt(ctx context.Context, client *http.Client, base, key, model, prompt string, delta func(string)) (string, error) {
+	diagnostics.Secret(ctx, key)
 	if strings.TrimSpace(key) == "" || strings.TrimSpace(model) == "" {
 		return "", errors.New("configure OPENAI_API_KEY and OPENAI_MODEL before running with OpenAI")
 	}
@@ -129,7 +131,7 @@ func requestAt(ctx context.Context, client *http.Client, base, key, model, promp
 	if len(raw) > maxResponseBytes {
 		return "", errors.New("OpenAI response exceeded the byte limit")
 	}
-	return outputText(raw)
+	return outputText(ctx, raw)
 }
 
 // rateLimitError classifies bounded provider error codes without exposing the response body.
@@ -175,10 +177,11 @@ func requestError(ctx context.Context, err error, message string) error {
 
 // outputText extracts completed assistant text and rejects refusal or partial output.
 //
-// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08.
-func outputText(raw []byte) (string, error) {
+// Implements: J-09@1/AC-02, J-09@1/AC-03, J-12@1/AC-08, J-20@1/AC-11.
+func outputText(ctx context.Context, raw []byte) (string, error) {
 	var response struct {
-		Status string `json:"status"`
+		Usage  json.RawMessage `json:"usage"`
+		Status string          `json:"status"`
 		Output []struct {
 			Type    string `json:"type"`
 			Role    string `json:"role"`
@@ -191,6 +194,16 @@ func outputText(raw []byte) (string, error) {
 	}
 	if !utf8.Valid(raw) || json.Unmarshal(raw, &response) != nil {
 		return "", errors.New("OpenAI returned an invalid response; try again")
+	}
+	if len(response.Usage) > 0 {
+		var tokens struct {
+			Input  *int `json:"input_tokens"`
+			Output *int `json:"output_tokens"`
+			Total  *int `json:"total_tokens"`
+		}
+		if json.Unmarshal(response.Usage, &tokens) == nil {
+			smalltalk.ReportUsage(ctx, tokens.Input, tokens.Output, tokens.Total)
+		}
 	}
 	if response.Status != "completed" {
 		return "", errors.New("OpenAI did not complete the response; shorten the prompt or check model availability")

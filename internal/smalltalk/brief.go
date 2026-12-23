@@ -10,17 +10,18 @@ import (
 
 // PromptBriefAccess provides the run's isolated view of project Briefs.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07, J-15@1/AC-05, J-16@4/AC-16.
+// Implements: J-12@1/AC-05, J-12@1/AC-06, J-13@1/AC-05, J-13@1/AC-07, J-15@1/AC-05, J-16@4/AC-16, J-20@1/AC-11.
 type PromptBriefAccess struct {
-	Agents       *AgentScope
-	Refresh      func(object.UIView) error
-	MCP          MCPResolver
-	Project      ProjectSource
-	Resolve      BriefResolver
-	Stage        func(object.PromptBrief, string) error
-	SelectModel  func(object.ModelHandle) (TextCompletion, error)
-	OnCompletion func(object.ModelHandle, []object.PromptBrief)
-	OnReply      func(object.ModelHandle, []object.PromptBrief, string, string)
+	Agents        *AgentScope
+	Refresh       func(object.UIView) error
+	MCP           MCPResolver
+	Project       ProjectSource
+	Resolve       BriefResolver
+	Stage         func(object.PromptBrief, string) error
+	ModelIdentity func(object.ModelHandle) object.ModelHandle
+	SelectModel   func(object.ModelHandle) (TextCompletion, error)
+	OnCompletion  func(object.ModelHandle, []object.PromptBrief)
+	OnReply       func(object.ModelHandle, []object.PromptBrief, string, string)
 }
 
 // editBrief creates or revises a Brief in the source run's private view.

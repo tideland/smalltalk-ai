@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 )
 
 // Adapter describes a trusted host executable. Only Name is public to projects.
@@ -99,7 +101,7 @@ type Session struct {
 
 // Open initializes a fresh session without exposing project paths or host tools.
 //
-// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03.
+// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03, J-20@1/AC-14.
 func Open(ctx context.Context, a Adapter) (*Session, error) {
 	s, err := initialize(ctx, a)
 	if err != nil {
@@ -114,6 +116,7 @@ func Open(ctx context.Context, a Adapter) (*Session, error) {
 		return nil, err
 	}
 	s.id = response.SessionID
+	diagnostics.Secret(ctx, s.id)
 	return s, nil
 }
 
@@ -141,7 +144,7 @@ func Probe(ctx context.Context, a Adapter) error {
 // initialize launches a restricted stdio process and negotiates ACP v1.
 // On success the caller owns the process and must close it.
 //
-// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03.
+// Implements: J-16@4/AC-15, J-16@4/AC-17, J-17@1/AC-19, J-17@1/AC-20, INC-0002/AC-03, J-20@1/AC-14.
 func initialize(ctx context.Context, a Adapter) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -151,6 +154,11 @@ func initialize(ctx context.Context, a Adapter) (*Session, error) {
 		return nil, errors.New("ACP workspace unavailable")
 	}
 	cmd := exec.Command(a.Command, a.Args...)
+	if diagnostics.Enabled(ctx) {
+		for _, key := range a.Env {
+			diagnostics.Secret(ctx, os.Getenv(key))
+		}
+	}
 	cmd.Dir = dir
 	cmd.Env = []string{}
 	for _, key := range append([]string{"PATH", "HOME", "TMPDIR", "LANG", "SystemRoot"}, a.Env...) {
@@ -266,7 +274,7 @@ func (s *Session) send(m fields) error {
 
 // request correlates replies and routes bounded updates and forms while denying permissions.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-16@10/AC-37, J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, J-20@1/AC-12.
 func (s *Session) request(ctx context.Context, method string, params fields, chunk func(string), limit int) (result, error) {
 	s.serial++
 	var empty result
@@ -324,6 +332,7 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 				}
 				reply["result"] = a
 			} else if m.Method == "session/request_permission" {
+				diagnostics.Event(ctx, "Agent permission", map[string]any{"agent": s.name, "decision": "denied"})
 				reply["result"] = fields{"outcome": fields{"outcome": "cancelled"}}
 			} else {
 				reply["error"] = fields{"code": -32601, "message": "Unsupported client method"}
@@ -342,8 +351,9 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 			// Only assistant chunks contribute to the reply.
 		case "plan", "tool_call", "tool_call_update":
 			host, _ := ctx.Value(interactionKey{}).(Interaction)
+			u.Content = nil
+			diagnostics.Event(ctx, "Agent progress", map[string]any{"agent": s.name, "event": u.SessionUpdate, "title": u.Title, "status": u.Status, "entries": u.Entries})
 			if host.Activity != nil {
-				u.Content = nil
 				if err := host.Activity(s.name, u); err != nil {
 					return empty, err
 				}
@@ -370,8 +380,9 @@ func (s *Session) request(ctx context.Context, method string, params fields, chu
 
 // Complete streams only assistant text and refuses partial or cancelled turns.
 //
-// Implements: J-16@4/AC-16, J-16@4/AC-17, J-17@1/AC-18, J-17@1/AC-20.
+// Implements: J-16@4/AC-16, J-16@4/AC-17, J-17@1/AC-18, J-17@1/AC-20, J-20@1/AC-14.
 func (s *Session) Complete(ctx context.Context, text string, limit int, output func(string)) (string, error) {
+	diagnostics.Secret(ctx, s.id)
 	host, _ := ctx.Value(interactionKey{}).(Interaction)
 	if host.Activity != nil {
 		if err := host.Activity(s.name, fields{"Status": "Working"}); err != nil {

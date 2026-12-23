@@ -7,6 +7,8 @@ import (
 	"errors"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 )
 
 // Field describes a bounded text or single-choice question.
@@ -81,7 +83,7 @@ func WithInteraction(ctx context.Context, i Interaction) context.Context {
 
 // elicit rejects unsupported scopes and schemas before requesting human input.
 //
-// Implements: J-17@1/AC-19, J-17@1/AC-20.
+// Implements: J-17@1/AC-19, J-17@1/AC-20, J-20@1/AC-12.
 func (s *Session) elicit(ctx context.Context, m message) (Answer, error) {
 	host, _ := ctx.Value(interactionKey{}).(Interaction)
 	if !s.forms || host.Ask == nil {
@@ -124,6 +126,7 @@ func (s *Session) elicit(ctx context.Context, m message) (Answer, error) {
 	defer cancel()
 	stop := context.AfterFunc(s.stream, cancel)
 	defer stop()
+	diagnostics.Event(ctx, "Agent question", map[string]any{"agent": s.name, "message": p.Message, "form": f})
 	a, err := host.Ask(question, s.name, p.Message, f)
 	if ctx.Err() != nil {
 		return Answer{}, ctx.Err()
@@ -137,5 +140,6 @@ func (s *Session) elicit(ctx context.Context, m message) (Answer, error) {
 	if !f.Valid(a) {
 		return Answer{}, errors.New("invalid ACP form response")
 	}
+	diagnostics.Event(ctx, "Agent answer", map[string]any{"agent": s.name, "action": a.Action, "content": a.Content})
 	return a, ctx.Err()
 }

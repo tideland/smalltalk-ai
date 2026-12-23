@@ -3,6 +3,7 @@ package object
 import (
 	"context"
 	"fmt"
+	"iter"
 )
 
 // BlockBody evaluates a transient block with the invoking context and checked arguments.
@@ -12,10 +13,11 @@ type BlockBody func(context.Context, []*Object) (*Object, error)
 
 // blockClosure holds the invocation contract for one transient object.
 //
-// Implements: J-07@1/AC-02, J-07@1/AC-06.
+// Implements: J-07@1/AC-02, J-07@1/AC-06, J-20@1/AC-08.
 type blockClosure struct {
-	arity int
-	body  BlockBody
+	captures iter.Seq2[string, *Object]
+	arity    int
+	body     BlockBody
 }
 
 var blockSelectors = [...]string{"value", "value:", "value:value:"}
@@ -24,10 +26,17 @@ var blockSelectors = [...]string{"value", "value:", "value:value:"}
 //
 // Implements: J-07@1/AC-02.
 func (r *Runtime) NewBlock(arity int, body BlockBody) (*Object, error) {
+	return r.NewLexicalBlock(arity, body, nil)
+}
+
+// NewLexicalBlock retains a read-only enumerator over the source block's lexical environment.
+//
+// Implements: J-20@1/AC-08.
+func (r *Runtime) NewLexicalBlock(arity int, body BlockBody, captures iter.Seq2[string, *Object]) (*Object, error) {
 	if arity < 0 || arity >= len(blockSelectors) || body == nil {
 		return nil, fmt.Errorf("%w: invalid block definition", ErrDefinition)
 	}
-	return r.newObject(r.blockClass, blockClosure{arity: arity, body: body}), nil
+	return r.newObject(r.blockClass, blockClosure{arity: arity, body: body, captures: captures}), nil
 }
 
 // checkBlock validates a callback even when its branch or iteration is skipped.

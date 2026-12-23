@@ -335,7 +335,8 @@ proposed formatting mask. Character is durable and streams are transient.
 
 [J-18](plan/J-18.md) implements public conversions and typed tables for DemoBank and
 DemoTableCalculator under [ADR-10@1](decisions/ADR-10@1.md). The runtime retains typed fields and sends display text and stable row IDs to the browser. Calculator history and operations live in editable project methods.
-J-18 was committed at `748907a`. [J-19](plan/J-19.md) now covers the
+J-18 was committed at `748907a`. [J-19](plan/J-19.md) was committed at
+`d0e3b42` and includes additive instance variable changes alongside the
 Encoding hierarchy, JSON, CSV, Markdown, stream behavior and individual
 class exchange under [ADR-11](decisions/ADR-11@1.md). Document values
 are durable. CSV callbacks consume bounded records from open project files.
@@ -343,4 +344,24 @@ Applications present verified write proposals against the current panel
 and version. Class imports stage one definition with local numbering and
 separate origin metadata. Developers manage
 dependencies themselves. PostgreSQL integration waits for Tideland Go PgMCP.
-The previous debugging and inspection outline moves to [J-20](plan/J-20.md).
+[J-20](plan/J-20.md) implements read-only failure snapshots and session-local
+interaction history under [ADR-12](decisions/ADR-12@1.md). The design
+preserves application ownership and avoids suspending execution.
+An execution-scoped recorder follows the invocation chain independently
+of lexical lookup. The workspace holds bounded, detached records in memory
+until eviction, clearing or project close. The application opens a nested
+host view. Direct launch requires `--diagnostics` for capture and access.
+See the [verification record](runs/J-20-01.md) for browser limitations.
+
+[J-20@3](jobs/J-20@3.md) replaces the single-class exchange file of
+J-19 with a library. A library is a portable selection of staged classes
+and optional Briefs. The workspace validates a preview against the current
+destination and stages the confirmed subset under one rollback boundary.
+Class origin metadata remains separate from local numbering. Projects
+have no package registry or ongoing relationship with a library file.
+[J-20@4](jobs/J-20@4.md) places shared library files under `files/` in
+the daemon data directory, alongside `projects/` and `briefs/`.
+
+[J-20@5](jobs/J-20@5.md) evaluates Workspace drafts through the cancellable
+execution service. A staged class can provide context without giving the
+draft a saved revision identity.

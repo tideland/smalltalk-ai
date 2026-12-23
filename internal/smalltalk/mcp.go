@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/tideland/smalltalk-ai/internal/classlib"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -21,7 +22,7 @@ type MCPCall func(ctx context.Context, selector, tool string, arguments json.Raw
 
 // mcpConnection creates a transient receiver scoped to the current execution.
 //
-// Implements: J-15@1/AC-05, J-16@5/AC-22.
+// Implements: J-15@1/AC-05, J-16@5/AC-22, J-20@1/AC-10, J-20@1/AC-13.
 func (f *frame) mcpConnection(arg expr, depth int) (*object.Object, error) {
 	resolve := f.budget.briefAccess.MCP
 	if resolve == nil {
@@ -43,7 +44,15 @@ func (f *frame) mcpConnection(arg expr, depth int) (*object.Object, error) {
 	if f.budget.mcp == nil {
 		f.budget.mcp = make(map[*object.Object]MCPCall)
 	}
-	f.budget.mcp[receiver] = call
+	f.budget.mcp[receiver] = func(ctx context.Context, selector, tool string, arguments json.RawMessage) (json.RawMessage, error) {
+		if !diagnostics.CanInspect(ctx) {
+			return call(ctx, selector, tool, arguments)
+		}
+		finish := diagnostics.Start(ctx, "MCP", map[string]any{"connection": name, "operation": selector, "tool": tool, "arguments": mcpDetails(ctx, arguments)})
+		reply, err := call(ctx, selector, tool, arguments)
+		finish(map[string]any{"result": mcpDetails(ctx, reply)}, err)
+		return reply, err
+	}
 	return receiver, nil
 }
 
@@ -100,4 +109,23 @@ func (f *frame) decodeMCP(reply json.RawMessage) (*object.Object, error) {
 		f.budget.steps--
 		return true
 	})
+}
+
+// mcpDetails decodes bounded JSON for nested credential filtering and browsing.
+// Malformed and oversized messages remain subject to normal execution checks.
+//
+// Implements: J-20@1/AC-02, J-20@1/AC-13, J-20@1/AC-14.
+func mcpDetails(ctx context.Context, raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	if len(raw) > 64<<10 {
+		diagnostics.Truncated(ctx)
+		return "[truncated: MCP data exceeds 64 KiB]"
+	}
+	var data any
+	if json.Unmarshal(raw, &data) != nil {
+		return "[unavailable: invalid JSON]"
+	}
+	return data
 }

@@ -431,7 +431,7 @@ func RestoreWithLibrary(s Snapshot, registry Bindings, install func(*Runtime)) (
 
 // restore constructs a private candidate and rejects malformed identities, layouts, and payloads.
 //
-// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48, J-17@1/AC-03, J-19@1/AC-01.
+// Implements: J-03@1/AC-01, J-03@1/AC-02, J-03@1/AC-03, J-03@1/AC-04, J-03@1/AC-08, J-08@1/AC-04, J-13@1/AC-05, J-13@1/AC-07, J-16@1, J-16@13/AC-47, J-16@14/AC-48, J-17@1/AC-03, J-19@1/AC-01.
 func restore(s Snapshot, registry Bindings, install func(*Runtime)) (*Runtime, map[string]*Object, error) {
 	if s.Version != 2 {
 		return nil, nil, fmt.Errorf("unsupported snapshot version %d; expected version 2", s.Version)

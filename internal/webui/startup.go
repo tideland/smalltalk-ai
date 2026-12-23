@@ -12,10 +12,10 @@ import (
 
 // Startup selects a project and optional initial copy and run.
 //
-// Implements: J-17@1/AC-11, J-17@1/AC-13.
+// Implements: J-17@1/AC-11, J-17@1/AC-13, J-20@1/AC-16.
 type Startup struct {
 	Project, Copy, Entry string
-	Direct               bool
+	Direct, Diagnostics  bool
 }
 
 // finishDirect signals graceful HTTP shutdown after a verified exit.
@@ -29,7 +29,7 @@ func (s *Server) finishDirect(v object.UIView) {
 
 // startup selects only the named project and its latest matching entry.
 //
-// Implements: J-17@1/AC-08, J-17@1/AC-11, J-17@1/AC-13, INC-0002/AC-01.
+// Implements: J-17@1/AC-08, J-17@1/AC-11, J-17@1/AC-13, INC-0002/AC-01, J-20@1/AC-16.
 func (s *Server) startup(ctx context.Context, start Startup) error {
 	if start.Project == "" {
 		if start.Direct || start.Copy != "" {
@@ -74,6 +74,8 @@ func (s *Server) startup(ctx context.Context, start Startup) error {
 	if ref.Identifier == "" {
 		return fmt.Errorf("unknown entry class %q", start.Entry)
 	}
+	s.details = start.Diagnostics
+	svc.SetDiagnosticAccess(s.token, s.details)
 	svc.SetDirect()
 	run, err := svc.StartEntry(ref)
 	if err != nil {
@@ -84,7 +86,7 @@ func (s *Server) startup(ctx context.Context, start Startup) error {
 		return err
 	}
 	if record.State != agent.Succeeded {
-		return fmt.Errorf("entry %s: %v", record.State, record.Err)
+		return fmt.Errorf("entry %s", record.State)
 	}
 	s.direct = true
 	if v := svc.ExecutionPreview(); v != nil && v.Class == "UIPanel" {

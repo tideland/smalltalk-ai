@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/tideland/smalltalk-ai/internal/acp"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 )
 
 // pendingForm pairs a private reply channel with a single event and schema.
@@ -51,12 +52,13 @@ func (s *Server) interactive(ctx context.Context, w http.ResponseWriter, project
 // interaction gives each form a fresh single-use capability scoped to the current
 // project, turn and request. The adapter checks the session before calling Ask.
 //
-// Implements: J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20.
+// Implements: J-17@1/AC-18, J-17@1/AC-19, J-17@1/AC-20, J-20@1/AC-14.
 func (s *Server) interaction(project string, emit func(any) error) acp.Interaction {
 	return acp.Interaction{
 		Activity: func(name string, v any) error { return emit(map[string]any{"agent": name, "activity": v}) },
 		Ask: func(ctx context.Context, name, message string, form acp.Form) (acp.Answer, error) {
 			key := rand.Text()
+			diagnostics.Secret(ctx, key)
 			p := &pendingForm{project, ctx, form, make(chan acp.Answer, 1)}
 			s.forms.Store(key, p)
 			defer s.forms.Delete(key)

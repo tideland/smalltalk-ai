@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 	"github.com/tideland/smalltalk-ai/internal/object"
 )
 
@@ -38,9 +39,12 @@ type BriefResolver func(object.PromptBrief) (BriefInput, error)
 
 // composePrompt resolves ordered Briefs and validates the bounded UTF-8 payload.
 //
-// Implements: J-12@1/AC-05, J-12@1/AC-08, J-16@1/AC-01.
-func (f *frame) composePrompt(value *object.Object) (string, []object.PromptBrief, error) {
+// Implements: J-12@1/AC-05, J-12@1/AC-08, J-16@1/AC-01, J-20@1/AC-11.
+func (f *frame) composePrompt(value *object.Object, details map[string]any) (string, []object.PromptBrief, error) {
 	text, briefs, structured := value.Prompt()
+	if details != nil && structured {
+		details["prompt"] = value.PromptFields()
+	}
 	if structured && text == "" {
 		return "", nil, errors.New("Model complete: Prompt requires task:")
 	}
@@ -66,6 +70,7 @@ func (f *frame) composePrompt(value *object.Object) (string, []object.PromptBrie
 	var composed strings.Builder
 	composed.WriteString(text)
 	resolved := make([]object.PromptBrief, 0, len(briefs))
+	var inputs []BriefInput
 	for _, reference := range briefs {
 		if err := f.ctx.Err(); err != nil {
 			return "", nil, err
@@ -85,6 +90,12 @@ func (f *frame) composePrompt(value *object.Object) (string, []object.PromptBrie
 		composed.WriteString(input.Text)
 		input.Reference.Improvement = reference.Improvement
 		resolved = append(resolved, input.Reference)
+		if details != nil {
+			inputs = append(inputs, input)
+		}
+	}
+	if details != nil {
+		details["briefs"] = inputs
 	}
 	return composed.String(), resolved, nil
 }
@@ -112,7 +123,7 @@ func (f *frame) chooseModel(message expr, depth int) (*object.Object, error) {
 
 // complete calls the default adapter and materializes its complete UTF-8 reply.
 //
-// Implements: J-12@1/AC-04, J-12@1/AC-05, J-12@1/AC-08.
+// Implements: J-12@1/AC-04, J-12@1/AC-05, J-12@1/AC-08, J-20@1/AC-10, J-20@1/AC-11.
 func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*object.Object, error) {
 	complete := f.budget.complete
 	if handle.Connection != "" {
@@ -136,7 +147,15 @@ func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*
 	if f.budget.modelCalls >= maxModelCalls {
 		return nil, errors.New("Model complete: at most four completions per run")
 	}
-	text, references, err := f.composePrompt(value)
+	var details map[string]any
+	if diagnostics.Enabled(f.ctx) {
+		identity := handle
+		if identify := f.budget.briefAccess.ModelIdentity; identify != nil {
+			identity = identify(handle)
+		}
+		details = map[string]any{"provider": identity.Provider, "connection": identity.Connection, "model": identity.Model}
+	}
+	text, references, err := f.composePrompt(value, details)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +166,23 @@ func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*
 	if record := f.budget.briefAccess.OnCompletion; record != nil {
 		record(handle, references)
 	}
-	reply, err := complete(f.ctx, text)
+	ctx := f.ctx
+	var finish func(map[string]any, error)
+	var usage map[string]int
+	if details != nil {
+		details["submitted"] = text
+		finish = diagnostics.Start(ctx, "Model", details)
+		usage = make(map[string]int)
+		ctx = context.WithValue(ctx, usageKey{}, usage)
+	}
+	reply, err := complete(ctx, text)
+	if finish != nil {
+		response := map[string]any{"response": reply}
+		if len(usage) != 0 {
+			response["usage"] = usage
+		}
+		finish(response, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -161,4 +196,25 @@ func (f *frame) complete(argument expr, depth int, handle object.ModelHandle) (*
 		receive(handle, references, text, reply)
 	}
 	return f.rt.String(reply), nil
+}
+
+// usageKey isolates provider counters within one synchronous completion.
+//
+// Implements: J-20@1/AC-11.
+type usageKey struct{}
+
+// ReportUsage copies available token counters during a synchronous adapter call.
+// Omitted counters remain absent, including when a provider reports only the total.
+//
+// Implements: J-20@1/AC-11.
+func ReportUsage(ctx context.Context, input, output, total *int) {
+	usage, ok := ctx.Value(usageKey{}).(map[string]int)
+	if !ok {
+		return
+	}
+	for name, count := range map[string]*int{"input_tokens": input, "output_tokens": output, "total_tokens": total} {
+		if count != nil && *count >= 0 {
+			usage[name] = *count
+		}
+	}
 }

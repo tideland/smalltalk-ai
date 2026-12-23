@@ -437,9 +437,51 @@ body[data-direct="true"] > :is(header,#message,#workspace) {visibility:hidden;}
  text-underline-offset: 3px;
  text-decoration-skip-ink: none;
 }
-#diagnostic-source { flex: 1; min-height: 0; border: 1px solid #4c566a; }
 .reader tr[aria-selected] {cursor:pointer;scroll-margin-top:3rem;}
 .reader tr[aria-selected]:hover {background:#434c5e;}
 .reader tr[aria-selected=true] {background:#405b73;color:white;}
 .reader tr:focus {outline:2px solid #88c0d0;outline-offset:-2px;}
 .reader td {overflow-wrap:anywhere;}
+
+/* Read-only execution history and detached state. Implements: J-20@1/AC-05, J-20@1/AC-15. */
+.interaction-titlebar button:not([aria-label]) {font-size:1rem;font-weight:500;padding-inline:.8rem;}
+#application-diagnostics {width:min(72rem,94vw);max-width:94vw;height:88vh;padding:0;}
+#application-diagnostics[open] {display:flex;flex-direction:column;}
+#application-diagnostics::backdrop {background:#171d29a6;}
+#application-diagnostics [role=tablist] {display:flex;margin:1rem 1rem 0;}
+#application-diagnostics [role=tab] {flex:1;margin:0;border-bottom:0;border-radius:4px 4px 0 0;}
+#application-diagnostics [aria-selected=true] {background:#5e81ac;}
+#application-diagnostics section {overflow:auto;padding:1rem 1.5rem;}
+.diagnostic-content {overflow-wrap:anywhere;line-height:1.45;}
+.diagnostic-content :is(h3,p) {margin:.6rem 0;}
+.diagnostic-toolbar {display:flex;justify-content:space-between;align-items:center;}
+.diagnostic-content small {display:block;color:#d8dee9;}
+.diagnostic-history,.diagnostic-frames {max-height:20vh;overflow:auto;position:relative;}
+.diagnostic-content :is(.diagnostic-history,.diagnostic-frames)>button {
+ display:block;text-align:left;width:100%;margin:0;border:0;border-radius:0;border-inline-start:3px solid transparent;
+}
+.diagnostic-content button[aria-pressed=true] {background:#4c647e;border-inline-start-color:#88c0d0;}
+.diagnostic-content .diagnostic-error {white-space:pre-wrap;color:#f3c4c9;}
+.diagnostic-content summary {cursor:pointer;}
+.diagnostic-event {padding:.6rem;border-top:1px solid #66758d;}
+.diagnostic-event pre {background:#242933;padding:.7rem;max-height:40vh;overflow:auto;}
+.diagnostic-source {height:40vh;border:1px solid #66758d;}
+.diagnostic-source .cm-gutters {background:#2e3440;color:#d8dee9;}
+.snapshot-binding {padding:.35rem 0;font:14px/1.5 ui-monospace,monospace;}
+.snapshot-binding span {color:#88c0d0;}
+.snapshot-binding .snapshot-binding {padding-inline-start:1rem;border-inline-start:1px solid #66758d;}
+.snapshot-binding:not(details),.snapshot-binding>summary {white-space:pre-wrap;}
+.output-panel>#detached-inspector:not(:empty) {flex:2 1 0;overflow:auto;}
+.output-panel.evaluation-panel {overflow:auto;}
+.output-panel.evaluation-panel>#run {min-height:8rem;}
+#session-history {padding-bottom:1rem;border-bottom:1px solid #66758d;margin-bottom:1rem;}
+
+/* Library membership exists only for this dialog. J-20@3/AC-23. */
+#workbench-dialog:has(.library-items) {width:min(540px,85vw);max-width:85vw;max-height:88vh;overflow:auto}
+.library-items {max-height:40vh;overflow:auto;margin-block:12px}
+.library-items fieldset {border:1px solid #66758d;border-radius:4px;min-width:0;margin:6px 0;padding:6px}
+.library-items legend {color:#88c0d0;font-weight:600}
+.library-items label {display:grid;grid-template-columns:24px minmax(0,1fr);padding:6px;cursor:pointer;overflow-wrap:anywhere}
+.library-items label:hover,.library-items label:focus-within {background:#3b4252}
+.library-items input[type=checkbox] {width:16px;height:16px;margin:1px;accent-color:#88c0d0;grid-row:span 2}
+.library-items small {grid-column:2;color:#d8dee9}

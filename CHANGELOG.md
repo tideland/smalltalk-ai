@@ -1,6 +1,38 @@
 # Changelog
 
-## [Unreleased] — J-19
+## [Unreleased] — J-20
+
+### Added
+
+- Review recent executions in Evaluations, including successful Model,
+  ACP Agent, MCP and HTTP interactions. Clear history without affecting
+  saved results.
+- Capture values in Smalltalk with `Diagnostics inspect:` and
+  `Diagnostics inspect:named:`.
+- Inspect application callbacks from the title bar or error dialog.
+  Direct launches can opt in with `--run --diagnostics`.
+
+### Changed
+
+- Export Library and Import Library replace individual class files. Save
+  one or more staged classes with optional Briefs in a `.stai.json` file
+  under the shared `files/` directory.
+  Review conflicts and stage the selected items together.
+
+- Diagnostics replaces Debugger. Select a failure frame to see its
+  executing source and inspect values captured before rollback.
+
+### Fixed
+
+- **Run Workspace** now evaluates the current expression and opens **Run Output**.
+  The previous button only tried to navigate to **Run Status**.
+
+### Removed
+
+- Removed the former demo's abstract `Markdown` class and superclass
+  migration. Projects can now define their own `Markdown` class.
+
+## J-19 — 2026-12-22 (`d0e3b42`)
 
 ### Added
 

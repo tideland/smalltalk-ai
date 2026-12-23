@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/tideland/smalltalk-ai/internal/agent"
 	"github.com/tideland/smalltalk-ai/internal/project"
@@ -32,8 +33,20 @@ func (s *Service) StartEntry(ref agent.Reference) (*agent.Run, error) {
 			if err := s.putStage(executor); err != nil {
 				return nil, err
 			}
-			return s.startSource(agent.Reference{Identifier: executor.Identifier, Version: executor.Version}, ref, nil, "", class.Class)
+			return s.startSource(agent.Reference{Identifier: executor.Identifier, Version: executor.Version}, ref, nil, "", class.Class, "")
 		}
 	}
 	return nil, fmt.Errorf("the selected staged class must declare a parameterless run method")
+}
+
+// StartWorkspace evaluates current editor text without staging it or assigning saved provenance.
+//
+// Implements: J-20@5/AC-25.
+func (s *Service) StartWorkspace(ref agent.Reference, source string) (*agent.Run, error) {
+	if strings.TrimSpace(source) == "" {
+		return nil, fmt.Errorf("enter a Workspace expression first")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startSource(agent.Reference{}, ref, nil, "", "", source)
 }

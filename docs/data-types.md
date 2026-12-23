@@ -47,7 +47,7 @@ document := JSONDecoder decode: '{"orders":[{"price":"12.50"}]}'.
 
 Under `Encoding`, the abstract classes `Decoder`, `Encoder` and `Document`
 group the JSON, CSV and Markdown classes by responsibility. Use the concrete
-decoder to create a document. Save Project retains documents reachable from
+decoder to create a document. The name `Markdown` is available for project classes. Save Project retains documents reachable from
 project roots or class variables. Recreate older pre-beta projects if the
 built-in class layout differs. Rename any project-defined MarkdownDocument
 before transferring its source.

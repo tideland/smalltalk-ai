@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tideland/smalltalk-ai/internal/classlib"
+	"github.com/tideland/smalltalk-ai/internal/diagnostics"
 )
 
 // TestFormatProtocols checks class identity, stream ownership, scalar emptiness and CSV conversion.
@@ -112,7 +113,7 @@ func (in *observedInput) Close() error { in.closes++; return nil }
 
 // TestStreamLifetime measures bounded input and cleanup on success, error and cancellation.
 //
-// Verifies: J-19@1/AC-04, J-19@1/AC-05.
+// Verifies: J-19@1/AC-04, J-19@1/AC-05, J-20@1/AC-04, J-20@1/AC-17, J-20@1/AC-18.
 func TestStreamLifetime(t *testing.T) {
 	for _, mode := range []string{"normal", "error", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -127,6 +128,7 @@ func TestStreamLifetime(t *testing.T) {
 			if mode != "normal" {
 				src = `(FileSystem workingDirectory / 'file') readStreamDo: [:s | s next. CSVDecoder readFrom: s do: [:row | 'stop' error: 'first row']]`
 			}
+			ctx, recorder := diagnostics.New(ctx, "Workspace")
 			result, _, err := ExecuteWithFiles(ctx, classlib.NewRuntime(), src, "lifetime", nil, nil, "", false, nil, files)
 			if mode == "normal" {
 				if err != nil {
@@ -137,6 +139,13 @@ func TestStreamLifetime(t *testing.T) {
 				}
 			} else if err == nil || mode == "cancel" && !strings.Contains(err.Error(), "canceled") || mode == "error" && !strings.Contains(err.Error(), "first row") {
 				t.Fatal(err)
+			}
+			record := recorder.Finish(err)
+			if mode == "error" && (len(record.Frames) != 3 || !record.Frames[0].Block || record.Frames[0].Selector != "error:" || record.Frames[1].Selector != "readFrom:do:") {
+				t.Fatal(record)
+			}
+			if mode == "cancel" && record.Outcome != "cancelled" {
+				t.Fatal(record)
 			}
 			if input.bytes != 4096 || input.closes != 1 {
 				t.Fatal(input.bytes, input.closes)

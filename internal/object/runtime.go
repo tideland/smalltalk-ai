@@ -222,7 +222,7 @@ type Runtime struct {
 
 // NewRuntime creates the object kernel, including its storage-backed primitives.
 //
-// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-04, J-13@1/AC-05, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@12/AC-42, J-16@14/AC-48, J-18@1/AC-01, J-19@1/AC-01.
+// Implements: J-02@1/AC-01, J-02@1/AC-06, J-03@1/AC-03, J-07@1/AC-06, J-08@1/AC-02, J-10@8/AC-21, J-11@1/AC-06, J-11@3/AC-13, J-12@1/AC-04, J-12@1/AC-05, J-13@1/AC-01, J-13@1/AC-05, J-14@1/AC-07, J-16@1, J-16@4/AC-16, J-16@12/AC-42, J-16@14/AC-48, J-18@1/AC-01, J-19@1/AC-01, J-20@2/AC-19.
 func NewRuntime() *Runtime {
 	r := &Runtime{scope: rand.Text(), classes: make(map[string]*Class)}
 	root := r.newClass("Object", nil, false)
@@ -261,7 +261,6 @@ func NewRuntime() *Runtime {
 	r.installJSONMapping(root)
 	r.installCollections()
 	r.installSequenceProtocols()
-	r.newClass("Markdown", root, false).abstract = true
 	r.newClass("Symbol", root, true)
 	r.newClass("LargeInteger", r.classes["Integer"], true)
 	r.newClass("Decimal", root, true)
