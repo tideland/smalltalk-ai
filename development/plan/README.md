@@ -25,7 +25,10 @@ evidence. Original input versions remain in their established directories.
 | [J-17](J-17.md) | Interactive applications and language extensions | J-17@4 committed at `1058403`. Go and asset checks passed. Live browser smoke checks passed, Chromium automation blocked |
 | [J-18](J-18.md) | Tables and numerical applications | J-18@1 committed at `748907a`, live calculator walkthrough passed |
 | [J-19](J-19.md) | Data exchange and class reuse | J-19@2 committed at `d0e3b42`, browser verification partial |
-| [J-20](J-20.md) | Execution diagnostics and inspection | J-20@5 implemented locally, remaining verification confirmed by owner, uncommitted |
+| [J-20](J-20.md) | Execution diagnostics and inspection | J-20@5 committed at `baf23c6`, remaining verification confirmed by owner |
+| [J-21](J-21.md) | Concurrent AI orchestration | Scope agreed, outline only |
+| [J-22](J-22.md) | Persistent application state | Scope agreed, outline only |
+| [J-23](J-23.md) | Research and reporting | Scope agreed, outline only |
 | [INC-0001](INC-0001.md) | Organize development knowledge and source traceability | Implemented, reviewed, committed, and pushed |
 | [INC-0002](INC-0002.md) | Settings inside a running application | Committed at `1058403`. Live browser smoke checks passed, Chromium automation blocked |
 

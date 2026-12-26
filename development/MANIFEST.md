@@ -38,6 +38,13 @@ and technical consequences are in [ADR-05@1](decisions/ADR-05@1.md).
 
 ## Development approach
 
+> Every new language or runtime capability must enable or substantially simplify a concrete STAI application.
+
+Start with the user's workflow and the result they need. Explain what
+existing Smalltalk code and libraries can already do, where they fall short
+and how the application will demonstrate the improvement. Keep application
+policy in Smalltalk and justify any new native support in the job record.
+
 Evolve a working system through small, verifiable changes. Specify the next
 increment's intent, behavior, acceptance criteria, and constraints before its
 implementation; refine later plans from experience. Current specifications grow
@@ -365,3 +372,13 @@ the daemon data directory, alongside `projects/` and `briefs/`.
 [J-20@5](jobs/J-20@5.md) evaluates Workspace drafts through the cancellable
 execution service. A staged class can provide context without giving the
 draft a saved revision identity.
+
+J-20 was committed at `baf23c6`. The next three jobs are agreed outlines.
+[J-21](plan/J-21.md) introduces concurrent research under Smalltalk control
+with isolated Actors, Futures, TaskGroups and Supervisors using Tideland
+Actor v1.3.1. The plan retires application globals and class variables.
+[J-22](plan/J-22.md) adds immediately durable timestamped State. Applications
+decide when to reuse evidence. [J-23](plan/J-23.md) extends the Research
+Assistant with controlled source discovery, multidimensional reporting
+and reusable libraries. PostgreSQL integration remains deferred pending
+Tideland Go PgMCP and a separate scope decision.
